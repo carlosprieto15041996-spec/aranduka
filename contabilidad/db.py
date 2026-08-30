@@ -26,6 +26,8 @@ ESQUEMA = Path(__file__).resolve().parent / "esquema.sql"
 
 # Usuario efectivo de la operación en curso (lo fija la capa de seguridad de la API).
 USUARIO_ACTUAL: contextvars.ContextVar[str] = contextvars.ContextVar("usuario_actual", default="sistema")
+# Empresa (cliente del estudio contable) sobre la que opera el request; None = base única.
+EMPRESA_ACTUAL: contextvars.ContextVar[str | None] = contextvars.ContextVar("empresa_actual", default=None)
 
 
 # ---------------------------------------------------------------- selección de motor
@@ -162,6 +164,7 @@ class ConexionPG:
     def __init__(self, dsn: str):
         import psycopg
         self._psycopg = psycopg
+        self._dsn = dsn
         self._con = psycopg.connect(dsn, autocommit=False, row_factory=_fila_factory)
 
     # `con.row_factory = ...` de db.py se ignora (ya lo fija psycopg)
@@ -212,21 +215,93 @@ class ConexionPG:
 
 
 # ---------------------------------------------------------------- conexión
-def conectar(ruta: str | os.PathLike | None = None):
-    """Devuelve una conexión al motor activo.
-
-    - Con `DATABASE_URL` definido → PostgreSQL (`ConexionPG`).
-    - Si no → SQLite (`sqlite3.Connection`), en `ruta` o en `CONTABILIDAD_DB`.
-    """
-    dsn = url_postgres()
-    if dsn and ruta is None:
-        return ConexionPG(dsn)
-    destino = Path(ruta) if ruta is not None else ruta_db()
+def _conectar_sqlite(destino: Path):
     destino.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(destino)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys = ON")
     return con
+
+
+def conectar(ruta: str | os.PathLike | None = None):
+    """Conexión a la base **base** (la que nombran DATABASE_URL / CONTABILIDAD_DB).
+
+    En modo multiempresa esta base actúa de *control* (usuarios del estudio +
+    directorio de empresas). Cada empresa usa `conectar_empresa(slug)`.
+    """
+    dsn = url_postgres()
+    if dsn and ruta is None:
+        return ConexionPG(dsn)
+    return _conectar_sqlite(Path(ruta) if ruta is not None else ruta_db())
+
+
+# ---------------------------------------------------------------- multiempresa
+_RE_SLUG = re.compile(r"[^a-z0-9_]+")
+
+
+def slugificar(nombre: str) -> str:
+    import unicodedata
+    s = unicodedata.normalize("NFKD", (nombre or "").strip().lower())
+    s = s.encode("ascii", "ignore").decode()
+    s = _RE_SLUG.sub("_", s).strip("_")
+    return (s or "empresa")[:40]
+
+
+def _nombre_db(dsn: str) -> str:
+    m = re.search(r"/([^/?]+)(\?|$)", dsn)
+    return m.group(1) if m else "aranduka"
+
+
+def _dsn_con_db(dsn: str, nueva: str) -> str:
+    return re.sub(r"/[^/?]+(\?|$)", f"/{nueva}\\1", dsn, count=1)
+
+
+def dsn_empresa(slug: str) -> str | None:
+    """DSN/ruta de la base de una empresa (None si es SQLite -> devuelve la ruta por `conectar_empresa`)."""
+    dsn = url_postgres()
+    if dsn:
+        base = _nombre_db(dsn)
+        return _dsn_con_db(dsn, f"{base}_e_{slug}")
+    return None
+
+
+def conectar_empresa(slug: str):
+    dsn = dsn_empresa(slug)
+    if dsn:
+        return ConexionPG(dsn)
+    return _conectar_sqlite(RAIZ / "data" / "empresas" / f"{slug}.db")
+
+
+def crear_base_empresa(slug: str) -> None:
+    """Crea la base de datos de la empresa (en PostgreSQL) si no existe. SQLite se crea sola."""
+    dsn = url_postgres()
+    if not dsn:
+        return
+    import psycopg
+    base = _nombre_db(dsn)
+    admin = psycopg.connect(_dsn_con_db(dsn, "postgres"), autocommit=True)
+    try:
+        existe = admin.execute("SELECT 1 FROM pg_database WHERE datname = %s",
+                               (f"{base}_e_{slug}",)).fetchone()
+        if not existe:
+            admin.execute(f'CREATE DATABASE "{base}_e_{slug}"')
+    finally:
+        admin.close()
+
+
+def eliminar_base_empresa(slug: str) -> None:
+    dsn = url_postgres()
+    if not dsn:
+        p = RAIZ / "data" / "empresas" / f"{slug}.db"
+        p.unlink(missing_ok=True)
+        return
+    import psycopg
+    base = _nombre_db(dsn)
+    admin = psycopg.connect(_dsn_con_db(dsn, "postgres"), autocommit=True)
+    try:
+        admin.execute(f'DROP DATABASE IF EXISTS "{base}_e_{slug}" WITH (FORCE)')
+    finally:
+        admin.close()
 
 
 # (tabla, columna, definición) — se añaden si faltan en bases SQLite ya creadas
@@ -255,7 +330,7 @@ _INICIALIZADAS: set[str] = set()
 
 def inicializar(con) -> None:
     es_pg = getattr(con, "tipo", "sqlite") == "postgresql"
-    clave = url_postgres() if es_pg else str(ruta_db())
+    clave = getattr(con, "_dsn", None) or (url_postgres() if es_pg else str(ruta_db()))
     if es_pg and clave in _INICIALIZADAS:
         return  # en PostgreSQL no repetimos el DDL en cada request
     esquema = ESQUEMA.read_text(encoding="utf-8")

@@ -1,0 +1,78 @@
+"""Directorio multiempresa: crear clientes, cada uno con su base aislada."""
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from contabilidad import empresas, config, asientos, reportes
+from contabilidad.asientos import Linea
+from contabilidad.db import conectar, conectar_empresa, inicializar, slugificar
+
+
+@pytest.fixture
+def control(tmp_path, monkeypatch):
+    """Base de control aislada + carpeta de bases de empresa dentro de tmp."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("CONTABILIDAD_DB", str(tmp_path / "control.db"))
+    monkeypatch.setattr("contabilidad.db.RAIZ", tmp_path)   # data/empresas/<slug>.db bajo tmp
+    from contabilidad import db as _db
+    _db._INICIALIZADAS.clear()
+    c = conectar()
+    inicializar(c)
+    yield c
+    c.close()
+
+
+def test_slugificar():
+    assert slugificar("Comercial Aurora S.A.") == "comercial_aurora_s_a"
+    assert slugificar("Panadería Ñandutí") == "panaderia_nanduti"
+    assert slugificar("  ") == "empresa"
+
+
+def test_crear_empresa_con_base_propia(control):
+    e = empresas.crear(control, "Comercial Aurora SA", "80012345-6")
+    assert e["slug"] == "comercial_aurora_sa"
+    assert [x["nombre"] for x in empresas.listar(control)] == ["Comercial Aurora SA"]
+
+    c = conectar_empresa(e["slug"])
+    try:
+        assert config.get(c, "fe_razon_social") == "Comercial Aurora SA"
+        assert config.get(c, "fe_ruc") == "80012345"
+        assert c.execute("SELECT COUNT(*) FROM cuenta").fetchone()[0] > 0   # plan base cargado
+        assert c.execute("SELECT COUNT(*) FROM ejercicio").fetchone()[0] == 1
+    finally:
+        c.close()
+
+
+def test_empresas_aisladas(control):
+    a = empresas.crear(control, "Empresa A")
+    b = empresas.crear(control, "Empresa B")
+    ca = conectar_empresa(a["slug"])
+    asientos.registrar(ca, "2026-01-02", "solo de A",
+                       [Linea("5720", debe=100), Linea("1000", haber=100)])
+    ca.close()
+    cb = conectar_empresa(b["slug"])
+    try:
+        assert cb.execute("SELECT COUNT(*) FROM asiento").fetchone()[0] == 0   # B no ve nada de A
+        assert reportes.balance_comprobacion(cb)["cuadra"]
+    finally:
+        cb.close()
+
+
+def test_slug_no_colisiona(control):
+    a = empresas.crear(control, "Panadería")
+    b = empresas.crear(control, "Panadería")
+    assert a["slug"] != b["slug"] and b["slug"].startswith("panaderia")
+
+
+def test_eliminar_borra_la_base(control):
+    import contabilidad.db as _db
+    e = empresas.crear(control, "Temporal")
+    archivo = _db.RAIZ / "data" / "empresas" / f"{e['slug']}.db"
+    assert archivo.exists()
+    empresas.eliminar(control, e["slug"])
+    assert empresas.listar(control) == []
+    assert not archivo.exists()

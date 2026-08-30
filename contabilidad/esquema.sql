@@ -488,7 +488,21 @@ CREATE TABLE IF NOT EXISTS depreciacion (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ix_dep_activo_periodo ON depreciacion(activo_fijo_id, periodo);
 
+-- ---------- Multiempresa: directorio de empresas del estudio contable ----------
+-- Solo se usa en la base de CONTROL. Cada empresa tiene su propia base de datos con
+-- todo el esquema; aquí solo vive el listado.
+CREATE TABLE IF NOT EXISTS empresa (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug       TEXT NOT NULL UNIQUE,           -- identificador para el nombre de la base
+    nombre     TEXT NOT NULL,
+    ruc        TEXT,
+    activa     INTEGER NOT NULL DEFAULT 1,
+    creado_en  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- ---------- Seguridad: usuarios, roles y sesiones ----------
+-- En modo multiempresa, usuario/sesion viven en la base de CONTROL (un solo login
+-- para todo el estudio); la auditoría es por empresa.
 
 CREATE TABLE IF NOT EXISTS usuario (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,

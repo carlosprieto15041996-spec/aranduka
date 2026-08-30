@@ -39,7 +39,9 @@ from contabilidad import importar as importar_mod, notas as notas_mod, marangatu
 from contabilidad.importar import ErrorImportacion
 from contabilidad.notas import ErrorNota
 from contabilidad.marangatu import ErrorMarangatu
-from contabilidad.db import USUARIO_ACTUAL
+from contabilidad.db import USUARIO_ACTUAL, EMPRESA_ACTUAL, conectar_empresa
+from contabilidad import empresas as empresas_mod
+from contabilidad.empresas import ErrorEmpresa
 
 _RAIZ = Path(__file__).resolve().parent.parent
 try:
@@ -116,9 +118,15 @@ _ABIERTAS = ("/ui", "/docs", "/openapi.json", "/redoc", "/auth/login", "/",
 
 @app.middleware("http")
 async def guardia_seguridad(request: Request, call_next):
-    con = conectar()
+    con = conectar()               # base = control (usuarios del estudio + directorio de empresas)
     inicializar(con)
+    tok_e = None
     try:
+        # empresa activa del request (validada contra el directorio)
+        slug = request.headers.get("x-empresa", "").strip()
+        if slug and empresas_mod.existe(con, slug):
+            tok_e = EMPRESA_ACTUAL.set(slug)
+
         activa = config.seguridad_activa(con)
         path = request.url.path
         if (not activa or request.method == "OPTIONS"
@@ -151,6 +159,8 @@ async def guardia_seguridad(request: Request, call_next):
         finally:
             USUARIO_ACTUAL.reset(tok)
     finally:
+        if tok_e is not None:
+            EMPRESA_ACTUAL.reset(tok_e)
         con.close()
 
 
@@ -164,6 +174,26 @@ def get_dashboard(hasta: Optional[str] = None):
 
 
 def db():
+    """Conexión a la base de la EMPRESA activa. Si el estudio tiene empresas cargadas
+    y el request no eligió ninguna (cabecera X-Empresa), es un error de uso."""
+    slug = EMPRESA_ACTUAL.get()
+    if slug:
+        con = conectar_empresa(slug)
+        inicializar(con)
+        return con
+    con = conectar()
+    try:
+        hay_empresas = con.execute("SELECT COUNT(*) FROM empresa").fetchone()[0]
+    except Exception:
+        hay_empresas = 0
+    if hay_empresas:
+        con.close()
+        raise HTTPException(400, "Elegí una empresa para operar.")
+    inicializar(con)
+    return con
+
+
+def db_control():
     con = conectar()
     inicializar(con)
     return con
@@ -770,15 +800,81 @@ def version():
 
 
 @app.get("/config/publico")
-def config_publico():
+def config_publico(x_empresa: str = Header("")):
     from contabilidad.db import motor
-    con = db()
+    ctrl = db_control()
     try:
-        datos = {k: config.get(con, k) for k in _PARAMS_PUBLICOS}
-        datos["seguridad_activa"] = "1" if config.seguridad_activa(con) else "0"
+        slug = x_empresa.strip() or None
+        if slug and not empresas_mod.existe(ctrl, slug):
+            slug = None
+        cfg_con = conectar_empresa(slug) if slug else ctrl
+        try:
+            if slug:
+                inicializar(cfg_con)
+            datos = {k: config.get(cfg_con, k) for k in _PARAMS_PUBLICOS}
+        finally:
+            if slug:
+                cfg_con.close()
+        datos["seguridad_activa"] = "1" if config.seguridad_activa(ctrl) else "0"
         datos["motor_bd"] = motor()
-        datos["necesita_setup"] = seguridad.necesita_setup(con)
+        datos["necesita_setup"] = seguridad.necesita_setup(ctrl)
+        datos["multiempresa"] = True
+        datos["hay_empresas"] = ctrl.execute("SELECT COUNT(*) FROM empresa").fetchone()[0] > 0
+        datos["empresa_actual"] = slug
         return datos
+    finally:
+        ctrl.close()
+
+
+# ---------- empresas (clientes del estudio) ----------
+class EmpresaIn(BaseModel):
+    nombre: str
+    ruc: Optional[str] = None
+    plan_base: bool = True
+
+
+@app.get("/empresas")
+def empresas_listar():
+    con = db_control()
+    try:
+        return empresas_mod.listar(con)
+    finally:
+        con.close()
+
+
+@app.post("/empresas", status_code=201)
+def empresas_crear(e: EmpresaIn):
+    con = db_control()
+    try:
+        return empresas_mod.crear(con, e.nombre, e.ruc, plan_base=e.plan_base)
+    except ErrorEmpresa as ex:
+        raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.post("/empresas/{slug}/archivar")
+def empresas_archivar(slug: str, activa: bool = True):
+    con = db_control()
+    try:
+        empresas_mod.archivar(con, slug, activa)
+        return {"ok": True}
+    except ErrorEmpresa as ex:
+        raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.delete("/empresas/{slug}")
+def empresas_eliminar(slug: str, confirmar: str = ""):
+    if confirmar != slug:
+        raise HTTPException(400, "Para borrar, pasá ?confirmar=<slug> (borra TODA la base de esa empresa).")
+    con = db_control()
+    try:
+        empresas_mod.eliminar(con, slug)
+        return {"ok": True}
+    except ErrorEmpresa as ex:
+        raise HTTPException(400, str(ex))
     finally:
         con.close()
 

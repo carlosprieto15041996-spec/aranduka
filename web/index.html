@@ -222,6 +222,13 @@
   .topbar .pill.btn:hover{border-color:var(--accent);color:var(--accent)}
   .topbar .pill.btn.danger{font-weight:600}
   .topbar .pill.btn.danger:hover{border-color:var(--bad);color:var(--bad);background:var(--bad-soft)}
+  .emp-list{display:flex;flex-direction:column;gap:8px;margin:6px 0 18px}
+  .emp-row{text-align:left;border:1px solid var(--line);background:var(--panel2);border-radius:12px;padding:11px 14px;cursor:pointer;display:flex;flex-direction:column;gap:2px;font-family:inherit;transition:border-color .12s}
+  .emp-row:hover{border-color:var(--accent)}
+  .emp-row.on{border-color:var(--accent);background:var(--accent-soft,rgba(91,75,230,.08))}
+  .emp-row .emp-n{font-weight:600;font-size:14px}
+  .emp-row .emp-m{font-size:12px;color:var(--muted)}
+  .emp-row[data-off] .emp-n{color:var(--muted)}
 
   /* ---------- inicio de sesión / bienvenida ---------- */
   .auth{min-height:100vh;display:grid;grid-template-columns:1.05fr .95fr}
@@ -297,6 +304,19 @@ const MARK = `<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000
 let CFG = {moneda_decimales:0, moneda_simbolo:"", moneda:"PYG"};
 let TOKEN = null;
 try { TOKEN = localStorage.getItem("contable_token"); } catch(e){}
+let EMPRESA = null;
+try { EMPRESA = localStorage.getItem("aranduka_empresa"); } catch(e){}
+function setEmpresa(slug){
+  EMPRESA = slug || null;
+  try { slug ? localStorage.setItem("aranduka_empresa", slug) : localStorage.removeItem("aranduka_empresa"); } catch(e){}
+  bustCache();
+}
+function hdrs(base){
+  const h = Object.assign({}, base||{});
+  if(TOKEN) h.Authorization = "Bearer " + TOKEN;
+  if(EMPRESA) h["X-Empresa"] = EMPRESA;
+  return h;
+}
 
 // caché en memoria de las lecturas (GET) para que navegar entre secciones sea instantáneo
 const _cache = new Map();
@@ -308,7 +328,7 @@ async function api(path, opts){
     const hit = _cache.get(path);
     if(hit && Date.now() - hit.t < 12000) return hit.v;
   }
-  if(TOKEN){ opts.headers = Object.assign({Authorization: "Bearer " + TOKEN}, opts.headers||{}); }
+  opts.headers = hdrs(opts.headers);
   const r = await fetch(API + path, opts);
   if(r.status === 401 && CFG.seguridad_activa === "1"){ TOKEN = null; try{localStorage.removeItem("contable_token");}catch(e){} renderLogin(); throw new Error("Sesión expirada"); }
   if(!r.ok){ const t = await r.text(); throw new Error(r.status + " " + t); }
@@ -363,7 +383,7 @@ async function descargarXlsx(key){
 }
 async function descargarUrl(path, filename){
   try{
-    const r = await fetch(API + path, TOKEN?{headers:{Authorization:"Bearer "+TOKEN}}:{});
+    const r = await fetch(API + path, {headers: hdrs()});
     if(!r.ok) throw new Error(await r.text());
     const b = await r.blob();
     const a = document.createElement("a");
@@ -561,6 +581,7 @@ function renderShell(){
         <div class="topbar">
           <button class="burger" id="burger">☰</button>
           <span class="pt" id="pt">Panel</span>
+          <button class="pill btn" id="emp-btn" title="Cambiar de empresa" style="display:none">🏢 <span id="emp-lbl">—</span> ▾</button>
           <span class="sp"></span>
           <span class="pill btn" id="cmdk-btn" title="Buscar sección">🔎 Ir a… <kbd>Ctrl K</kbd></span>
           <span class="pill" id="pill-pais">—</span>
@@ -585,6 +606,52 @@ function renderShell(){
   document.getElementById("cmdk-btn").onclick = openPalette;
   document.getElementById("logout-btn").onclick = ()=>confirmar(
     "¿Cerrás la sesión y volvés a la pantalla de inicio?", "Sí, salir", cerrarSesion);
+  const eb = document.getElementById("emp-btn");
+  if(CFG.multiempresa && EMPRESA){
+    eb.style.display = "";
+    document.getElementById("emp-lbl").textContent = EMP_NOMBRE || EMPRESA;
+    eb.onclick = pantallaEmpresas;
+  }
+}
+
+/* ---------------- multiempresa ---------------- */
+let EMP_NOMBRE = null;
+async function pantallaEmpresas(msg){
+  let lista = [];
+  try{ lista = await api("/empresas"); }catch(e){ lista = []; }
+  const filas = lista.map(e=>`<button class="emp-row${e.slug===EMPRESA?' on':''}" data-slug="${e.slug}" ${e.activa?'':'data-off'}>
+      <span class="emp-n">${e.nombre}</span>
+      <span class="emp-m">${e.ruc?('RUC '+e.ruc):'sin RUC'}${e.activa?'':' · archivada'}</span></button>`).join("");
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>Elegí una empresa</h1>
+    <p>Cada cliente del estudio tiene su contabilidad separada.</p>
+    <div class="err" id="err" style="${msg?'display:block':''}">${msg||""}</div>
+    <div class="emp-list">${filas||'<p class="muted">Todavía no hay empresas cargadas.</p>'}</div>
+    <form id="emp-new">
+      <label for="en-nom">Nueva empresa</label>
+      <input id="en-nom" placeholder="Razón social del cliente" autocomplete="off">
+      <label for="en-ruc">RUC (opcional)</label>
+      <input id="en-ruc" placeholder="80012345-6" autocomplete="off">
+      <button class="act" type="submit">Crear empresa</button>
+    </form>
+    ${EMPRESA?'<div class="login-foot"><a href="#" id="emp-cancel">← Volver</a></div>':''}`);
+  document.querySelectorAll(".emp-row").forEach(b=>b.onclick=()=>{
+    setEmpresa(b.dataset.slug);
+    EMP_NOMBRE = b.querySelector(".emp-n").textContent;
+    arrancar();
+  });
+  const cx = document.getElementById("emp-cancel");
+  if(cx) cx.onclick = (e)=>{ e.preventDefault(); arrancar(); };
+  document.getElementById("emp-new").onsubmit = async (e)=>{
+    e.preventDefault();
+    const nombre = document.getElementById("en-nom").value.trim();
+    if(!nombre) return;
+    try{
+      const r = await apiJson("/empresas", {nombre, ruc: document.getElementById("en-ruc").value.trim() || null});
+      setEmpresa(r.slug); EMP_NOMBRE = r.nombre; arrancar();
+    }catch(err){ pantallaEmpresas(String(err.message||err).replace(/^\d+\s*/,"")); }
+  };
 }
 function toggleSide(open){
   document.getElementById("sidebar").classList.toggle("open", open);
@@ -1645,6 +1712,13 @@ async function arrancar(){
   if(CFG.seguridad_activa === "1"){
     try{ USR = await api("/auth/me"); }
     catch(e){ renderLogin(); return; }
+  }
+  if(CFG.multiempresa){
+    let lista = [];
+    try{ lista = await api("/empresas"); }catch(e){}
+    const activa = lista.find(e=>e.slug===EMPRESA && e.activa);
+    if(!activa){ if(EMPRESA) setEmpresa(null); return pantallaEmpresas(); }
+    EMP_NOMBRE = activa.nombre;
   }
   try{ const t = sessionStorage.getItem("contable_tab"); if(t && TABS.some(x=>x[0]===t)) current = t; }catch(e){}
   renderShell();
