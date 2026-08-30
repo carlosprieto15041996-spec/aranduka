@@ -45,6 +45,14 @@ def test_datetime_y_round_y_julianday():
     assert "::date" in s3 and "julianday" not in s3
 
 
+def test_migracion_lista_fks():
+    from scripts.migrar_db import _fks_del_esquema
+    fks = _fks_del_esquema()
+    assert len(fks) >= 20
+    assert all(f.upper().startswith("ALTER TABLE") and "ADD FOREIGN KEY" in f.upper() for f in fks)
+    assert any("REFERENCES ejercicio(id)" in f for f in fks)
+
+
 def test_esquema_postgres():
     pg = _a_postgres(ESQUEMA.read_text(encoding="utf-8"))
     assert "BIGSERIAL PRIMARY KEY" in pg
