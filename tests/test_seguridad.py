@@ -1,0 +1,130 @@
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from contabilidad import conectar, inicializar, cuentas, asientos, seguridad, backups
+from contabilidad.asientos import Linea
+from contabilidad.db import USUARIO_ACTUAL
+from contabilidad.plan_base import PLAN_BASE
+
+
+# ---------------- contraseñas ----------------
+def test_hash_y_verificacion_clave():
+    h = seguridad.hash_clave("secreta123")
+    assert seguridad.verificar_clave("secreta123", h)
+    assert not seguridad.verificar_clave("otra", h)
+    assert seguridad.hash_clave("x") != seguridad.hash_clave("x")   # salt distinto
+
+
+# ---------------- permisos / segregación de funciones ----------------
+def test_segregacion_funciones():
+    # el CONTADOR registra pero NO aplica cobros ni paga nóminas
+    assert seguridad.tiene_permiso("CONTADOR", "asiento.crear")
+    assert not seguridad.tiene_permiso("CONTADOR", "cartera.aplicar")
+    assert not seguridad.tiene_permiso("CONTADOR", "nomina.pagar")
+    # el TESORERO paga pero NO registra asientos
+    assert seguridad.tiene_permiso("TESORERO", "cartera.aplicar")
+    assert seguridad.tiene_permiso("TESORERO", "nomina.pagar")
+    assert not seguridad.tiene_permiso("TESORERO", "asiento.crear")
+    # AUDITOR solo lectura
+    assert seguridad.tiene_permiso("AUDITOR", "lectura")
+    assert not seguridad.tiene_permiso("AUDITOR", "asiento.crear")
+    # ADMIN todo
+    assert seguridad.tiene_permiso("ADMIN", "cualquier.cosa")
+    # comodín de familia
+    assert seguridad.tiene_permiso("TESORERO", "banco.conciliar")
+
+
+def test_exigir_lanza():
+    seguridad.exigir("CONTADOR", "asiento.crear")
+    with pytest.raises(seguridad.ErrorPermiso):
+        seguridad.exigir("CONTADOR", "nomina.pagar")
+
+
+# ---------------- usuarios y sesiones ----------------
+def test_login_y_token(con):
+    seguridad.crear_usuario(con, "jperez", "Juan Pérez", "clave-fuerte", rol="CONTADOR")
+    with pytest.raises(seguridad.ErrorSeguridad):
+        seguridad.login(con, "jperez", "mala")
+    r = seguridad.login(con, "jperez", "clave-fuerte")
+    assert r["rol"] == "CONTADOR" and r["token"]
+    u = seguridad.usuario_de_token(con, r["token"])
+    assert u["usuario"] == "jperez"
+    seguridad.logout(con, r["token"])
+    with pytest.raises(seguridad.ErrorSeguridad):
+        seguridad.usuario_de_token(con, r["token"])
+
+
+def test_desactivar_revoca_sesiones(con):
+    uid = seguridad.crear_usuario(con, "ana", "Ana", "clave-fuerte", rol="TESORERO")
+    tok = seguridad.login(con, "ana", "clave-fuerte")["token"]
+    seguridad.activar(con, uid, False)
+    with pytest.raises(seguridad.ErrorSeguridad):
+        seguridad.usuario_de_token(con, tok)
+
+
+# ---------------- auditoría encadenada ----------------
+def test_auditoria_cadena_integra(con):
+    asientos.registrar(con, "2026-01-02", "a", [Linea("5720", debe=100), Linea("1000", haber=100)])
+    asientos.registrar(con, "2026-01-03", "b", [Linea("5720", debe=50), Linea("1000", haber=50)])
+    r = seguridad.verificar_auditoria(con)
+    assert r["integra"] and r["total_verificadas"] >= 2
+
+
+def test_auditoria_detecta_manipulacion(con):
+    asientos.registrar(con, "2026-01-02", "a", [Linea("5720", debe=100), Linea("1000", haber=100)])
+    asientos.registrar(con, "2026-01-03", "b", [Linea("5720", debe=50), Linea("1000", haber=50)])
+    fila = con.execute("SELECT id FROM auditoria ORDER BY id LIMIT 1").fetchone()["id"]
+    con.execute("UPDATE auditoria SET detalle = 'ALTERADO' WHERE id = ?", (fila,))
+    con.commit()
+    r = seguridad.verificar_auditoria(con)
+    assert not r["integra"] and r["fila_alterada"] == fila
+
+
+def test_usuario_contextvar_en_auditoria(con):
+    with seguridad.con_usuario("jperez"):
+        asientos.registrar(con, "2026-01-02", "a", [Linea("5720", debe=100), Linea("1000", haber=100)])
+    fila = con.execute("SELECT usuario FROM auditoria WHERE accion='registrar' ORDER BY id DESC LIMIT 1").fetchone()
+    assert fila["usuario"] == "jperez"
+
+
+# ---------------- backups ----------------
+import shutil as _sh
+
+_EN_PG = bool(os.environ.get("ARANDUKA_TEST_PG") == "1" and os.environ.get("DATABASE_URL"))
+# En PostgreSQL las copias usan pg_dump/psql: si el cliente no está, se omiten esas pruebas.
+_SIN_PGDUMP = _EN_PG and not _sh.which("pg_dump")
+_skip_pg_bkp = pytest.mark.skipif(_SIN_PGDUMP, reason="requiere el cliente de PostgreSQL (pg_dump)")
+
+
+@pytest.mark.skipif(_EN_PG, reason="restauración por archivo: semántica específica de SQLite "
+                                   "(en PostgreSQL se usa pg_dump/psql)")
+def test_backup_restaurar_sqlite(con, tmp_path):
+    asientos.registrar(con, "2026-01-02", "a", [Linea("5720", debe=100), Linea("1000", haber=100)])
+    r = backups.crear_backup(comprimir=False)
+    asientos.registrar(con, "2026-01-03", "b", [Linea("5720", debe=1), Linea("1000", haber=1)])
+    con.close()
+    res = backups.restaurar(r["archivo"], confirmar=True)
+    assert res["respaldo_previo"]
+    c2 = conectar()
+    n = c2.execute("SELECT COUNT(*) FROM asiento").fetchone()[0]
+    c2.close()
+    assert n == 1
+
+
+@_skip_pg_bkp
+def test_backup_crear_listar_verificar(con, tmp_path):
+    asientos.registrar(con, "2026-01-02", "a", [Linea("5720", debe=100), Linea("1000", haber=100)])
+    r = backups.crear_backup(comprimir=True)
+    assert r["comprimido"] and Path(r["archivo"]).exists()
+    assert backups.verificar(r["archivo"])
+    assert any(b["archivo"] == Path(r["archivo"]).name for b in backups.listar_backups())
+
+
+def test_restaurar_exige_confirmacion(con):
+    with pytest.raises(backups.ErrorBackup):   # sin confirmar=True aborta antes de tocar el archivo
+        backups.restaurar("cualquier-copia.db")

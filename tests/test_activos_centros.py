@@ -1,0 +1,108 @@
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from contabilidad import conectar, inicializar, cuentas, asientos, activos, centros, reportes
+from contabilidad.asientos import Linea
+from contabilidad.activos import ErrorActivo
+from contabilidad.plan_base import PLAN_BASE
+
+
+# ---------------- centros de costo ----------------
+def test_asiento_con_centro_y_reporte(con):
+    centros.crear(con, "VENTAS", "Departamento de ventas")
+    centros.crear(con, "ADMIN", "Administración")
+    asientos.registrar(con, "2026-01-10", "Sueldo vendedor", [
+        Linea("6400", debe=3_000_000, centro="VENTAS"), Linea("5720", haber=3_000_000)])
+    asientos.registrar(con, "2026-01-10", "Sueldo administrativo", [
+        Linea("6400", debe=2_000_000, centro="ADMIN"), Linea("5720", haber=2_000_000)])
+    asientos.registrar(con, "2026-01-15", "Venta (ventas)", [
+        Linea("5720", debe=8_000_000), Linea("7050", haber=8_000_000, centro="VENTAS")])
+
+    r = centros.resultado_por_centro(con, "2026-01-01", "2026-12-31")
+    porc = {c["centro"]: c for c in r["centros"]}
+    assert porc["VENTAS"]["ingresos"] == 8_000_000
+    assert porc["VENTAS"]["gastos"] == 3_000_000
+    assert porc["VENTAS"]["resultado"] == 5_000_000
+    assert porc["ADMIN"]["resultado"] == -2_000_000
+    assert r["total"]["resultado"] == 3_000_000
+
+
+def test_movimientos_sin_centro_van_a_sin_asignar(con):
+    asientos.registrar(con, "2026-02-01", "Gasto genérico", [
+        Linea("6290", debe=500_000), Linea("5720", haber=500_000)])
+    r = centros.resultado_por_centro(con)
+    assert any(c["centro"] == "SIN ASIGNAR" and c["gastos"] == 500_000 for c in r["centros"])
+
+
+def test_anular_preserva_centro(con):
+    centros.crear(con, "OP", "Operaciones")
+    aid = asientos.registrar(con, "2026-01-05", "x", [
+        Linea("6290", debe=100_000, centro="OP"), Linea("5720", haber=100_000)])
+    # el inverso hereda el centro de costo
+    nid = asientos.anular(con, aid)
+    movs = asientos.obtener(con, nid)["movimientos"]
+    assert any(m["cuenta"] == "6290" and m["centro_costo"] == "OP" for m in movs)
+    # ambos asientos quedan anulados -> el centro no computa
+    r = centros.resultado_por_centro(con)
+    assert not [c for c in r["centros"] if c["centro"] == "OP"]
+
+
+# ---------------- activos fijos ----------------
+def test_depreciacion_lineal(con):
+    aid = activos.alta_activo(con, "Notebook", "2026-01-01", 6_000_000, 36,
+                              cuenta_activo="2170", contrapartida="5720", generar_asiento=True)
+    r = activos.depreciar_periodo(con, 2026, 1)
+    assert r["total"] == round(6_000_000 / 36)          # ~166.667
+    a = asientos.obtener(con, r["asiento_id"])
+    movs = {m["cuenta"]: (m["debe"], m["haber"]) for m in a["movimientos"]}
+    assert movs["6800"][0] == r["total"] and movs["2800"][1] == r["total"]
+
+    # segundo mes
+    r2 = activos.depreciar_periodo(con, 2026, 2)
+    lib = activos.libro_activos(con, "2026-02-28")
+    fila = lib["activos"][0]
+    assert fila["depreciacion_acumulada"] == r["total"] + r2["total"]
+    assert fila["valor_neto"] == round(6_000_000 - fila["depreciacion_acumulada"], 2)
+
+
+def test_no_depreciar_dos_veces_mismo_periodo(con):
+    activos.alta_activo(con, "Escritorio", "2026-01-01", 1_800_000, 60, cuenta_activo="2180")
+    r1 = activos.depreciar_periodo(con, 2026, 3)
+    r2 = activos.depreciar_periodo(con, 2026, 3)
+    assert r1["total"] > 0 and r2["total"] == 0 and r2["asiento_id"] is None
+
+
+def test_no_depreciar_antes_del_alta(con):
+    activos.alta_activo(con, "Impresora", "2026-06-01", 900_000, 36, cuenta_activo="2170")
+    r = activos.depreciar_periodo(con, 2026, 3)   # marzo, antes de junio
+    assert r["total"] == 0
+
+
+def test_baja_activo_con_perdida(con):
+    aid = activos.alta_activo(con, "Vehículo", "2026-01-01", 30_000_000, 60,
+                              cuenta_activo="2190", contrapartida="5720", generar_asiento=True)
+    activos.depreciar_periodo(con, 2026, 1)
+    activos.depreciar_periodo(con, 2026, 2)
+    res = activos.baja_activo(con, aid, "2026-03-15", valor_venta=25_000_000)
+    assert res["valor_neto"] == round(30_000_000 - 2 * round(30_000_000 / 60), 2)
+    assert res["resultado"] < 0   # se vendió por debajo del valor neto
+    a = asientos.obtener(con, res["asiento_id"])
+    td = round(sum(m["debe"] for m in a["movimientos"]), 2)
+    th = round(sum(m["haber"] for m in a["movimientos"]), 2)
+    assert td == th
+    assert con.execute("SELECT estado FROM activo_fijo WHERE id=?", (aid,)).fetchone()[0] == "BAJA"
+
+
+def test_libro_activos_totales(con):
+    activos.alta_activo(con, "A", "2026-01-01", 1_000_000, 10, cuenta_activo="2170")
+    activos.alta_activo(con, "B", "2026-01-01", 2_000_000, 10, cuenta_activo="2180")
+    activos.depreciar_periodo(con, 2026, 1)
+    lib = activos.libro_activos(con, "2026-01-31")
+    assert lib["total_origen"] == 3_000_000
+    assert lib["total_depreciacion"] == 300_000
+    assert lib["total_neto"] == 2_700_000

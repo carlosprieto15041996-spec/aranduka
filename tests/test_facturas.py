@@ -1,0 +1,204 @@
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from contabilidad import (conectar, inicializar, cuentas, asientos, terceros, facturas,
+                          libros_fiscales as lf, ocr)
+from contabilidad.facturas import Item, ErrorFactura
+from contabilidad.plan_base import PLAN_BASE
+
+
+# ---------------- cálculo de totales ----------------
+def test_totales_desglose_iva():
+    t = facturas.calcular_totales([
+        Item("Producto A", 1_100_000, 1, 0.10),      # base 1.000.000 + IVA 100.000
+        Item("Servicio B", 1_050_000, 1, 0.05),      # base 1.000.000 + IVA 50.000
+        Item("Libro", 200_000, 1, 0),                # exento
+    ], dec=0)
+    assert t["gravado_10"] == 1_000_000 and t["iva_10"] == 100_000
+    assert t["gravado_5"] == 1_000_000 and t["iva_5"] == 50_000
+    assert t["exento"] == 200_000 and t["total"] == 2_350_000
+
+
+# ---------------- factura de venta ----------------
+def test_factura_venta_contado(con):
+    cli = terceros.crear(con, "CLIENTE", "Comercial Aurora SA", nif="80012345-6")
+    fid = facturas.registrar(con, "VENTA", cli, "001-001-0000001", "2026-01-15",
+                             [Item("Mercadería", 5_500_000, 1, 0.10)], condicion="CONTADO")
+    f = facturas.obtener(con, fid)
+    assert f["total"] == 5_500_000 and f["iva_10"] == 500_000
+    assert f["estado_cobro"] == "SALDADO"           # contado -> cobrado
+    a = asientos.obtener(con, f["asiento_id"])
+    movs = {m["cuenta"]: (m["debe"], m["haber"]) for m in a["movimientos"]}
+    assert movs["4300"] == (5_500_000, 0)
+    assert movs["7000"] == (0, 5_000_000)
+    assert movs["4750"] == (0, 500_000)
+
+
+def test_factura_compra_credito_queda_pendiente(con):
+    prov = terceros.crear(con, "PROVEEDOR", "Distribuidora del Este SRL", nif="80098765-4")
+    fid = facturas.registrar(con, "COMPRA", prov, "002-001-0000050", "2026-01-10",
+                             [Item("Insumos", 3_300_000, 1, 0.10)], condicion="CREDITO",
+                             cuenta="6000")
+    f = facturas.obtener(con, fid)
+    assert f["pendiente"] == 3_300_000 and f["estado_cobro"] == "PENDIENTE"
+    a = asientos.obtener(con, f["asiento_id"])
+    movs = {m["cuenta"]: (m["debe"], m["haber"]) for m in a["movimientos"]}
+    assert movs["6000"][0] == 3_000_000 and movs["4700"][0] == 300_000
+    assert movs["4000"][1] == 3_300_000
+
+
+def test_tipo_tercero_incorrecto(con):
+    prov = terceros.crear(con, "PROVEEDOR", "Prov X")
+    with pytest.raises(ErrorFactura):
+        facturas.registrar(con, "VENTA", prov, "F1", "2026-01-15",
+                           [Item("x", 100_000, 1, 0.10)])
+
+
+def test_listar_ordena_por_fecha(con):
+    cli = terceros.crear(con, "CLIENTE", "Cliente A")
+    facturas.registrar(con, "VENTA", cli, "F3", "2026-03-10", [Item("c", 100_000, 1, 0.10)])
+    facturas.registrar(con, "VENTA", cli, "F1", "2026-01-05", [Item("a", 100_000, 1, 0.10)])
+    facturas.registrar(con, "VENTA", cli, "F2", "2026-02-20", [Item("b", 100_000, 1, 0.10)])
+    asc = [f["fecha"] for f in facturas.listar(con)]
+    assert asc == ["2026-01-05", "2026-02-20", "2026-03-10"]
+    desc = [f["fecha"] for f in facturas.listar(con, orden="desc")]
+    assert desc == ["2026-03-10", "2026-02-20", "2026-01-05"]
+
+
+def test_numero_duplicado(con):
+    cli = terceros.crear(con, "CLIENTE", "Cliente A")
+    facturas.registrar(con, "VENTA", cli, "F1", "2026-01-15", [Item("x", 100_000, 1, 0.10)])
+    with pytest.raises(ErrorFactura):
+        facturas.registrar(con, "VENTA", cli, "F1", "2026-02-15", [Item("y", 200_000, 1, 0.10)])
+
+
+def test_anular_factura_revierte(con):
+    cli = terceros.crear(con, "CLIENTE", "Cliente A")
+    fid = facturas.registrar(con, "VENTA", cli, "F1", "2026-01-15",
+                             [Item("x", 1_100_000, 1, 0.10)], condicion="CREDITO")
+    aid = facturas.obtener(con, fid)["asiento_id"]
+    facturas.anular(con, fid)
+    assert facturas.obtener(con, fid)["estado"] == "ANULADA"
+    assert asientos.obtener(con, aid)["anulado"] == 1
+
+
+# ---------------- libro IVA desde facturas ----------------
+def test_libro_iva_y_formulario_120(con):
+    cli = terceros.crear(con, "CLIENTE", "Cliente A", nif="80012345-6")
+    prov = terceros.crear(con, "PROVEEDOR", "Prov B", nif="80098765-4")
+    facturas.registrar(con, "VENTA", cli, "V1", "2026-01-15",
+                       [Item("Merc", 11_000_000, 1, 0.10), Item("Exento", 500_000, 1, 0)],
+                       condicion="CONTADO")
+    facturas.registrar(con, "COMPRA", prov, "C1", "2026-01-10",
+                       [Item("Insumo", 4_400_000, 1, 0.10)], condicion="CONTADO", cuenta="6000")
+
+    v = lf.libro_iva_ventas(con)
+    assert v["totales"]["gravado_10"] == 10_000_000 and v["totales"]["iva_10"] == 1_000_000
+    assert v["totales"]["exento"] == 500_000
+    assert v["filas"][0]["ruc"] == "80012345-6"
+
+    r = lf.resumen_iva(con)
+    assert r["debito_fiscal"] == 1_000_000 and r["credito_fiscal"] == 400_000
+    assert r["saldo"] == 600_000 and r["resultado"] == "A PAGAR"
+    assert r["ventas"]["exento"] == 500_000
+
+
+# ---------------- OCR: parser ----------------
+def test_parser_ocr_factura_py():
+    texto = """
+    DISTRIBUIDORA DEL ESTE S.R.L.
+    RUC: 80098765-4       Timbrado: 12345678
+    FACTURA  002-001-0000123
+    Fecha: 10/01/2026     Condición de venta: CREDITO
+    Gravado 10%: 3.000.000
+    IVA (10%): 300.000
+    Exentas: 0
+    TOTAL A PAGAR: 3.300.000
+    """
+    c = ocr.parsear_texto(texto)
+    assert c["ruc"] == "80098765-4"
+    assert c["timbrado"] == "12345678"
+    assert c["numero"] == "002-001-0000123"
+    assert c["fecha"] == "2026-01-10"
+    assert c["condicion"] == "CREDITO"
+    assert c["iva_10"] == 300_000
+    assert c["total"] == 3_300_000
+    assert c["confianza"] >= 0.8
+
+
+def test_parser_ocr_solo_total_asume_10():
+    c = ocr.parsear_texto("Kiosco Doña Ramona\nTotal: 55.000")
+    assert c["total"] == 55_000
+    assert c["gravado_10"] == 50_000 and c["iva_10"] == 5_000
+
+
+def test_ocr_sin_motor_avisa(tmp_path):
+    ocr.set_extractor(None)
+    img = tmp_path / "f.png"; img.write_bytes(b"\x89PNG")
+    with pytest.raises(ocr.ErrorOCR):
+        ocr.extraer(str(img))
+
+
+def test_ocr_extractor_personalizado(tmp_path):
+    class Fake(ocr.Extractor):
+        disponible = True
+        def texto(self, ruta): return "RUC: 80012345-6\nFACTURA 001-001-0000009\nTotal: 110.000"
+    ocr.set_extractor(Fake())
+    try:
+        r = ocr.extraer(str(tmp_path / "x.jpg"))
+        assert r["campos"]["ruc"] == "80012345-6"
+        assert r["campos"]["numero"] == "001-001-0000009"
+    finally:
+        ocr.set_extractor(None)
+
+
+# ---------------- exportación Excel ----------------
+def test_export_excel_libro_diario(con):
+    from contabilidad import export_excel
+    cli = terceros.crear(con, "CLIENTE", "Cliente A")
+    facturas.registrar(con, "VENTA", cli, "F1", "2026-01-15",
+                       [Item("x", 1_100_000, 1, 0.10)], condicion="CONTADO")
+    data = export_excel.libro_diario(con, "2026-01-01", "2026-12-31")
+    assert data[:2] == b"PK"       # es un .xlsx (zip)
+    assert len(data) > 3000
+    data2 = export_excel.libro_iva(con)
+    assert data2[:2] == b"PK"
+
+
+def test_export_excel_todos_los_informes(con):
+    """Cada informe de DISPONIBLES genera un .xlsx válido con formato de trabajo contable:
+    logo, encabezado, recuadro (bordes) y fórmulas reales."""
+    import io
+    import openpyxl
+    from contabilidad import export_excel
+    cli = terceros.crear(con, "CLIENTE", "Cliente A")
+    facturas.registrar(con, "VENTA", cli, "F1", "2026-01-15",
+                       [Item("x", 1_100_000, 1, 0.10)], condicion="CONTADO")
+    prov = terceros.crear(con, "PROVEEDOR", "Prov B")
+    facturas.registrar(con, "COMPRA", prov, "C1", "2026-01-10",
+                       [Item("y", 550_000, 1, 0.10)], condicion="CREDITO")
+    assert "plan-cuentas" in export_excel.DISPONIBLES
+
+    for clave, (fn, _titulo) in export_excel.DISPONIBLES.items():
+        data = fn(con, "2026-01-01", "2026-12-31")
+        assert data[:2] == b"PK", f"{clave} no devolvió un .xlsx"
+        wb = openpyxl.load_workbook(io.BytesIO(data))
+        for ws in wb.worksheets:
+            assert ws["B1"].value == export_excel._empresa(con)   # encabezado centrado
+            assert len(ws._images) == 1                           # logo en la esquina
+            assert any(c.border and c.border.left and c.border.left.style
+                       for row in ws.iter_rows() for c in row), f"{clave}/{ws.title} sin recuadro"
+            # si la hoja trae datos (celdas numéricas fuera de filas resaltadas) → debe tener fórmulas
+            hay_datos = any(
+                isinstance(c.value, (int, float)) and not (c.fill and c.fill.patternType)
+                for row in ws.iter_rows(min_row=7) for c in row)
+            hay_formula = any(
+                isinstance(c.value, str) and c.value.startswith("=")
+                for row in ws.iter_rows() for c in row)
+            if hay_datos and clave != "plan-cuentas":
+                assert hay_formula, f"{clave}/{ws.title} con datos pero sin fórmulas"

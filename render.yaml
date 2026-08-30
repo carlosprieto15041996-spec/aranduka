@@ -1,0 +1,22 @@
+# Despliegue en Render (https://render.com) — "Blueprint".
+# En Render: New + → Blueprint → elegí este repo. Crea el servicio web + PostgreSQL.
+services:
+  - type: web
+    name: aranduka
+    runtime: docker
+    plan: starter            # ~7 USD/mes; "free" también sirve para probar (se duerme)
+    healthCheckPath: /version
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: aranduka-db
+          property: connectionString
+      - key: ARANDUKA_BUILD
+        value: ${RENDER_GIT_COMMIT}
+      - key: PORT
+        value: "8000"
+
+databases:
+  - name: aranduka-db
+    plan: free               # 90 días gratis, luego ~7 USD; migrar a Neon si se quiere seguir gratis
+    databaseName: aranduka

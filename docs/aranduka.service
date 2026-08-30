@@ -1,0 +1,14 @@
+[Unit]
+Description=Aranduka — Sistema Contable (API + web)
+After=network.target
+
+[Service]
+Type=simple
+User=aranduka
+WorkingDirectory=/opt/aranduka
+Environment=CONTABILIDAD_DB=/var/lib/aranduka/contabilidad.db
+ExecStart=/opt/aranduka/.venv/bin/uvicorn api.main:app --host 127.0.0.1 --port 8000 --workers 2
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

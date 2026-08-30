@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+data/*.db
+data/*.db-*
+data/backups/
+data/facturas/
+.venv/
+.pytest_cache/
+.claude/settings.local.json
+aranduka-logo-*.png

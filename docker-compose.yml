@@ -1,0 +1,47 @@
+services:
+  aranduka:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - aranduka-data:/data
+      - ./data/backups:/data/backups
+    environment:
+      CONTABILIDAD_DB: /data/contabilidad.db
+      # Vacío -> SQLite (archivo en el volumen).
+      # Para PostgreSQL: exportá DATABASE_URL antes de `docker compose up`
+      # y levantá también el servicio `db`:  docker compose --profile pg up -d
+      DATABASE_URL: ${DATABASE_URL:-}
+    restart: unless-stopped
+
+  # PostgreSQL local (perfil opcional): docker compose --profile pg up -d
+  # Luego: DATABASE_URL=postgresql://aranduka:aranduka@db:5432/aranduka
+  db:
+    image: postgres:16-alpine
+    profiles: ["pg"]
+    environment:
+      POSTGRES_USER: aranduka
+      POSTGRES_PASSWORD: aranduka
+      POSTGRES_DB: aranduka
+    volumes:
+      - aranduka-pg:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    restart: unless-stopped
+
+  # Copia de seguridad diaria (perfil opcional: docker compose --profile backup up)
+  backup:
+    build: .
+    profiles: ["backup"]
+    volumes:
+      - aranduka-data:/data
+      - ./data/backups:/data/backups
+    environment:
+      CONTABILIDAD_DB: /data/contabilidad.db
+      DATABASE_URL: ${DATABASE_URL:-}
+    entrypoint: ["sh", "-c", "while true; do python -m scripts.backup_programado; sleep 86400; done"]
+    restart: unless-stopped
+
+volumes:
+  aranduka-data:
+  aranduka-pg:

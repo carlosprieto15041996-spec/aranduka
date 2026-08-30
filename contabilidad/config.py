@@ -1,0 +1,91 @@
+"""Parámetros de configuración del sistema (moneda, país, valores legales)."""
+from __future__ import annotations
+
+import sqlite3
+
+# Configuración por defecto: Paraguay, guaraníes.
+# (más adelante se podrá elegir otro país / moneda al inicializar la base)
+DEFAULTS: dict[str, str] = {
+    "pais": "PY",
+    "moneda": "PYG",
+    "moneda_simbolo": "Gs",
+    "moneda_decimales": "0",
+    "moneda_sep_miles": ".",
+    # --- valores legales Paraguay (parametrizables; actualícense por decreto/ley) ---
+    "py_salario_minimo": "2798309",     # jornal mínimo legal mensual vigente
+    "py_ips_obrero": "0.09",            # aporte del trabajador (9%)
+    "py_ips_patronal": "0.165",         # aporte del empleador (16,5%)
+    "py_jornada_mensual_horas": "208",  # 8 h x 26 días
+    "py_iva_general": "0.10",            # IVA 10%
+    "py_iva_reducido": "0.05",           # IVA 5%
+    # --- retenciones a terceros (Paraguay) ---
+    "es_agente_retencion": "0",          # 1 = la empresa fue designada agente de retención por la SET
+    "py_ret_iva_tasa": "0.30",           # % del IVA a retener al proveedor (agente de retención)
+    "py_ret_renta_tasa": "0.0",          # % de la base a retener por renta (según caso; 0 = no aplica)
+    # --- facturación electrónica (SIFEN) — completar con los datos reales del emisor ---
+    "fe_ruc": "80000000",               # RUC del emisor sin DV
+    "fe_dv": "0",
+    "fe_razon_social": "Aranduka",
+    "fe_timbrado": "12345678",
+    "fe_establecimiento": "001",
+    "fe_punto": "001",
+    "fe_tipo_contribuyente": "2",        # 1 persona física, 2 persona jurídica
+    "fe_tipo_emision": "1",              # 1 normal, 2 contingencia
+    "fe_ambiente": "test",               # test | produccion
+    # --- seguridad ---
+    "seguridad_activa": "0",             # 1 = la API exige sesión y permisos por rol
+}
+
+
+def poblar_defaults(con: sqlite3.Connection, sobrescribir: bool = False) -> None:
+    for clave, valor in DEFAULTS.items():
+        if sobrescribir:
+            con.execute("INSERT INTO parametro (clave, valor) VALUES (?, ?) "
+                        "ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor", (clave, valor))
+        else:
+            con.execute("INSERT OR IGNORE INTO parametro (clave, valor) VALUES (?, ?)", (clave, valor))
+    con.commit()
+
+
+def get(con: sqlite3.Connection, clave: str, defecto: str | None = None) -> str:
+    fila = con.execute("SELECT valor FROM parametro WHERE clave = ?", (clave,)).fetchone()
+    if fila is not None:
+        return fila[0]
+    return DEFAULTS.get(clave, defecto)
+
+
+def get_float(con: sqlite3.Connection, clave: str, defecto: float = 0.0) -> float:
+    v = get(con, clave)
+    return float(v) if v is not None else defecto
+
+
+def get_int(con: sqlite3.Connection, clave: str, defecto: int = 0) -> int:
+    v = get(con, clave)
+    return int(float(v)) if v is not None else defecto
+
+
+def set(con: sqlite3.Connection, clave: str, valor, nota: str | None = None) -> None:
+    con.execute(
+        "INSERT INTO parametro (clave, valor, nota) VALUES (?, ?, ?) "
+        "ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor, "
+        "nota = COALESCE(excluded.nota, parametro.nota)",
+        (clave, str(valor), nota),
+    )
+    con.commit()
+
+
+def decimales(con: sqlite3.Connection) -> int:
+    return get_int(con, "moneda_decimales", 2)
+
+
+def redondear(con: sqlite3.Connection, x: float) -> float:
+    return round(x, decimales(con))
+
+
+def formato(con: sqlite3.Connection, x: float) -> str:
+    d = decimales(con)
+    simbolo = get(con, "moneda_simbolo", "")
+    txt = f"{x:,.{d}f}"
+    if get(con, "moneda_sep_miles", ",") == ".":
+        txt = txt.replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{simbolo} {txt}".strip()

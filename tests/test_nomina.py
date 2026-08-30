@@ -1,0 +1,130 @@
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from contabilidad import conectar, inicializar, cuentas, asientos, nomina, config
+from contabilidad.nomina import ErrorNomina
+from contabilidad.paraguay import Empleado, Novedades, ParametrosPY, calcular_nomina, irp_retencion_mensual
+from contabilidad.plan_base import PLAN_BASE
+
+
+PAR = ParametrosPY(salario_minimo=2_798_309, ips_obrero=0.09, ips_patronal=0.165,
+                   jornada_mensual_horas=208)
+
+
+def test_config_moneda_por_defecto_es_guaranies(con):
+    assert config.get(con, "moneda") == "PYG"
+    assert config.decimales(con) == 0
+    assert config.get(con, "pais") == "PY"
+
+
+def test_calculo_basico_ips():
+    emp = Empleado(salario_base=3_000_000)
+    r = calcular_nomina(emp, Novedades(), PAR)
+    assert r["total_devengado"] == 3_000_000
+    assert r["base_ips"] == 3_000_000
+    assert r["aporte_obrero"] == 270_000       # 9%
+    assert r["aporte_patronal"] == 495_000     # 16,5%
+    assert r["liquido"] == 2_730_000
+
+
+def test_horas_extra_y_bonificacion_familiar():
+    emp = Empleado(salario_base=2_600_000, hijos=2)
+    nov = Novedades(horas_extra_diurnas=10)
+    r = calcular_nomina(emp, nov, PAR)
+    valor_hora = 2_600_000 / 208
+    extra = round(10 * valor_hora * 1.5)
+    bonif = round(2 * 2_798_309 * 0.05)
+    assert any(l["codigo"] == "HED" and l["importe"] == extra for l in r["lineas"])
+    assert any(l["codigo"] == "BFA" and l["importe"] == bonif for l in r["lineas"])
+    # la bonificación familiar no es imponible para IPS
+    assert r["base_ips"] == 2_600_000 + extra
+    assert r["total_devengado"] == 2_600_000 + extra + bonif
+
+
+def test_sin_ips_si_no_aporta():
+    r = calcular_nomina(Empleado(salario_base=3_000_000, aporta_ips=False), Novedades(), PAR)
+    assert r["aporte_obrero"] == 0 and r["aporte_patronal"] == 0
+    assert r["liquido"] == 3_000_000
+
+
+def test_irp_escala_progresiva():
+    # renta mensual 5.000.000 -> anual 60.000.000 -> 8% de 50M + 9% de 10M = 4.900.000 /12
+    assert irp_retencion_mensual(5_000_000) == round(4_900_000 / 12)
+    assert irp_retencion_mensual(3_000_000) == round((36_000_000 * 0.08) / 12)
+
+
+def test_ciclo_nomina_contabiliza_cuadrado(con):
+    emp = nomina.crear_empleado(con, "Juan Giménez", 3_000_000, ci="1234567", hijos=1)
+    nid = nomina.calcular(con, emp, "2026-01", "2026-02-05")
+    r = nomina.recibo(con, nid)
+    assert r["nomina"]["estado"] == "CALCULADA"
+
+    asiento_id = nomina.contabilizar(con, nid)
+    a = asientos.obtener(con, asiento_id)
+    td = round(sum(m["debe"] for m in a["movimientos"]), 2)
+    th = round(sum(m["haber"] for m in a["movimientos"]), 2)
+    assert td == th
+    movs = {m["cuenta"]: (m["debe"], m["haber"]) for m in a["movimientos"]}
+    n = nomina._nomina(con, nid)
+    obrero = con.execute("SELECT importe FROM nomina_linea WHERE nomina_id=? AND codigo='IPS-O'",
+                         (nid,)).fetchone()["importe"]
+    assert movs["4650"][1] == n["liquido"]                       # líquido a pagar
+    assert movs["4760"][1] == obrero + n["aporte_patronal"]      # IPS obrero + patronal
+    assert movs["6420"][0] == n["aporte_patronal"]
+    assert movs["6400"][0] == n["total_devengado"]
+
+    pago = nomina.pagar(con, nid, "2026-02-05")
+    assert nomina._nomina(con, nid)["estado"] == "PAGADA"
+    ap = asientos.obtener(con, pago)
+    apm = {m["cuenta"]: (m["debe"], m["haber"]) for m in ap["movimientos"]}
+    assert apm["4650"][0] == n["liquido"] and apm["5720"][1] == n["liquido"]
+
+
+def test_no_recontabilizar_ni_duplicar_periodo(con):
+    emp = nomina.crear_empleado(con, "Ana López", 2_800_000)
+    nomina.calcular(con, emp, "2026-01", "2026-02-05")
+    with pytest.raises(ErrorNomina):
+        nomina.calcular(con, emp, "2026-01", "2026-02-05")
+
+
+def test_anular_nomina_revierte(con):
+    emp = nomina.crear_empleado(con, "Ana López", 2_800_000)
+    nid = nomina.calcular(con, emp, "2026-01", "2026-02-05")
+    aid = nomina.contabilizar(con, nid)
+    nomina.anular(con, nid)
+    assert nomina._nomina(con, nid)["estado"] == "ANULADA"
+    assert asientos.obtener(con, aid)["anulado"] == 1
+
+
+def test_aguinaldo_un_doceavo(con):
+    emp = nomina.crear_empleado(con, "Carlos Ruiz", 3_600_000)
+    for m in range(1, 13):
+        nomina.calcular(con, emp, f"2026-{m:02d}", f"2026-{m:02d}-28")
+    ag = nomina.calcular_aguinaldo(con, emp, 2026, "2026-12-20")
+    n = nomina._nomina(con, ag)
+    assert n["tipo"] == "AGUINALDO"
+    assert n["liquido"] == 3_600_000        # 12 * 3.600.000 / 12
+    aid = nomina.contabilizar(con, ag)
+    a = asientos.obtener(con, aid)
+    movs = {m["cuenta"]: (m["debe"], m["haber"]) for m in a["movimientos"]}
+    assert movs["6410"][0] == 3_600_000 and movs["4650"][1] == 3_600_000
+
+
+def test_planilla_ips_y_libro_sueldos(con):
+    e1 = nomina.crear_empleado(con, "Emp Uno", 3_000_000)
+    e2 = nomina.crear_empleado(con, "Emp Dos", 4_000_000)
+    nomina.calcular(con, e1, "2026-01", "2026-02-05")
+    nomina.calcular(con, e2, "2026-01", "2026-02-05")
+    p = nomina.planilla_ips(con, "2026-01")
+    assert p["total_base"] == 7_000_000
+    assert p["total_obrero"] == round(7_000_000 * 0.09)
+    assert p["total_patronal"] == round(7_000_000 * 0.165)
+    assert p["total_a_ingresar"] == p["total_obrero"] + p["total_patronal"]
+    ls = nomina.libro_sueldos(con, "2026-01")
+    assert len(ls["empleados"]) == 2
+    assert ls["totales"]["total_devengado"] == 7_000_000

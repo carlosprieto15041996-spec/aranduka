@@ -1,0 +1,26 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+COPY pyproject.toml README.md VERSION ./
+COPY contabilidad/ ./contabilidad/
+COPY api/ ./api/
+COPY scripts/ ./scripts/
+COPY web/ ./web/
+
+RUN pip install --no-cache-dir ".[postgres]"
+
+# Identificador de compilación (la interfaz avisa de la actualización cuando cambia).
+# Muchos hosts lo pasan solos:  --build-arg ARANDUKA_BUILD=$SOURCE_COMMIT
+ARG ARANDUKA_BUILD=""
+ENV ARANDUKA_BUILD=$ARANDUKA_BUILD
+
+# SQLite por defecto (volumen); PostgreSQL si se define DATABASE_URL.
+ENV CONTABILIDAD_DB=/data/contabilidad.db
+ENV PORT=8000
+VOLUME ["/data"]
+EXPOSE 8000
+
+# Crea/actualiza el esquema y el plan de cuentas (idempotente) y arranca la API.
+# Usa $PORT (Render/Railway lo definen); por defecto 8000.
+CMD ["sh", "-c", "python -m scripts.init_db && uvicorn api.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

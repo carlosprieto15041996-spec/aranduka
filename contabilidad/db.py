@@ -1,0 +1,287 @@
+"""Conexión a la base de datos, esquema y auditoría (cadena de hash).
+
+Soporta dos motores, **ambos gratuitos**:
+
+* **SQLite** (por defecto) — un archivo, cero configuración. Ideal para una PC.
+* **PostgreSQL** — para varias PC en red o acceso por internet. Se activa poniendo
+  la variable de entorno ``DATABASE_URL`` (p. ej. ``postgresql://user:pass@host:5432/aranduka``).
+
+El resto del código no cambia: sigue usando ``con.execute("... ?", params)``,
+``cur.lastrowid`` y ``except sqlite3.IntegrityError``. La capa PostgreSQL traduce
+el SQL y las excepciones al vuelo.
+"""
+from __future__ import annotations
+
+import contextvars
+import hashlib
+import os
+import re
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parent.parent
+DB_POR_DEFECTO = RAIZ / "data" / "contabilidad.db"
+ESQUEMA = Path(__file__).resolve().parent / "esquema.sql"
+
+# Usuario efectivo de la operación en curso (lo fija la capa de seguridad de la API).
+USUARIO_ACTUAL: contextvars.ContextVar[str] = contextvars.ContextVar("usuario_actual", default="sistema")
+
+
+# ---------------------------------------------------------------- selección de motor
+def url_postgres() -> str | None:
+    url = os.environ.get("DATABASE_URL", "").strip()
+    return url or None
+
+
+def motor() -> str:
+    return "postgresql" if url_postgres() else "sqlite"
+
+
+def ruta_db() -> Path:
+    return Path(os.environ.get("CONTABILIDAD_DB", DB_POR_DEFECTO))
+
+
+# ---------------------------------------------------------------- tablas con id serial
+def _tablas_con_id() -> set[str]:
+    """Tablas cuya PK es `id ... AUTOINCREMENT` (para añadir RETURNING id en PostgreSQL)."""
+    txt = ESQUEMA.read_text(encoding="utf-8")
+    out: set[str] = set()
+    for m in re.finditer(r"CREATE TABLE IF NOT EXISTS (\w+)\s*\(", txt):
+        cuerpo = txt[m.end():].split("\n);", 1)[0]   # solo el cuerpo de ESTA tabla
+        if re.search(r"\bid\b[^,\n]*INTEGER PRIMARY KEY AUTOINCREMENT", cuerpo, re.I):
+            out.add(m.group(1).lower())
+    return out
+
+
+_TABLAS_ID = _tablas_con_id()
+
+# datetime('now') de SQLite → texto ISO en UTC ('YYYY-MM-DD HH:MM:SS')
+_PG_AHORA = "to_char((now() at time zone 'UTC'), 'YYYY-MM-DD HH24:MI:SS')"
+
+
+def _traducir(sql: str, con_params: bool, quiere_id: bool = True) -> tuple[str, bool]:
+    """Adapta una sentencia SQLite a PostgreSQL. Devuelve (sql, se_añadió_RETURNING_id)."""
+    sql = re.sub(r"datetime\('now'\)", _PG_AHORA, sql, flags=re.I)
+    # julianday(a) - julianday(b)  →  (a::date - b::date)   (diferencia en días)
+    sql = re.sub(r"CAST\(\s*julianday\((.*?)\)\s*-\s*julianday\((.*?)\)\s*AS INTEGER\s*\)",
+                 r"(\1)::date - (\2)::date", sql, flags=re.I)
+    # ROUND(expr, n): PostgreSQL solo tiene round(numeric, int)
+    sql = re.sub(r"\bROUND\s*\(\s*([^(),]+?)\s*,\s*(\d+)\s*\)", r"ROUND((\1)::numeric, \2)", sql, flags=re.I)
+    or_ignore = re.search(r"INSERT\s+OR\s+IGNORE\s+INTO", sql, re.I) is not None
+    sql = re.sub(r"INSERT\s+OR\s+IGNORE\s+INTO", "INSERT INTO", sql, flags=re.I)
+    sql = re.sub(r"INSERT\s+OR\s+REPLACE\s+INTO", "INSERT INTO", sql, flags=re.I)
+
+    add_id = False
+    mins = re.match(r"\s*INSERT\s+INTO\s+(\w+)", sql, re.I)
+    if mins and quiere_id and mins.group(1).lower() in _TABLAS_ID and "RETURNING" not in sql.upper():
+        add_id = True
+
+    if con_params:
+        # `%` literal (p. ej. LIKE '57%') debe escaparse antes de poner los marcadores
+        sql = sql.replace("%", "%%").replace("?", "%s")
+
+    if or_ignore and "ON CONFLICT" not in sql.upper():
+        sql = sql.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
+    if add_id:
+        sql = sql.rstrip().rstrip(";") + " RETURNING id"
+    return sql, add_id
+
+
+def _split_sentencias(script: str) -> list[str]:
+    # los comentarios `-- ...` pueden contener ';', así que se quitan antes de partir
+    limpio = re.sub(r"--[^\n]*", "", script)
+    return [s.strip() for s in limpio.split(";") if s.strip()]
+
+
+def _a_postgres(esquema: str) -> str:
+    """Convierte `esquema.sql` (SQLite) a PostgreSQL: FKs diferidas, BIGSERIAL, tipos."""
+    lineas, fks, tabla = [], [], None
+    for ln in esquema.split("\n"):
+        mt = re.match(r"\s*CREATE TABLE IF NOT EXISTS (\w+)", ln)
+        if mt:
+            tabla = mt.group(1)
+        mref = re.search(r"\s*REFERENCES\s+(\w+)\s*\(\s*(\w+)\s*\)", ln)
+        if mref and tabla:
+            mcol = re.match(r"\s*(\w+)\s", ln)
+            if mcol:
+                fks.append(f"ALTER TABLE {tabla} ADD FOREIGN KEY ({mcol.group(1)}) "
+                           f"REFERENCES {mref.group(1)}({mref.group(2)});")
+                ln = ln[:mref.start()].rstrip() + ln[mref.end():]
+        lineas.append(ln)
+    sql = "\n".join(lineas)
+    sql = re.sub(r"INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT", "BIGSERIAL PRIMARY KEY", sql, flags=re.I)
+    sql = re.sub(r"\bAUTOINCREMENT\b", "", sql, flags=re.I)
+    sql = re.sub(r"datetime\('now'\)", _PG_AHORA, sql, flags=re.I)
+    sql = re.sub(r"\bREAL\b", "DOUBLE PRECISION", sql)
+    return sql + "\n\n-- claves foráneas (diferidas para permitir referencias adelantadas)\n" + "\n".join(fks)
+
+
+# ---------------------------------------------------------------- envoltura PostgreSQL
+class _CursorPG:
+    def __init__(self, cur):
+        self._c = cur
+        self.lastrowid = None
+
+    def __iter__(self):
+        return iter(self._c)
+
+    def fetchone(self):
+        return self._c.fetchone()
+
+    def fetchall(self):
+        return self._c.fetchall()
+
+
+def _fila_factory(cur):
+    cols = [d.name for d in cur.description] if cur.description else []
+
+    def make(values):
+        return _Fila(cols, values)
+    return make
+
+
+class _Fila(dict):
+    """Fila accesible por nombre (r["x"]) y por posición (r[0]); `dict(r)` funciona."""
+    __slots__ = ("_v",)
+
+    def __init__(self, cols, values):
+        super().__init__(zip(cols, values))
+        object.__setattr__(self, "_v", tuple(values))
+
+    def __getitem__(self, k):
+        if isinstance(k, int):
+            return self._v[k]
+        return dict.__getitem__(self, k)
+
+
+class ConexionPG:
+    """Imita la parte de `sqlite3.Connection` que usa el proyecto, sobre psycopg 3."""
+    tipo = "postgresql"
+
+    def __init__(self, dsn: str):
+        import psycopg
+        self._psycopg = psycopg
+        self._con = psycopg.connect(dsn, autocommit=False, row_factory=_fila_factory)
+
+    # `con.row_factory = ...` de db.py se ignora (ya lo fija psycopg)
+    row_factory = None
+
+    def _ejecutar(self, sql, params, *, many=False, quiere_id=True):
+        cur = self._con.cursor()
+        sql2, add_id = _traducir(sql, con_params=bool(params) or many,
+                                 quiere_id=quiere_id and not many)
+        try:
+            if many:
+                cur.executemany(sql2, [list(p) for p in params])
+            elif params:
+                cur.execute(sql2, list(params))
+            else:
+                cur.execute(sql2)
+        except self._psycopg.errors.IntegrityError as e:
+            self._con.rollback()
+            raise sqlite3.IntegrityError(str(e).strip()) from e
+        except self._psycopg.Error as e:
+            self._con.rollback()
+            raise sqlite3.OperationalError(str(e).strip()) from e
+        env = _CursorPG(cur)
+        if add_id:
+            fila = cur.fetchone()
+            env.lastrowid = fila[0] if fila else None
+        return env
+
+    def execute(self, sql, params=()):
+        return self._ejecutar(sql, params)
+
+    def executemany(self, sql, seq):
+        return self._ejecutar(sql, list(seq), many=True)
+
+    def executescript(self, script):
+        for stmt in _split_sentencias(script):
+            self._con.execute(stmt)
+        return self
+
+    def commit(self):
+        self._con.commit()
+
+    def rollback(self):
+        self._con.rollback()
+
+    def close(self):
+        self._con.close()
+
+
+# ---------------------------------------------------------------- conexión
+def conectar(ruta: str | os.PathLike | None = None):
+    """Devuelve una conexión al motor activo.
+
+    - Con `DATABASE_URL` definido → PostgreSQL (`ConexionPG`).
+    - Si no → SQLite (`sqlite3.Connection`), en `ruta` o en `CONTABILIDAD_DB`.
+    """
+    dsn = url_postgres()
+    if dsn and ruta is None:
+        return ConexionPG(dsn)
+    destino = Path(ruta) if ruta is not None else ruta_db()
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(destino)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys = ON")
+    return con
+
+
+# (tabla, columna, definición) — se añaden si faltan en bases SQLite ya creadas
+_MIGRACIONES = [
+    ("documento", "asiento_auto", "INTEGER NOT NULL DEFAULT 0"),
+    ("aplicacion", "asiento_auto", "INTEGER NOT NULL DEFAULT 0"),
+    ("auditoria", "hash_anterior", "TEXT"),
+    ("auditoria", "hash", "TEXT"),
+    ("movimiento", "centro_costo", "TEXT"),
+    ("retencion", "asiento_auto", "INTEGER NOT NULL DEFAULT 0"),
+]
+
+
+def _migrar(con) -> None:
+    """Migraciones incrementales — solo SQLite (en PostgreSQL el esquema ya está al día)."""
+    if getattr(con, "tipo", "sqlite") == "postgresql":
+        return
+    for tabla, columna, definicion in _MIGRACIONES:
+        cols = {r["name"] for r in con.execute(f"PRAGMA table_info({tabla})")}
+        if columna not in cols:
+            con.execute(f"ALTER TABLE {tabla} ADD COLUMN {columna} {definicion}")
+
+
+_INICIALIZADAS: set[str] = set()
+
+
+def inicializar(con) -> None:
+    es_pg = getattr(con, "tipo", "sqlite") == "postgresql"
+    clave = url_postgres() if es_pg else str(ruta_db())
+    if es_pg and clave in _INICIALIZADAS:
+        return  # en PostgreSQL no repetimos el DDL en cada request
+    esquema = ESQUEMA.read_text(encoding="utf-8")
+    con.executescript(_a_postgres(esquema) if es_pg else esquema)
+    _migrar(con)
+    con.commit()
+    from . import config
+    config.poblar_defaults(con)
+    if clave:
+        _INICIALIZADAS.add(clave)
+
+
+def auditar(con, accion: str, entidad: str,
+            entidad_id: str | int | None = None, detalle: str | None = None,
+            usuario: str = "sistema") -> None:
+    """Registra un evento de auditoría encadenado por hash (tamper-evident)."""
+    if usuario == "sistema":
+        usuario = USUARIO_ACTUAL.get()
+    ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    eid = str(entidad_id) if entidad_id is not None else None
+    prev = con.execute("SELECT hash FROM auditoria ORDER BY id DESC LIMIT 1").fetchone()
+    hash_anterior = (prev[0] if prev else "") or ""
+    payload = "|".join([ts, usuario, accion, entidad, eid or "", detalle or "", hash_anterior])
+    h = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    con.execute(
+        "INSERT INTO auditoria (ts, usuario, accion, entidad, entidad_id, detalle, "
+        "hash_anterior, hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (ts, usuario, accion, entidad, eid, detalle, hash_anterior, h),
+    )

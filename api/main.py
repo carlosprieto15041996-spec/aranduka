@@ -1,0 +1,1917 @@
+"""API REST del sistema contable (FastAPI).
+
+Ejecutar:  uvicorn api.main:app --reload
+Docs:      http://127.0.0.1:8000/docs
+"""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from contabilidad import (conectar, inicializar, cuentas, asientos, reportes,
+                          terceros, cartera, bancos, inventario, nomina, config,
+                          dashboard, ruc, facturacion_electronica as fe,
+                          integraciones as integ)
+from contabilidad.asientos import Linea, ErrorAsiento
+from contabilidad.cuentas import ErrorCuenta
+from contabilidad.terceros import ErrorTercero
+from contabilidad.cartera import ErrorCartera
+from contabilidad.bancos import ErrorBanco
+from contabilidad.inventario import ErrorInventario
+from contabilidad.nomina import ErrorNomina
+from contabilidad.facturacion_electronica import ErrorFE
+from contabilidad.integraciones import ErrorIntegracion
+from contabilidad import (seguridad, backups, cierre, libros_fiscales, liquidaciones,
+                          centros, activos, facturas as facturas_mod, ocr as ocr_mod)
+from contabilidad.cierre import ErrorCierre
+from contabilidad.liquidaciones import ErrorLiquidacion
+from contabilidad.centros import ErrorCentro
+from contabilidad.activos import ErrorActivo
+from contabilidad.facturas import Item, ErrorFactura
+from contabilidad import importar as importar_mod, notas as notas_mod, marangatu as mg_mod
+from contabilidad.importar import ErrorImportacion
+from contabilidad.notas import ErrorNota
+from contabilidad.marangatu import ErrorMarangatu
+from contabilidad.db import USUARIO_ACTUAL
+
+_RAIZ = Path(__file__).resolve().parent.parent
+try:
+    VERSION = (_RAIZ / "VERSION").read_text(encoding="utf-8").strip()
+except OSError:
+    VERSION = "0"
+WEB_DIR = _RAIZ / "web"
+# "build" cambia en cada despliegue (mtime del index.html) o lo fija el hosting (ARANDUKA_BUILD)
+try:
+    _BUILD = os.environ.get("ARANDUKA_BUILD") or str(int((WEB_DIR / "index.html").stat().st_mtime))
+except OSError:
+    _BUILD = VERSION
+
+app = FastAPI(title="Aranduka · Sistema Contable", version=VERSION)
+
+# Permiso requerido por (método, patrón de ruta). Solo se aplica si seguridad_activa = 1.
+_PERMISOS_RUTA = [
+    ("POST", r"/asientos$", "asiento.crear"),
+    ("POST", r"/asientos/\d+/anular$", "asiento.anular"),
+    ("POST", r"/cuentas$", "cuenta.crear"),
+    ("POST", r"/documentos$", "cartera.documento"),
+    ("POST", r"/facturas$", "cartera.documento"),
+    ("POST", r"/facturas/ocr$", "cartera.documento"),
+    ("POST", r"/facturas/\d+/anular$", "cartera.documento"),
+    ("POST", r"/notas$", "cartera.documento"),
+    ("POST", r"/notas/\d+/anular$", "cartera.documento"),
+    ("POST", r"/importar/", "*"),
+    ("POST", r"/documentos/\d+/aplicar$", "cartera.aplicar"),
+    ("POST", r"/documentos/\d+/anular$", "cartera.documento"),
+    ("POST", r"/retenciones$", "cartera.aplicar"),
+    ("POST", r"/retenciones/\d+/anular$", "cartera.aplicar"),
+    ("POST", r"/bancos/\d+/conciliar-automatico$", "banco.conciliar"),
+    ("POST", r"/movimientos-banco/\d+/conciliar$", "banco.conciliar"),
+    ("POST", r"/movimientos-banco/\d+/deshacer$", "banco.conciliar"),
+    ("POST", r"/bancos/reglas$", "banco.regla"),
+    ("POST", r"/bancos/\d+/aplicar-reglas$", "banco.conciliar"),
+    ("POST", r"/bancos/\d+/importar$", "banco.conciliar"),
+    ("POST", r"/productos", "inventario.entrada"),
+    ("POST", r"/empleados/\d+/vacaciones$", "nomina.contabilizar"),
+    ("POST", r"/empleados/\d+/liquidacion$", "nomina.contabilizar"),
+    ("POST", r"/liquidaciones/\d+/contabilizar$", "nomina.contabilizar"),
+    ("POST", r"/empleados", "empleado.gestionar"),
+    ("POST", r"/nominas/calcular$", "nomina.calcular"),
+    ("POST", r"/nominas/\d+/contabilizar$", "nomina.contabilizar"),
+    ("POST", r"/nominas/\d+/pagar$", "nomina.pagar"),
+    ("POST", r"/nominas/\d+/anular$", "nomina.contabilizar"),
+    ("POST", r"/facturacion-electronica/emitir$", "de.emitir"),
+    ("POST", r"/facturacion-electronica/\d+/transmitir$", "de.transmitir"),
+    ("POST", r"/facturacion-electronica/\d+/cancelar$", "de.cancelar"),
+    ("PUT", r"/parametros/", "parametro.editar"),
+    ("POST", r"/centros$", "cuenta.crear"),
+    ("POST", r"/activos$", "asiento.crear"),
+    ("POST", r"/activos/depreciar$", "asiento.crear"),
+    ("POST", r"/activos/\d+/baja$", "asiento.crear"),
+    ("POST", r"/cierre/\d+/regularizar$", "ejercicio.cerrar"),
+    ("POST", r"/cierre/\d+/cerrar$", "ejercicio.cerrar"),
+    ("POST", r"/cierre/\d+/reabrir$", "*"),
+    ("POST", r"/usuarios", "*"),
+    ("POST", r"/backups", "*"),
+]
+_ABIERTAS = ("/ui", "/docs", "/openapi.json", "/redoc", "/auth/login", "/",
+             "/favicon.ico", "/config/publico", "/version")
+
+
+@app.middleware("http")
+async def guardia_seguridad(request: Request, call_next):
+    con = conectar()
+    inicializar(con)
+    try:
+        activa = config.get(con, "seguridad_activa", "0") == "1"
+        path = request.url.path
+        if (not activa or request.method == "OPTIONS"
+                or any(path == p or path.startswith(p + "/") or path == "/" for p in _ABIERTAS)
+                or path.startswith("/ui")):
+            return await call_next(request)
+
+        auth = request.headers.get("authorization", "")
+        token = auth[7:] if auth.lower().startswith("bearer ") else ""
+        try:
+            usr = seguridad.usuario_de_token(con, token)
+        except seguridad.ErrorSeguridad as e:
+            return JSONResponse({"detail": str(e)}, status_code=401)
+
+        permiso = "lectura"
+        for metodo, patron, perm in _PERMISOS_RUTA:
+            if request.method == metodo and re.match(patron, path):
+                permiso = perm
+                break
+        else:
+            if request.method != "GET":
+                permiso = "*"
+        if not seguridad.tiene_permiso(usr["rol"], permiso):
+            return JSONResponse(
+                {"detail": f"El rol {usr['rol']} no tiene el permiso '{permiso}'"},
+                status_code=403)
+        tok = USUARIO_ACTUAL.set(usr["usuario"])
+        try:
+            return await call_next(request)
+        finally:
+            USUARIO_ACTUAL.reset(tok)
+    finally:
+        con.close()
+
+
+@app.get("/dashboard")
+def get_dashboard(hasta: Optional[str] = None):
+    con = db()
+    try:
+        return dashboard.resumen(con, hasta)
+    finally:
+        con.close()
+
+
+def db():
+    con = conectar()
+    inicializar(con)
+    return con
+
+
+# ---------- modelos ----------
+class CuentaIn(BaseModel):
+    codigo: str
+    nombre: str
+    naturaleza: str
+    codigo_padre: Optional[str] = None
+    imputable: bool = True
+
+
+class LineaIn(BaseModel):
+    cuenta: str
+    debe: float = 0.0
+    haber: float = 0.0
+    detalle: Optional[str] = None
+    centro: Optional[str] = None
+
+
+class AsientoIn(BaseModel):
+    fecha: str = Field(..., examples=["2026-01-15"])
+    concepto: str
+    referencia: Optional[str] = None
+    lineas: list[LineaIn]
+
+
+# ---------- cuentas ----------
+@app.get("/cuentas")
+def listar_cuentas():
+    con = db()
+    try:
+        return [dict(r) for r in cuentas.listar(con)]
+    finally:
+        con.close()
+
+
+@app.post("/cuentas", status_code=201)
+def crear_cuenta(c: CuentaIn):
+    con = db()
+    try:
+        cuentas.crear(con, c.codigo, c.nombre, c.naturaleza, c.codigo_padre, c.imputable)
+        return dict(cuentas.obtener(con, c.codigo))
+    except ErrorCuenta as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+# ---------- asientos ----------
+@app.get("/asientos")
+def listar_asientos(anio: Optional[int] = None, incluir_anulados: bool = True):
+    con = db()
+    try:
+        return asientos.listar(con, anio, incluir_anulados)
+    finally:
+        con.close()
+
+
+@app.get("/asientos/{asiento_id}")
+def ver_asiento(asiento_id: int):
+    con = db()
+    try:
+        a = asientos.obtener(con, asiento_id)
+        if a is None:
+            raise HTTPException(404, "Asiento no encontrado")
+        return a
+    finally:
+        con.close()
+
+
+@app.post("/asientos", status_code=201)
+def crear_asiento(a: AsientoIn):
+    con = db()
+    try:
+        aid = asientos.registrar(
+            con, a.fecha, a.concepto,
+            [Linea(**l.model_dump()) for l in a.lineas],
+            referencia=a.referencia,
+        )
+        return asientos.obtener(con, aid)
+    except ErrorAsiento as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/asientos/{asiento_id}/anular", status_code=201)
+def anular_asiento(asiento_id: int, fecha: Optional[str] = None):
+    con = db()
+    try:
+        nid = asientos.anular(con, asiento_id, fecha)
+        return asientos.obtener(con, nid)
+    except ErrorAsiento as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+# ---------- terceros y cartera ----------
+class TerceroIn(BaseModel):
+    tipo: str
+    nombre: str
+    nif: Optional[str] = None
+    email: Optional[str] = None
+    cuenta: Optional[str] = None
+    dias_pago: int = 30
+
+
+class DocumentoIn(BaseModel):
+    tercero_id: int
+    numero: str
+    fecha: str
+    importe: float
+    sentido: Optional[str] = None
+    vencimiento: Optional[str] = None
+    asiento_id: Optional[int] = None
+    base: Optional[float] = None
+    iva: Optional[float] = None
+    cuenta_resultado: Optional[str] = None
+    cuenta_iva: Optional[str] = None
+    concepto: Optional[str] = None
+    generar_asiento: bool = True
+
+
+class AplicacionIn(BaseModel):
+    importe: float
+    fecha: str
+    medio: Optional[str] = None
+    asiento_id: Optional[int] = None
+    nota: Optional[str] = None
+    cuenta_tesoreria: Optional[str] = None
+    generar_asiento: bool = True
+    retencion_iva: float = 0.0
+    retencion_renta: float = 0.0
+    ret_numero: Optional[str] = None
+    ret_timbrado: Optional[str] = None
+
+
+@app.get("/terceros")
+def listar_terceros(tipo: Optional[str] = None):
+    con = db()
+    try:
+        return terceros.listar(con, tipo)
+    finally:
+        con.close()
+
+
+@app.post("/terceros", status_code=201)
+def crear_tercero(t: TerceroIn):
+    con = db()
+    try:
+        tid = terceros.crear(con, t.tipo, t.nombre, t.nif, t.email, t.cuenta, t.dias_pago)
+        return dict(terceros.obtener(con, tid))
+    except ErrorTercero as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/terceros/{tercero_id}/estado-cuenta")
+def estado_cuenta_tercero(tercero_id: int):
+    con = db()
+    try:
+        return terceros.estado_cuenta(con, tercero_id)
+    except ErrorTercero as e:
+        raise HTTPException(404, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/documentos", status_code=201)
+def crear_documento(d: DocumentoIn):
+    con = db()
+    try:
+        did = cartera.registrar_documento(
+            con, d.tercero_id, d.numero, d.fecha, d.importe,
+            d.sentido, d.vencimiento, d.asiento_id,
+            base=d.base, iva=d.iva, cuenta_resultado=d.cuenta_resultado,
+            cuenta_iva=d.cuenta_iva, concepto=d.concepto,
+            generar_asiento=d.generar_asiento,
+        )
+        doc = con.execute("SELECT * FROM documento WHERE id = ?", (did,)).fetchone()
+        return dict(doc)
+    except (ErrorCartera, ErrorTercero) as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/documentos/{documento_id}/aplicar", status_code=201)
+def aplicar_documento(documento_id: int, a: AplicacionIn):
+    con = db()
+    try:
+        aid = cartera.aplicar(con, documento_id, a.importe, a.fecha, a.medio,
+                              a.asiento_id, a.nota, cuenta_tesoreria=a.cuenta_tesoreria,
+                              retencion_iva=a.retencion_iva, retencion_renta=a.retencion_renta,
+                              ret_numero=a.ret_numero, ret_timbrado=a.ret_timbrado,
+                              generar_asiento=a.generar_asiento)
+        return dict(con.execute("SELECT * FROM aplicacion WHERE id = ?", (aid,)).fetchone())
+    except ErrorCartera as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/documentos/{documento_id}/anular", status_code=200)
+def anular_documento(documento_id: int):
+    con = db()
+    try:
+        cartera.anular_documento(con, documento_id)
+        return {"ok": True}
+    except ErrorCartera as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/cartera/pendientes")
+def cartera_pendientes(sentido: Optional[str] = None, a_fecha: Optional[str] = None):
+    con = db()
+    try:
+        return cartera.pendientes(con, sentido, a_fecha)
+    finally:
+        con.close()
+
+
+@app.get("/cartera/vencidos")
+def cartera_vencidos(sentido: Optional[str] = None, a_fecha: Optional[str] = None,
+                     dias_aviso: int = 0):
+    con = db()
+    try:
+        return cartera.vencidos(con, sentido, a_fecha, dias_aviso)
+    finally:
+        con.close()
+
+
+@app.get("/cartera/aging")
+def cartera_aging(sentido: str, a_fecha: Optional[str] = None):
+    con = db()
+    try:
+        return cartera.aging(con, sentido, a_fecha)
+    finally:
+        con.close()
+
+
+# ---------- retenciones (IVA / renta) ----------
+from contabilidad import retenciones as ret_mod
+
+
+class RetencionIn(BaseModel):
+    sentido: str
+    tercero_id: int
+    fecha: str
+    ret_iva: float = 0.0
+    ret_renta: float = 0.0
+    base: float = 0.0
+    numero: Optional[str] = None
+    timbrado: Optional[str] = None
+    factura_id: Optional[int] = None
+    documento_id: Optional[int] = None
+
+
+@app.get("/retenciones")
+def retenciones_listar(sentido: Optional[str] = None, desde: Optional[str] = None,
+                       hasta: Optional[str] = None, orden: str = "asc"):
+    con = db()
+    try:
+        return ret_mod.listar(con, sentido=sentido, desde=desde, hasta=hasta, orden=orden)
+    finally:
+        con.close()
+
+
+@app.get("/retenciones/libro/{periodo}")
+def retenciones_libro(periodo: str, sentido: str = "SUFRIDA"):
+    con = db()
+    try:
+        return ret_mod.libro(con, periodo, sentido)
+    finally:
+        con.close()
+
+
+@app.post("/retenciones", status_code=201)
+def retenciones_crear(r: RetencionIn):
+    con = db()
+    try:
+        ids = ret_mod.registrar(con, r.sentido, r.tercero_id, r.fecha,
+                                ret_iva=r.ret_iva, ret_renta=r.ret_renta, base=r.base,
+                                numero=r.numero, timbrado=r.timbrado,
+                                factura_id=r.factura_id, documento_id=r.documento_id)
+        return {"ids": ids}
+    except (ret_mod.ErrorRetencion, asientos.ErrorAsiento) as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/retenciones/{retencion_id}/anular", status_code=200)
+def retenciones_anular(retencion_id: int, fecha: Optional[str] = None):
+    con = db()
+    try:
+        ret_mod.anular(con, retencion_id, fecha)
+        return {"ok": True}
+    except ret_mod.ErrorRetencion as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+# ---------- conciliación bancaria ----------
+class CuentaBancariaIn(BaseModel):
+    nombre: str
+    cuenta: str
+    iban: Optional[str] = None
+
+
+class ReglaIn(BaseModel):
+    patron: str
+    cuenta: str
+    cuenta_bancaria_id: Optional[int] = None
+    signo: Optional[str] = None
+    concepto_asiento: Optional[str] = None
+    prioridad: int = 100
+
+
+class ConciliarIn(BaseModel):
+    movimiento_id: int
+    nota: Optional[str] = None
+
+
+@app.get("/bancos")
+def listar_bancos():
+    con = db()
+    try:
+        return [dict(r) for r in con.execute("SELECT * FROM cuenta_bancaria ORDER BY id")]
+    finally:
+        con.close()
+
+
+@app.post("/bancos", status_code=201)
+def crear_banco(c: CuentaBancariaIn):
+    con = db()
+    try:
+        return {"id": bancos.crear_cuenta_bancaria(con, c.nombre, c.cuenta, c.iban)}
+    except ErrorBanco as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/bancos/{cb_id}/importar")
+async def importar_extracto(cb_id: int, archivo: UploadFile = File(...),
+                            delimiter: str = ";", decimal: str = ","):
+    import tempfile
+    con = db()
+    try:
+        data = await archivo.read()
+        with tempfile.NamedTemporaryFile("wb", suffix=".csv", delete=False) as tmp:
+            tmp.write(data)
+            ruta = tmp.name
+        try:
+            return bancos.importar_extracto_csv(con, cb_id, ruta,
+                                                delimiter=delimiter, decimal=decimal)
+        finally:
+            os.unlink(ruta)
+    except ErrorBanco as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/bancos/{cb_id}/sugerencias")
+def banco_sugerencias(cb_id: int, dias: int = 4):
+    con = db()
+    try:
+        return bancos.sugerencias(con, cb_id, dias)
+    except ErrorBanco as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/bancos/{cb_id}/conciliar-automatico")
+def banco_conciliar_auto(cb_id: int, dias: int = 4):
+    con = db()
+    try:
+        return bancos.conciliar_automatico(con, cb_id, dias)
+    except ErrorBanco as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/movimientos-banco/{mb_id}/conciliar", status_code=201)
+def banco_conciliar_manual(mb_id: int, c: ConciliarIn):
+    con = db()
+    try:
+        return {"id": bancos.conciliar_manual(con, mb_id, c.movimiento_id, nota=c.nota)}
+    except ErrorBanco as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/movimientos-banco/{mb_id}/deshacer")
+def banco_deshacer(mb_id: int):
+    con = db()
+    try:
+        bancos.deshacer_conciliacion(con, mb_id)
+        return {"ok": True}
+    except ErrorBanco as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/bancos/reglas", status_code=201)
+def crear_regla(r: ReglaIn):
+    con = db()
+    try:
+        return {"id": bancos.crear_regla(con, r.patron, r.cuenta,
+                                         cuenta_bancaria_id=r.cuenta_bancaria_id,
+                                         signo=r.signo, concepto_asiento=r.concepto_asiento,
+                                         prioridad=r.prioridad)}
+    except ErrorBanco as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/bancos/{cb_id}/aplicar-reglas")
+def banco_aplicar_reglas(cb_id: int):
+    con = db()
+    try:
+        return bancos.aplicar_reglas(con, cb_id)
+    except ErrorBanco as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/bancos/{cb_id}/conciliacion")
+def banco_estado_conciliacion(cb_id: int, hasta: Optional[str] = None):
+    con = db()
+    try:
+        return bancos.estado_conciliacion(con, cb_id, hasta)
+    except ErrorBanco as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+# ---------- inventario ----------
+class ProductoIn(BaseModel):
+    sku: str
+    nombre: str
+    metodo: str = "PROMEDIO"
+    cuenta_existencias: str = "3000"
+    cuenta_coste: str = "6100"
+    cuenta_ventas: str = "7000"
+    stock_minimo: float = 0
+
+
+class EntradaIn(BaseModel):
+    fecha: str
+    cantidad: float
+    coste_unitario: float
+    concepto: Optional[str] = None
+    referencia: Optional[str] = None
+    contrapartida: str = "4000"
+    generar_asiento: bool = True
+
+
+class SalidaIn(BaseModel):
+    fecha: str
+    cantidad: float
+    concepto: Optional[str] = None
+    referencia: Optional[str] = None
+    generar_asiento: bool = True
+
+
+class AjusteIn(BaseModel):
+    fecha: str
+    cantidad_contada: float
+    coste_unitario: Optional[float] = None
+    concepto: Optional[str] = None
+
+
+@app.get("/productos")
+def listar_productos():
+    con = db()
+    try:
+        return [dict(r) for r in con.execute("SELECT * FROM producto ORDER BY sku")]
+    finally:
+        con.close()
+
+
+@app.post("/productos", status_code=201)
+def crear_producto(p: ProductoIn):
+    con = db()
+    try:
+        pid = inventario.crear_producto(con, p.sku, p.nombre, p.metodo,
+                                        cuenta_existencias=p.cuenta_existencias,
+                                        cuenta_coste=p.cuenta_coste, cuenta_ventas=p.cuenta_ventas,
+                                        stock_minimo=p.stock_minimo)
+        return dict(inventario.obtener(con, pid))
+    except ErrorInventario as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/productos/{pid}/entrada", status_code=201)
+def producto_entrada(pid: int, e: EntradaIn):
+    con = db()
+    try:
+        mid = inventario.entrada(con, pid, e.fecha, e.cantidad, e.coste_unitario,
+                                 concepto=e.concepto, referencia=e.referencia,
+                                 contrapartida=e.contrapartida, generar_asiento=e.generar_asiento)
+        return dict(con.execute("SELECT * FROM movimiento_stock WHERE id = ?", (mid,)).fetchone())
+    except ErrorInventario as ex:
+        raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.post("/productos/{pid}/salida", status_code=201)
+def producto_salida(pid: int, s: SalidaIn):
+    con = db()
+    try:
+        mid = inventario.salida(con, pid, s.fecha, s.cantidad, concepto=s.concepto,
+                                referencia=s.referencia, generar_asiento=s.generar_asiento)
+        return dict(con.execute("SELECT * FROM movimiento_stock WHERE id = ?", (mid,)).fetchone())
+    except ErrorInventario as ex:
+        raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.post("/productos/{pid}/ajuste", status_code=201)
+def producto_ajuste(pid: int, a: AjusteIn):
+    con = db()
+    try:
+        mid = inventario.ajuste(con, pid, a.fecha, a.cantidad_contada,
+                                coste_unitario=a.coste_unitario, concepto=a.concepto)
+        return {"movimiento_id": mid, "sin_cambios": mid is None}
+    except ErrorInventario as ex:
+        raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.get("/productos/{pid}/kardex")
+def producto_kardex(pid: int, desde: Optional[str] = None, hasta: Optional[str] = None):
+    con = db()
+    try:
+        return inventario.kardex(con, pid, desde, hasta)
+    except ErrorInventario as ex:
+        raise HTTPException(404, str(ex))
+    finally:
+        con.close()
+
+
+@app.get("/inventario/valoracion")
+def inventario_valoracion(a_fecha: Optional[str] = None):
+    con = db()
+    try:
+        return inventario.valoracion(con, a_fecha=a_fecha)
+    finally:
+        con.close()
+
+
+@app.get("/inventario/bajo-minimo")
+def inventario_bajo_minimo():
+    con = db()
+    try:
+        return inventario.bajo_minimo(con)
+    finally:
+        con.close()
+
+
+@app.get("/inventario/cuadre")
+def inventario_cuadre(cuenta_existencias: str = "3000", a_fecha: Optional[str] = None):
+    con = db()
+    try:
+        return inventario.cuadre_contable(con, cuenta_existencias, a_fecha)
+    finally:
+        con.close()
+
+
+# ---------- configuración ----------
+_PARAMS_PUBLICOS = ("pais", "moneda", "moneda_simbolo", "moneda_decimales",
+                    "moneda_sep_miles", "seguridad_activa", "fe_ambiente",
+                    "fe_razon_social", "es_agente_retencion", "py_ret_iva_tasa",
+                    "py_ret_renta_tasa")
+
+
+@app.get("/version")
+def version():
+    """Versión y 'build' actuales. La interfaz web lo consulta para avisar de una actualización."""
+    return {"version": VERSION, "build": _BUILD}
+
+
+@app.get("/config/publico")
+def config_publico():
+    from contabilidad.db import motor
+    con = db()
+    try:
+        datos = {k: config.get(con, k) for k in _PARAMS_PUBLICOS}
+        datos["motor_bd"] = motor()
+        return datos
+    finally:
+        con.close()
+
+
+@app.get("/parametros")
+def listar_parametros():
+    con = db()
+    try:
+        return {r["clave"]: r["valor"] for r in con.execute("SELECT clave, valor FROM parametro")}
+    finally:
+        con.close()
+
+
+@app.put("/parametros/{clave}")
+def set_parametro(clave: str, valor: str):
+    con = db()
+    try:
+        config.set(con, clave, valor)
+        return {"clave": clave, "valor": config.get(con, clave)}
+    finally:
+        con.close()
+
+
+# ---------- nómina ----------
+class EmpleadoIn(BaseModel):
+    nombre: str
+    salario_base: float
+    ci: Optional[str] = None
+    fecha_ingreso: Optional[str] = None
+    cargo: Optional[str] = None
+    hijos: int = 0
+    aporta_ips: bool = True
+    regimen_irp: bool = False
+    forma_pago: str = "transferencia"
+
+
+class NovedadesIn(BaseModel):
+    dias_trabajados: float = 30
+    horas_extra_diurnas: float = 0
+    horas_extra_nocturnas: float = 0
+    horas_feriado: float = 0
+    comisiones: float = 0
+    gratificaciones: float = 0
+    otros_devengos: float = 0
+    anticipos: float = 0
+    otras_deducciones: float = 0
+
+
+class CalcularNominaIn(BaseModel):
+    empleado_id: int
+    periodo: str
+    fecha_pago: str
+    novedades: Optional[NovedadesIn] = None
+
+
+@app.get("/empleados")
+def listar_empleados():
+    con = db()
+    try:
+        return nomina.listar_empleados(con)
+    finally:
+        con.close()
+
+
+@app.post("/empleados", status_code=201)
+def crear_empleado(e: EmpleadoIn):
+    con = db()
+    try:
+        eid = nomina.crear_empleado(con, e.nombre, e.salario_base, ci=e.ci,
+                                    fecha_ingreso=e.fecha_ingreso, cargo=e.cargo, hijos=e.hijos,
+                                    aporta_ips=e.aporta_ips, regimen_irp=e.regimen_irp,
+                                    forma_pago=e.forma_pago)
+        return dict(nomina.obtener_empleado(con, eid))
+    except ErrorNomina as ex:
+        raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.post("/nominas/calcular", status_code=201)
+def calcular_nomina_ep(c: CalcularNominaIn):
+    con = db()
+    try:
+        nid = nomina.calcular(con, c.empleado_id, c.periodo, c.fecha_pago,
+                              c.novedades.model_dump() if c.novedades else None)
+        return nomina.recibo(con, nid)
+    except ErrorNomina as ex:
+        raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.get("/nominas/{nomina_id}/recibo")
+def ver_recibo(nomina_id: int):
+    con = db()
+    try:
+        return nomina.recibo(con, nomina_id)
+    except ErrorNomina as ex:
+        raise HTTPException(404, str(ex))
+    finally:
+        con.close()
+
+
+@app.post("/nominas/{nomina_id}/contabilizar")
+def contabilizar_nomina_ep(nomina_id: int, fecha: Optional[str] = None):
+    con = db()
+    try:
+        return {"asiento_id": nomina.contabilizar(con, nomina_id, fecha)}
+    except ErrorNomina as ex:
+        raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.post("/nominas/{nomina_id}/pagar")
+def pagar_nomina_ep(nomina_id: int, fecha: str, cuenta_tesoreria: str = "5720"):
+    con = db()
+    try:
+        return {"asiento_id": nomina.pagar(con, nomina_id, fecha, cuenta_tesoreria=cuenta_tesoreria)}
+    except ErrorNomina as ex:
+        raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.post("/nominas/{nomina_id}/anular")
+def anular_nomina_ep(nomina_id: int):
+    con = db()
+    try:
+        nomina.anular(con, nomina_id)
+        return {"ok": True}
+    except ErrorNomina as ex:
+        raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.post("/empleados/{empleado_id}/aguinaldo", status_code=201)
+def aguinaldo_ep(empleado_id: int, anio: int, fecha_pago: str):
+    con = db()
+    try:
+        nid = nomina.calcular_aguinaldo(con, empleado_id, anio, fecha_pago)
+        return nomina.recibo(con, nid)
+    except ErrorNomina as ex:
+        raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.get("/nominas/libro-sueldos")
+def libro_sueldos_ep(periodo: str):
+    con = db()
+    try:
+        return nomina.libro_sueldos(con, periodo)
+    finally:
+        con.close()
+
+
+@app.get("/nominas/planilla-ips")
+def planilla_ips_ep(periodo: str):
+    con = db()
+    try:
+        return nomina.planilla_ips(con, periodo)
+    finally:
+        con.close()
+
+
+# ---------- reportes ----------
+@app.get("/reportes/mayor/{cuenta}")
+def r_mayor(cuenta: str, desde: Optional[str] = None, hasta: Optional[str] = None):
+    con = db()
+    try:
+        return reportes.mayor(con, cuenta, desde, hasta)
+    finally:
+        con.close()
+
+
+@app.get("/reportes/balance-comprobacion")
+def r_balance_comprobacion(desde: Optional[str] = None, hasta: Optional[str] = None):
+    con = db()
+    try:
+        return reportes.balance_comprobacion(con, desde, hasta)
+    finally:
+        con.close()
+
+
+@app.get("/reportes/balance-general")
+def r_balance_general(hasta: Optional[str] = None):
+    con = db()
+    try:
+        return reportes.balance_general(con, hasta)
+    finally:
+        con.close()
+
+
+@app.get("/reportes/estado-resultados")
+def r_estado_resultados(desde: Optional[str] = None, hasta: Optional[str] = None):
+    con = db()
+    try:
+        return reportes.estado_resultados(con, desde, hasta)
+    finally:
+        con.close()
+
+
+@app.get("/reportes/libro-mayor")
+def r_libro_mayor(desde: Optional[str] = None, hasta: Optional[str] = None,
+                  incluir_sin_movimiento: bool = False):
+    con = db()
+    try:
+        return reportes.libro_mayor(con, desde, hasta, incluir_sin_movimiento)
+    finally:
+        con.close()
+
+
+@app.get("/ejercicios")
+def r_ejercicios():
+    con = db()
+    try:
+        return [dict(r) for r in con.execute("SELECT * FROM ejercicio ORDER BY anio DESC")]
+    finally:
+        con.close()
+
+
+# ---------- facturas (compra / venta) ----------
+class ItemIn(BaseModel):
+    descripcion: str
+    precio_unitario: float
+    cantidad: float = 1
+    iva_tasa: float = 0.10
+
+
+class FacturaIn(BaseModel):
+    tipo: str                       # COMPRA / VENTA
+    tercero_id: int
+    numero: str
+    fecha: str
+    items: list[ItemIn]
+    timbrado: Optional[str] = None
+    condicion: str = "CONTADO"      # CONTADO / CREDITO
+    cuenta: Optional[str] = None
+    pagar_inmediato: Optional[bool] = None
+    cuenta_tesoreria: str = "5720"
+    emitir_de: bool = False
+    origen: str = "MANUAL"
+    imagen: Optional[str] = None
+
+
+FACTURAS_DIR = WEB_DIR.parent / "data" / "facturas"
+
+
+@app.get("/facturas")
+def listar_facturas(tipo: Optional[str] = None, desde: Optional[str] = None,
+                    hasta: Optional[str] = None, orden: str = "asc"):
+    con = db()
+    try:
+        return facturas_mod.listar(con, tipo, desde, hasta, orden=orden)
+    finally:
+        con.close()
+
+
+@app.get("/facturas/{factura_id}")
+def ver_factura(factura_id: int):
+    con = db()
+    try:
+        return facturas_mod.obtener(con, factura_id)
+    except ErrorFactura as e:
+        raise HTTPException(404, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/facturas", status_code=201)
+def crear_factura(f: FacturaIn):
+    con = db()
+    try:
+        fid = facturas_mod.registrar(
+            con, f.tipo, f.tercero_id, f.numero, f.fecha,
+            [Item(**i.model_dump()) for i in f.items],
+            timbrado=f.timbrado, condicion=f.condicion, cuenta=f.cuenta,
+            pagar_inmediato=f.pagar_inmediato, cuenta_tesoreria=f.cuenta_tesoreria,
+            emitir_de=f.emitir_de, origen=f.origen, imagen=f.imagen)
+        return facturas_mod.obtener(con, fid)
+    except ErrorFactura as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/facturas/{factura_id}/anular")
+def anular_factura(factura_id: int, fecha: Optional[str] = None):
+    con = db()
+    try:
+        facturas_mod.anular(con, factura_id, fecha)
+        return {"ok": True}
+    except ErrorFactura as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/facturas/ocr")
+async def factura_ocr(archivo: UploadFile = File(...)):
+    """Sube la foto de una factura y devuelve un borrador con los datos leídos."""
+    FACTURAS_DIR.mkdir(parents=True, exist_ok=True)
+    ext = os.path.splitext(archivo.filename or "factura.jpg")[1] or ".jpg"
+    import time
+    destino = FACTURAS_DIR / f"ocr-{int(time.time()*1000)}{ext}"
+    destino.write_bytes(await archivo.read())
+    con = db()
+    try:
+        try:
+            r = ocr_mod.extraer(str(destino))
+            campos, motor, aviso = r["campos"], r["motor"], None
+        except ocr_mod.ErrorOCR as e:
+            campos, motor, aviso = ocr_mod.parsear_texto(""), None, str(e)
+
+        # ¿es compra o venta? -> comparar el RUC del emisor con el nuestro
+        nuestro = (config.get(con, "fe_ruc", "") or "").lstrip("0")
+        emi = (campos.get("ruc_emisor") or "").split("-")[0].lstrip("0")
+        campos["tipo"] = "VENTA" if (emi and emi == nuestro) else "COMPRA"
+        # el "otro" es el tercero de la factura
+        ruc_tercero = campos.get("ruc_receptor") if campos["tipo"] == "VENTA" else campos.get("ruc_emisor")
+        campos["ruc"] = ruc_tercero
+        tercero = None
+        if ruc_tercero:
+            rol = "CLIENTE" if campos["tipo"] == "VENTA" else "PROVEEDOR"
+            row = con.execute("SELECT id, nombre FROM tercero WHERE tipo = ? AND nif = ?",
+                              (rol, ruc_tercero)).fetchone()
+            if row:
+                tercero = {"id": row["id"], "nombre": row["nombre"]}
+        return {"imagen": destino.name, "campos": campos, "motor": motor,
+                "tipo": campos["tipo"], "tercero": tercero, "aviso": aviso}
+    finally:
+        con.close()
+
+
+@app.get("/facturas-imagen/{nombre}")
+def factura_imagen(nombre: str):
+    from fastapi.responses import FileResponse
+    p = FACTURAS_DIR / os.path.basename(nombre)
+    if not p.exists():
+        raise HTTPException(404, "Imagen no encontrada")
+    return FileResponse(p)
+
+
+# ---------- notas de crédito / débito ----------
+class NotaIn(BaseModel):
+    clase: str                      # NC / ND
+    tipo: str                       # COMPRA / VENTA
+    tercero_id: int
+    numero: str
+    fecha: str
+    items: list[ItemIn]
+    factura_id: Optional[int] = None
+    motivo: str = "AJUSTE"
+    timbrado: Optional[str] = None
+    cuenta: Optional[str] = None
+    emitir_de: bool = False
+
+
+@app.get("/notas")
+def listar_notas(tipo: Optional[str] = None, clase: Optional[str] = None,
+                 desde: Optional[str] = None, hasta: Optional[str] = None, orden: str = "asc"):
+    con = db()
+    try:
+        return notas_mod.listar(con, tipo, clase, desde, hasta, orden=orden)
+    finally:
+        con.close()
+
+
+@app.get("/notas/{nota_id}")
+def ver_nota(nota_id: int):
+    con = db()
+    try:
+        return notas_mod.obtener(con, nota_id)
+    except ErrorNota as e:
+        raise HTTPException(404, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/notas", status_code=201)
+def crear_nota(n: NotaIn):
+    con = db()
+    try:
+        nid = notas_mod.registrar(
+            con, n.clase, n.tipo, n.tercero_id, n.numero, n.fecha,
+            [Item(**i.model_dump()) for i in n.items],
+            factura_id=n.factura_id, motivo=n.motivo, timbrado=n.timbrado,
+            cuenta=n.cuenta, emitir_de=n.emitir_de)
+        return notas_mod.obtener(con, nid)
+    except ErrorNota as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/notas/{nota_id}/anular")
+def anular_nota(nota_id: int, fecha: Optional[str] = None):
+    con = db()
+    try:
+        notas_mod.anular(con, nota_id, fecha)
+        return {"ok": True}
+    except ErrorNota as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+# ---------- importación masiva / migración ----------
+_IMPORT_TIPOS = {
+    "plan-cuentas": importar_mod.importar_plan_cuentas,
+    "terceros": importar_mod.importar_terceros,
+    "asientos": importar_mod.importar_asientos,
+    "facturas": importar_mod.importar_facturas,
+    "saldos-iniciales": None,   # necesita fecha
+}
+
+
+@app.get("/importar/plantillas")
+def importar_plantillas():
+    return {k: "\n".join(v) for k, v in importar_mod.PLANTILLAS.items()}
+
+
+@app.get("/importar/{tipo}/plantilla.csv")
+def importar_plantilla(tipo: str):
+    from fastapi.responses import Response
+    filas = importar_mod.PLANTILLAS.get(tipo)
+    if not filas:
+        raise HTTPException(404, "Plantilla desconocida")
+    return Response("\r\n".join(filas), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{tipo}.csv"'})
+
+
+@app.post("/importar/{tipo}")
+async def importar_archivo(tipo: str, archivo: UploadFile = File(...),
+                           fecha: Optional[str] = None):
+    if tipo not in _IMPORT_TIPOS:
+        raise HTTPException(404, f"Tipo desconocido. Opciones: {list(_IMPORT_TIPOS)}")
+    data = await archivo.read()
+    nombre = (archivo.filename or "").lower()
+    try:
+        filas = (importar_mod.leer_xlsx(data) if nombre.endswith((".xlsx", ".xlsm"))
+                 else importar_mod.leer_csv(data))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"No se pudo leer el archivo: {e}")
+    if not filas:
+        raise HTTPException(400, "El archivo no tiene filas")
+    con = db()
+    try:
+        if tipo == "saldos-iniciales":
+            if not fecha:
+                raise HTTPException(400, "Indique la fecha de apertura (parámetro 'fecha')")
+            return importar_mod.importar_saldos_iniciales(con, fecha, filas)
+        return _IMPORT_TIPOS[tipo](con, filas)
+    except ErrorImportacion as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+# ---------- exportación a Excel ----------
+@app.get("/export/{informe}.xlsx")
+def exportar_xlsx(informe: str, desde: Optional[str] = None, hasta: Optional[str] = None):
+    from fastapi.responses import Response
+    from contabilidad import export_excel
+    if informe not in export_excel.DISPONIBLES:
+        raise HTTPException(404, f"Informe desconocido. Opciones: {list(export_excel.DISPONIBLES)}")
+    fn, titulo = export_excel.DISPONIBLES[informe]
+    con = db()
+    try:
+        data = fn(con, desde, hasta)
+    finally:
+        con.close()
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{informe}.xlsx"'})
+
+
+# ---------- RUC / facturación electrónica ----------
+@app.get("/ruc/{numero}")
+def validar_ruc(numero: str):
+    valido = ruc.es_valido(numero)
+    base = numero.split("-")[0]
+    return {"consulta": numero, "valido": valido, "ruc_completo": ruc.con_dv(base)}
+
+
+class ItemDE(BaseModel):
+    descripcion: str
+    precio_unitario: float
+    cantidad: float = 1
+    codigo: Optional[str] = None
+    iva: Optional[float] = None
+
+
+class EmitirDEIn(BaseModel):
+    cartera_documento_id: Optional[int] = None
+    items: Optional[list[ItemDE]] = None
+    tipo_de: str = "01"
+    ruc_receptor: Optional[str] = None
+    nombre_receptor: Optional[str] = None
+    fecha_emision: Optional[str] = None
+    transmitir: bool = False
+
+
+@app.get("/facturacion-electronica")
+def listar_de(estado: Optional[str] = None):
+    con = db()
+    try:
+        return fe.listar(con, estado)
+    finally:
+        con.close()
+
+
+@app.post("/facturacion-electronica/emitir", status_code=201)
+def emitir_de(data: EmitirDEIn):
+    con = db()
+    try:
+        items = [i.model_dump(exclude_none=True) for i in data.items] if data.items else None
+        if data.cartera_documento_id:
+            de_id = fe.emitir_desde_documento(con, data.cartera_documento_id,
+                                              items=items, tipo_de=data.tipo_de)
+        elif items:
+            de_id = fe.emitir(con, items=items, tipo_de=data.tipo_de,
+                              ruc_receptor=data.ruc_receptor, nombre_receptor=data.nombre_receptor,
+                              fecha_emision=data.fecha_emision)
+        else:
+            raise HTTPException(400, "Indique cartera_documento_id o items")
+        if data.transmitir:
+            fe.transmitir(con, de_id)
+        return fe.kude(con, de_id)
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/facturacion-electronica/{de_id}")
+def ver_de(de_id: int):
+    con = db()
+    try:
+        return fe.kude(con, de_id)
+    except ErrorFE as e:
+        raise HTTPException(404, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/facturacion-electronica/{de_id}/xml", response_class=PlainTextResponse)
+def ver_de_xml(de_id: int):
+    con = db()
+    try:
+        row = con.execute("SELECT xml FROM documento_electronico WHERE id = ?", (de_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "DE no encontrado")
+        return PlainTextResponse(row["xml"], media_type="application/xml")
+    finally:
+        con.close()
+
+
+@app.post("/facturacion-electronica/{de_id}/transmitir")
+def transmitir_de(de_id: int):
+    con = db()
+    try:
+        return fe.transmitir(con, de_id)
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/facturacion-electronica/{de_id}/cancelar")
+def cancelar_de(de_id: int, motivo: str):
+    con = db()
+    try:
+        fe.cancelar(con, de_id, motivo)
+        return {"ok": True}
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+# ---------- integraciones ----------
+class IntegracionIn(BaseModel):
+    slug: str
+    tipo: str
+    nombre: str
+    config: Optional[dict] = None
+
+
+@app.get("/integraciones")
+def listar_integraciones():
+    con = db()
+    try:
+        return integ.listar_integraciones(con)
+    finally:
+        con.close()
+
+
+@app.post("/integraciones", status_code=201)
+def crear_integracion(i: IntegracionIn):
+    con = db()
+    try:
+        return integ.crear_integracion(con, i.slug, i.tipo, i.nombre, config_json=i.config)
+    except ErrorIntegracion as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/integraciones/{slug}/webhook", status_code=202)
+def webhook(slug: str, evento: dict, x_api_key: str = Header(...)):
+    con = db()
+    try:
+        integ.autenticar(con, slug, x_api_key)
+        ext = str(evento.get("id") or evento.get("external_id") or "")
+        if not ext:
+            raise HTTPException(400, "El evento necesita un 'id' (external_id)")
+        r = integ.registrar_evento(con, slug, ext, evento.get("tipo", "venta"),
+                                   evento.get("payload", evento))
+        if not r["duplicado"]:
+            integ.procesar_pendientes(con, slug)
+        return {"external_id": ext, **r}
+    except ErrorIntegracion as e:
+        raise HTTPException(401 if "key" in str(e).lower() else 400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/integraciones/{slug}/eventos")
+def listar_eventos(slug: str, estado: Optional[str] = None):
+    con = db()
+    try:
+        return integ.listar_eventos(con, slug, estado)
+    finally:
+        con.close()
+
+
+@app.post("/integraciones/{slug}/procesar")
+def procesar_integracion(slug: str):
+    con = db()
+    try:
+        return integ.procesar_pendientes(con, slug)
+    finally:
+        con.close()
+
+
+# ---------- seguridad: autenticación y usuarios ----------
+class LoginIn(BaseModel):
+    usuario: str
+    clave: str
+
+
+class UsuarioIn(BaseModel):
+    usuario: str
+    nombre: str
+    clave: str
+    rol: str = "AUDITOR"
+    email: Optional[str] = None
+
+
+@app.post("/auth/login")
+def auth_login(d: LoginIn):
+    con = db()
+    try:
+        return seguridad.login(con, d.usuario, d.clave)
+    except seguridad.ErrorSeguridad as e:
+        raise HTTPException(401, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/auth/me")
+def auth_me(authorization: str = Header("")):
+    con = db()
+    try:
+        token = authorization[7:] if authorization.lower().startswith("bearer ") else ""
+        return seguridad.usuario_de_token(con, token)
+    except seguridad.ErrorSeguridad as e:
+        raise HTTPException(401, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/auth/logout")
+def auth_logout(authorization: str = Header("")):
+    con = db()
+    try:
+        token = authorization[7:] if authorization.lower().startswith("bearer ") else ""
+        seguridad.logout(con, token)
+        return {"ok": True}
+    finally:
+        con.close()
+
+
+@app.get("/roles")
+def listar_roles():
+    return {rol: sorted(perms) for rol, perms in seguridad.ROLES.items()}
+
+
+@app.get("/usuarios")
+def listar_usuarios():
+    con = db()
+    try:
+        return seguridad.listar_usuarios(con)
+    finally:
+        con.close()
+
+
+@app.post("/usuarios", status_code=201)
+def crear_usuario(u: UsuarioIn):
+    con = db()
+    try:
+        uid = seguridad.crear_usuario(con, u.usuario, u.nombre, u.clave, u.rol, u.email)
+        return {"id": uid, "usuario": u.usuario, "rol": u.rol.upper()}
+    except seguridad.ErrorSeguridad as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.put("/usuarios/{usuario_id}/rol")
+def cambiar_rol(usuario_id: int, rol: str):
+    con = db()
+    try:
+        seguridad.cambiar_rol(con, usuario_id, rol)
+        return {"ok": True}
+    except seguridad.ErrorSeguridad as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.put("/usuarios/{usuario_id}/activo")
+def activar_usuario(usuario_id: int, activo: bool):
+    con = db()
+    try:
+        seguridad.activar(con, usuario_id, activo)
+        return {"ok": True}
+    finally:
+        con.close()
+
+
+# ---------- auditoría ----------
+@app.get("/auditoria")
+def ver_auditoria(entidad: Optional[str] = None, usuario: Optional[str] = None,
+                  accion: Optional[str] = None, limite: int = 200):
+    con = db()
+    try:
+        return seguridad.consultar_auditoria(con, entidad=entidad, usuario=usuario,
+                                             accion=accion, limite=limite)
+    finally:
+        con.close()
+
+
+@app.get("/auditoria/verificar")
+def verificar_auditoria():
+    con = db()
+    try:
+        return seguridad.verificar_auditoria(con)
+    finally:
+        con.close()
+
+
+# ---------- backups ----------
+@app.get("/backups")
+def listar_backups():
+    return backups.listar_backups()
+
+
+@app.post("/backups", status_code=201)
+def crear_backup(comprimir: bool = True, etiqueta: Optional[str] = None):
+    try:
+        return backups.crear_backup(comprimir=comprimir, etiqueta=etiqueta)
+    except backups.ErrorBackup as e:
+        raise HTTPException(400, str(e))
+
+
+# ---------- vacaciones y liquidación final ----------
+class VacacionesIn(BaseModel):
+    fecha_desde: str
+    fecha_hasta: str
+    fecha_pago: str
+    dias: Optional[float] = None
+
+
+class LiquidacionIn(BaseModel):
+    fecha_egreso: str
+    motivo: str
+    con_justa_causa: bool = False
+    preaviso_otorgado: bool = True
+    dias_trabajados_mes: float = 30
+    vacaciones_pendientes_dias: Optional[float] = None
+
+
+@app.post("/empleados/{empleado_id}/vacaciones", status_code=201)
+def registrar_vacaciones(empleado_id: int, v: VacacionesIn):
+    con = db()
+    try:
+        vid = liquidaciones.registrar_vacaciones(con, empleado_id, v.fecha_desde,
+                                                 v.fecha_hasta, v.fecha_pago, dias=v.dias)
+        return dict(con.execute("SELECT * FROM vacaciones WHERE id = ?", (vid,)).fetchone())
+    except ErrorLiquidacion as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/empleados/{empleado_id}/liquidacion", status_code=201)
+def calcular_liquidacion(empleado_id: int, l: LiquidacionIn):
+    con = db()
+    try:
+        lid = liquidaciones.calcular_liquidacion(
+            con, empleado_id, l.fecha_egreso, l.motivo,
+            con_justa_causa=l.con_justa_causa, preaviso_otorgado=l.preaviso_otorgado,
+            dias_trabajados_mes=l.dias_trabajados_mes,
+            vacaciones_pendientes_dias=l.vacaciones_pendientes_dias)
+        return liquidaciones.recibo_liquidacion(con, lid)
+    except ErrorLiquidacion as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/liquidaciones/{liquidacion_id}/recibo")
+def recibo_liquidacion(liquidacion_id: int):
+    con = db()
+    try:
+        return liquidaciones.recibo_liquidacion(con, liquidacion_id)
+    except ErrorLiquidacion as e:
+        raise HTTPException(404, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/liquidaciones/{liquidacion_id}/contabilizar")
+def contabilizar_liquidacion(liquidacion_id: int, fecha: Optional[str] = None):
+    con = db()
+    try:
+        return {"asiento_id": liquidaciones.contabilizar_liquidacion(con, liquidacion_id, fecha)}
+    except ErrorLiquidacion as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/empleados/{empleado_id}/irp-anual")
+def irp_anual(empleado_id: int, anio: int, gastos_deducibles: float = 0):
+    con = db()
+    try:
+        return liquidaciones.liquidacion_irp_anual(con, empleado_id, anio,
+                                                   gastos_deducibles=gastos_deducibles)
+    except ErrorLiquidacion as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+# ---------- centros de costo ----------
+class CentroIn(BaseModel):
+    codigo: str
+    nombre: str
+
+
+@app.get("/centros")
+def listar_centros():
+    con = db()
+    try:
+        return centros.listar(con)
+    finally:
+        con.close()
+
+
+@app.post("/centros", status_code=201)
+def crear_centro(c: CentroIn):
+    con = db()
+    try:
+        centros.crear(con, c.codigo, c.nombre)
+        return {"codigo": c.codigo}
+    except ErrorCentro as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/centros/resultado")
+def resultado_centros(desde: Optional[str] = None, hasta: Optional[str] = None):
+    con = db()
+    try:
+        return centros.resultado_por_centro(con, desde, hasta)
+    finally:
+        con.close()
+
+
+@app.get("/centros/{codigo}/detalle")
+def detalle_centro(codigo: str, desde: Optional[str] = None, hasta: Optional[str] = None):
+    con = db()
+    try:
+        return centros.detalle_centro(con, codigo, desde, hasta)
+    finally:
+        con.close()
+
+
+# ---------- activos fijos ----------
+class ActivoIn(BaseModel):
+    nombre: str
+    fecha_alta: str
+    valor_alta: float
+    vida_util_meses: int
+    categoria: Optional[str] = None
+    valor_residual: float = 0
+    cuenta_activo: str = "2170"
+    cuenta_dep_acum: str = "2800"
+    cuenta_gasto: str = "6800"
+    centro_costo: Optional[str] = None
+    contrapartida: Optional[str] = None
+    generar_asiento: bool = False
+
+
+@app.get("/activos")
+def listar_activos(a_fecha: Optional[str] = None):
+    con = db()
+    try:
+        return activos.libro_activos(con, a_fecha)
+    finally:
+        con.close()
+
+
+@app.post("/activos", status_code=201)
+def alta_activo(a: ActivoIn):
+    con = db()
+    try:
+        aid = activos.alta_activo(con, a.nombre, a.fecha_alta, a.valor_alta, a.vida_util_meses,
+                                  categoria=a.categoria, valor_residual=a.valor_residual,
+                                  cuenta_activo=a.cuenta_activo, cuenta_dep_acum=a.cuenta_dep_acum,
+                                  cuenta_gasto=a.cuenta_gasto, centro_costo=a.centro_costo,
+                                  contrapartida=a.contrapartida, generar_asiento=a.generar_asiento)
+        return {"id": aid}
+    except ErrorActivo as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/activos/depreciar")
+def depreciar(anio: int, mes: int, fecha: Optional[str] = None):
+    con = db()
+    try:
+        return activos.depreciar_periodo(con, anio, mes, fecha)
+    except ErrorActivo as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/activos/{activo_id}/baja")
+def baja_activo(activo_id: int, fecha: str, valor_venta: float = 0):
+    con = db()
+    try:
+        return activos.baja_activo(con, activo_id, fecha, valor_venta=valor_venta)
+    except ErrorActivo as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+# ---------- Marangatú (SET) ----------
+@app.get("/marangatu/{periodo}")
+def marangatu_declaracion(periodo: str, saldo_favor_anterior: float = 0):
+    con = db()
+    try:
+        return mg_mod.declaracion_mensual(con, periodo, saldo_favor_anterior)
+    except ErrorMarangatu as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/marangatu/{periodo}/libro-ventas")
+def marangatu_ventas(periodo: str):
+    con = db()
+    try:
+        return mg_mod.libro_ventas(con, periodo)
+    except ErrorMarangatu as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/marangatu/{periodo}/libro-compras")
+def marangatu_compras(periodo: str):
+    con = db()
+    try:
+        return mg_mod.libro_compras(con, periodo)
+    except ErrorMarangatu as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/marangatu/{periodo}/validar")
+def marangatu_validar(periodo: str):
+    con = db()
+    try:
+        return mg_mod.validar(con, periodo)
+    except ErrorMarangatu as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/marangatu/{periodo}/archivo/{libro}", response_class=PlainTextResponse)
+def marangatu_archivo(periodo: str, libro: str):
+    from fastapi.responses import Response
+    con = db()
+    try:
+        if libro == "ventas":
+            txt = mg_mod.archivo_ventas(con, periodo)
+        elif libro == "compras":
+            txt = mg_mod.archivo_compras(con, periodo)
+        else:
+            raise HTTPException(404, "libro debe ser 'ventas' o 'compras'")
+        return Response(txt, media_type="text/plain",
+                        headers={"Content-Disposition":
+                                 f'attachment; filename="{libro}_{periodo.replace("-", "")}.txt"'})
+    except ErrorMarangatu as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/marangatu/{periodo}/paquete.zip")
+def marangatu_paquete(periodo: str):
+    from fastapi.responses import Response
+    con = db()
+    try:
+        data = mg_mod.paquete_marangatu(con, periodo)
+        return Response(data, media_type="application/zip",
+                        headers={"Content-Disposition":
+                                 f'attachment; filename="marangatu_{periodo.replace("-", "")}.zip"'})
+    except ErrorMarangatu as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+# ---------- cierre contable ----------
+@app.get("/cierre/{anio}")
+def get_cierre(anio: int):
+    con = db()
+    try:
+        return cierre.estado_cierre(con, anio)
+    except ErrorCierre as e:
+        raise HTTPException(404, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/cierre/{anio}/regularizar")
+def post_regularizar(anio: int, fecha: Optional[str] = None):
+    con = db()
+    try:
+        return {"asiento_id": cierre.regularizar(con, anio, fecha)}
+    except ErrorCierre as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/cierre/{anio}/cerrar")
+def post_cerrar(anio: int, fecha: Optional[str] = None):
+    con = db()
+    try:
+        return cierre.cerrar_ejercicio(con, anio, fecha)
+    except ErrorCierre as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/cierre/{anio}/reabrir")
+def post_reabrir(anio: int):
+    con = db()
+    try:
+        cierre.reabrir_ejercicio(con, anio)
+        return {"ok": True}
+    except ErrorCierre as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+# ---------- libros fiscales ----------
+@app.get("/libros/iva-ventas")
+def libro_iva_ventas(desde: Optional[str] = None, hasta: Optional[str] = None):
+    con = db()
+    try:
+        return libros_fiscales.libro_iva_ventas(con, desde, hasta)
+    finally:
+        con.close()
+
+
+@app.get("/libros/iva-compras")
+def libro_iva_compras(desde: Optional[str] = None, hasta: Optional[str] = None):
+    con = db()
+    try:
+        return libros_fiscales.libro_iva_compras(con, desde, hasta)
+    finally:
+        con.close()
+
+
+@app.get("/libros/resumen-iva")
+def resumen_iva(desde: Optional[str] = None, hasta: Optional[str] = None):
+    con = db()
+    try:
+        return libros_fiscales.resumen_iva(con, desde, hasta)
+    finally:
+        con.close()
+
+
+@app.get("/libros/diario")
+def libro_diario(desde: Optional[str] = None, hasta: Optional[str] = None):
+    con = db()
+    try:
+        return libros_fiscales.libro_diario(con, desde, hasta)
+    finally:
+        con.close()
+
+
+@app.get("/libros/flujo-caja")
+def flujo_caja(desde: Optional[str] = None, hasta: Optional[str] = None):
+    con = db()
+    try:
+        return libros_fiscales.flujo_caja(con, desde, hasta)
+    finally:
+        con.close()
+
+
+# ---------- interfaz web ----------
+@app.get("/", include_in_schema=False)
+def raiz():
+    return RedirectResponse(url="/ui/")
+
+
+if WEB_DIR.is_dir():
+    app.mount("/ui", StaticFiles(directory=str(WEB_DIR), html=True), name="ui")

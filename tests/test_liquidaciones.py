@@ -1,0 +1,89 @@
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from contabilidad import conectar, inicializar, cuentas, asientos, nomina, liquidaciones
+from contabilidad import paraguay
+from contabilidad.liquidaciones import ErrorLiquidacion
+from contabilidad.plan_base import PLAN_BASE
+
+
+def test_reglas_legales_paraguay():
+    assert paraguay.dias_vacaciones(24) == 12       # < 5 años
+    assert paraguay.dias_vacaciones(72) == 18       # 5-10 años
+    assert paraguay.dias_vacaciones(150) == 30      # > 10 años
+    assert paraguay.preaviso_dias(6) == 30
+    assert paraguay.preaviso_dias(36) == 45
+    assert paraguay.preaviso_dias(72) == 60
+    assert paraguay.preaviso_dias(150) == 90
+    assert paraguay.anios_indemnizables(30) == 2    # 2 años 6 meses -> 2 (fracción no > 6)
+    assert paraguay.anios_indemnizables(31) == 3    # 2 años 7 meses -> 3
+    assert paraguay.anios_indemnizables(18) == 1    # 1 año 6 meses -> 1
+    assert paraguay.anios_indemnizables(19) == 2    # 1 año 7 meses -> 2
+
+
+def test_vacaciones_genera_asiento(con):
+    e = nomina.crear_empleado(con, "Juan", 3_000_000, fecha_ingreso="2022-01-01")
+    vid = liquidaciones.registrar_vacaciones(con, e, "2026-01-06", "2026-01-21", "2026-01-05")
+    v = con.execute("SELECT * FROM vacaciones WHERE id=?", (vid,)).fetchone()
+    assert v["dias"] == 12
+    assert v["importe"] == round(3_000_000 / 30 * 12)          # 1.200.000
+    assert v["aporte_obrero"] == round(v["importe"] * 0.09)
+    a = asientos.obtener(con, v["asiento_id"])
+    movs = {m["cuenta"]: (m["debe"], m["haber"]) for m in a["movimientos"]}
+    assert movs["6430"][0] == v["importe"]
+    assert movs["4650"][1] == v["liquido"]
+
+
+def test_liquidacion_despido_injustificado(con):
+    e = nomina.crear_empleado(con, "Ana", 4_000_000, fecha_ingreso="2022-07-01")
+    lid = liquidaciones.calcular_liquidacion(
+        con, e, "2026-06-30", "DESPIDO", preaviso_otorgado=False, dias_trabajados_mes=30)
+    r = liquidaciones.recibo_liquidacion(con, lid)
+    conceptos = r["conceptos"]
+    assert "Indemnización por despido" in conceptos      # despido sin justa causa
+    assert "Preaviso omitido" in conceptos               # no se otorgó preaviso
+    assert conceptos["Salario proporcional"]["importe"] == 4_000_000
+    aid = liquidaciones.contabilizar_liquidacion(con, lid)
+    a = asientos.obtener(con, aid)
+    td = round(sum(m["debe"] for m in a["movimientos"]), 2)
+    th = round(sum(m["haber"] for m in a["movimientos"]), 2)
+    assert td == th
+    movs = {m["cuenta"]: (m["debe"], m["haber"]) for m in a["movimientos"]}
+    assert movs["6440"][0] > 0                            # indemnización + preaviso
+
+
+def test_liquidacion_renuncia_sin_indemnizacion(con):
+    e = nomina.crear_empleado(con, "Luis", 3_500_000, fecha_ingreso="2020-01-01")
+    lid = liquidaciones.calcular_liquidacion(con, e, "2026-04-15", "RENUNCIA",
+                                             dias_trabajados_mes=15)
+    conceptos = liquidaciones.recibo_liquidacion(con, lid)["conceptos"]
+    assert "Indemnización por despido" not in conceptos
+    assert "Aguinaldo proporcional" in conceptos
+    assert "Vacaciones proporcionales no gozadas" in conceptos
+
+
+def test_no_recontabilizar_liquidacion(con):
+    e = nomina.crear_empleado(con, "Eva", 3_000_000, fecha_ingreso="2023-01-01")
+    lid = liquidaciones.calcular_liquidacion(con, e, "2026-05-31", "MUTUO")
+    liquidaciones.contabilizar_liquidacion(con, lid)
+    with pytest.raises(ErrorLiquidacion):
+        liquidaciones.contabilizar_liquidacion(con, lid)
+
+
+def test_irp_anual(con):
+    # empleado con salario alto sujeto a IRP
+    e = nomina.crear_empleado(con, "Gerente", 12_000_000, fecha_ingreso="2020-01-01",
+                              regimen_irp=True)
+    for m in range(1, 13):
+        nid = nomina.calcular(con, e, f"2026-{m:02d}", f"2026-{m:02d}-28")
+        nomina.contabilizar(con, nid)
+    r = liquidaciones.liquidacion_irp_anual(con, e, 2026)
+    assert r["renta_bruta_gravada"] == 12_000_000 * 12
+    assert r["impuesto_liquidado"] > 0
+    # las retenciones mensuales deberían aproximar el impuesto anual
+    assert abs(r["saldo"]) < r["impuesto_liquidado"] * 0.1
