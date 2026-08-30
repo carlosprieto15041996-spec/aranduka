@@ -105,6 +105,26 @@ def crear_usuario(con: sqlite3.Connection, usuario: str, nombre: str, clave: str
     return cur.lastrowid
 
 
+def contar_usuarios(con: sqlite3.Connection) -> int:
+    return con.execute("SELECT COUNT(*) FROM usuario").fetchone()[0]
+
+
+def necesita_setup(con: sqlite3.Connection) -> bool:
+    """True si la seguridad está activa pero todavía no existe ningún usuario:
+    hay que crear el primer administrador."""
+    from . import config
+    return config.seguridad_activa(con) and contar_usuarios(con) == 0
+
+
+def crear_primer_admin(con: sqlite3.Connection, usuario: str, nombre: str, clave: str) -> int:
+    """Crea el usuario administrador inicial. Solo funciona si NO existe ningún usuario."""
+    if contar_usuarios(con) > 0:
+        raise ErrorSeguridad("Ya existe al menos un usuario; el setup inicial no está disponible")
+    if len(clave or "") < 8:
+        raise ErrorSeguridad("La contraseña debe tener al menos 8 caracteres")
+    return crear_usuario(con, usuario.strip(), nombre.strip(), clave, rol="ADMIN", actor="setup")
+
+
 def cambiar_rol(con: sqlite3.Connection, usuario_id: int, rol: str, actor: str = "sistema") -> None:
     rol = rol.upper()
     if rol not in ROLES:

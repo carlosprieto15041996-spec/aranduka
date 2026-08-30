@@ -1579,6 +1579,7 @@ function renderWelcome(){
   document.getElementById("wc-go").onclick = ()=>{ try{sessionStorage.setItem("contable_in","1");}catch(e){} arrancar(); };
 }
 function renderLogin(msg){
+  if(CFG.necesita_setup){ return renderSetup(msg); }
   authShell(`
     <form id="lg-form">
       <div class="mark">${MARK}</div>
@@ -1601,6 +1602,41 @@ function renderLogin(msg){
       try{ localStorage.setItem("contable_token", TOKEN); sessionStorage.setItem("contable_in","1"); }catch(e){}
       arrancar();
     }catch(err){ renderLogin("Usuario o contraseña incorrectos."); }
+  };
+}
+
+function renderSetup(msg){
+  authShell(`
+    <form id="su-form">
+      <div class="mark">${MARK}</div>
+      <h1>Crear administrador</h1>
+      <p>Es el primer ingreso. Definí el usuario administrador del sistema.</p>
+      <div class="err" id="err" style="${msg?'display:block':''}">${msg||""}</div>
+      <label for="su-user">Usuario</label>
+      <input id="su-user" autocomplete="username" value="admin" autofocus>
+      <label for="su-nombre">Nombre completo</label>
+      <input id="su-nombre" autocomplete="name">
+      <label for="su-pass">Contraseña (mínimo 8 caracteres)</label>
+      <input id="su-pass" type="password" autocomplete="new-password">
+      <label for="su-pass2">Repetir contraseña</label>
+      <input id="su-pass2" type="password" autocomplete="new-password">
+      <button class="act" type="submit">Crear y entrar</button>
+    </form>`);
+  document.getElementById("su-form").onsubmit = async (e)=>{
+    e.preventDefault();
+    const p = document.getElementById("su-pass").value, p2 = document.getElementById("su-pass2").value;
+    if(p.length < 8) return renderSetup("La contraseña debe tener al menos 8 caracteres.");
+    if(p !== p2) return renderSetup("Las contraseñas no coinciden.");
+    try{
+      const r = await apiJson("/auth/setup", {
+        usuario: document.getElementById("su-user").value,
+        nombre: document.getElementById("su-nombre").value || "Administrador",
+        clave: p});
+      TOKEN = r.token;
+      try{ localStorage.setItem("contable_token", TOKEN); sessionStorage.setItem("contable_in","1"); }catch(e){}
+      CFG.necesita_setup = false;
+      arrancar();
+    }catch(err){ renderSetup(String(err.message||err).replace(/^\d+\s*/,"")); }
   };
 }
 

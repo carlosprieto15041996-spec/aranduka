@@ -1,6 +1,7 @@
 """Parámetros de configuración del sistema (moneda, país, valores legales)."""
 from __future__ import annotations
 
+import os
 import sqlite3
 
 # Configuración por defecto: Paraguay, guaraníes.
@@ -76,6 +77,14 @@ def set(con: sqlite3.Connection, clave: str, valor, nota: str | None = None) -> 
 
 def decimales(con: sqlite3.Connection) -> int:
     return get_int(con, "moneda_decimales", 2)
+
+
+def seguridad_activa(con: sqlite3.Connection) -> bool:
+    """La seguridad está activa si el parámetro es "1" o si la variable de entorno
+    ARANDUKA_SEGURIDAD_ACTIVA es "1" (útil para forzarla en un despliegue)."""
+    if os.environ.get("ARANDUKA_SEGURIDAD_ACTIVA", "").strip() == "1":
+        return True
+    return get(con, "seguridad_activa", "0") == "1"
 
 
 def redondear(con: sqlite3.Connection, x: float) -> float:

@@ -13,6 +13,8 @@ services:
         fromDatabase:
           name: aranduka-db
           property: connectionString
+      - key: ARANDUKA_SEGURIDAD_ACTIVA   # exige login; en el primer ingreso pide crear el admin
+        value: "1"
       # RENDER_GIT_COMMIT lo inyecta Render solo; el código lo usa para el "build".
 
 databases:

@@ -110,7 +110,8 @@ _PERMISOS_RUTA = [
     ("POST", r"/backups", "*"),
 ]
 _ABIERTAS = ("/ui", "/docs", "/openapi.json", "/redoc", "/auth/login", "/",
-             "/favicon.ico", "/config/publico", "/version")
+             "/favicon.ico", "/config/publico", "/version",
+             "/auth/necesita-setup", "/auth/setup")
 
 
 @app.middleware("http")
@@ -118,7 +119,7 @@ async def guardia_seguridad(request: Request, call_next):
     con = conectar()
     inicializar(con)
     try:
-        activa = config.get(con, "seguridad_activa", "0") == "1"
+        activa = config.seguridad_activa(con)
         path = request.url.path
         if (not activa or request.method == "OPTIONS"
                 or any(path == p or path.startswith(p + "/") or path == "/" for p in _ABIERTAS)
@@ -774,7 +775,9 @@ def config_publico():
     con = db()
     try:
         datos = {k: config.get(con, k) for k in _PARAMS_PUBLICOS}
+        datos["seguridad_activa"] = "1" if config.seguridad_activa(con) else "0"
         datos["motor_bd"] = motor()
+        datos["necesita_setup"] = seguridad.necesita_setup(con)
         return datos
     finally:
         con.close()
@@ -1437,6 +1440,34 @@ class UsuarioIn(BaseModel):
     clave: str
     rol: str = "AUDITOR"
     email: Optional[str] = None
+
+
+@app.get("/auth/necesita-setup")
+def auth_necesita_setup():
+    con = db()
+    try:
+        return {"setup": seguridad.necesita_setup(con)}
+    finally:
+        con.close()
+
+
+class SetupIn(BaseModel):
+    usuario: str
+    nombre: str
+    clave: str
+
+
+@app.post("/auth/setup", status_code=201)
+def auth_setup(d: SetupIn):
+    """Crea el primer administrador. Solo disponible si aún no hay ningún usuario."""
+    con = db()
+    try:
+        seguridad.crear_primer_admin(con, d.usuario, d.nombre, d.clave)
+        return seguridad.login(con, d.usuario, d.clave)
+    except seguridad.ErrorSeguridad as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
 
 
 @app.post("/auth/login")
