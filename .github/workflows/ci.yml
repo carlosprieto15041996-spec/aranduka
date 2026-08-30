@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: aranduka
+          POSTGRES_DB: aranduka_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev,postgres]"
+      - name: Tests (SQLite)
+        run: pytest -q
+      - name: Tests (PostgreSQL)
+        env:
+          ARANDUKA_TEST_PG: "1"
+          DATABASE_URL: postgresql://postgres:aranduka@localhost:5432/aranduka_test
+        run: pytest -q
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build --build-arg ARANDUKA_BUILD=${{ github.sha }} -t aranduka .
+      - name: Smoke test
+        run: |
+          docker run -d --name a -p 8000:8000 aranduka
+          for i in $(seq 1 20); do curl -sf http://localhost:8000/version && break; sleep 2; done
+          curl -sf http://localhost:8000/version
+          curl -sf -o /dev/null http://localhost:8000/ui/
