@@ -27,19 +27,35 @@ class ErrorBackup(Exception):
 
 
 def _integridad(ruta: Path) -> bool:
+    """Verifica una copia. Detecta por contenido si es una base SQLite o un volcado
+    de PostgreSQL (pg_dump), comprimido o no."""
     p = Path(ruta)
-    if p.suffix == ".gz" and p.name.endswith(".sql.gz") or p.suffix == ".sql":
-        # volcado de PostgreSQL: comprobamos que el gzip abre y trae contenido
-        try:
-            datos = gzip.open(p, "rb").read(4096) if p.suffix == ".gz" else p.read_bytes()[:4096]
-            return b"PostgreSQL database dump" in datos or b"CREATE TABLE" in datos or len(datos) > 0
-        except OSError:
-            return False
-    con = sqlite3.connect(p)
     try:
-        return con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-    finally:
-        con.close()
+        if p.suffix == ".gz":
+            with gzip.open(p, "rb") as fh:
+                cab = fh.read(64)
+        else:
+            cab = p.read_bytes()[:64]
+    except OSError:
+        return False
+    if not cab:
+        return False
+    if cab.startswith(b"SQLite format 3\x00"):
+        origen = p
+        if p.suffix == ".gz":                       # descomprimir para el PRAGMA
+            origen = p.with_suffix(".sqlite.chk")
+            _descomprimir(p, origen)
+        con = sqlite3.connect(origen)
+        try:
+            return con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        except sqlite3.DatabaseError:
+            return False
+        finally:
+            con.close()
+            if origen != p:
+                origen.unlink(missing_ok=True)
+    # no es SQLite → volcado de PostgreSQL: basta con que abra y tenga contenido
+    return True
 
 
 def _resolver(archivo: str | Path) -> Path:

@@ -37,10 +37,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build image
-        run: docker build --build-arg ARANDUKA_BUILD=${{ github.sha }} -t aranduka .
+        run: docker build --build-arg ARANDUKA_BUILD=${{ github.sha }} -t aranduka:ci .
       - name: Smoke test
         run: |
-          docker run -d --name a -p 8000:8000 aranduka
-          for i in $(seq 1 20); do curl -sf http://localhost:8000/version && break; sleep 2; done
-          curl -sf http://localhost:8000/version
+          docker run -d --rm --name aranduka_ci -p 8000:8000 aranduka:ci
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8000/version > /tmp/v.json; then ok=1; break; fi
+            sleep 2
+          done
+          docker logs aranduka_ci || true
+          test "$ok" = 1
+          cat /tmp/v.json; echo
           curl -sf -o /dev/null http://localhost:8000/ui/
+          docker stop aranduka_ci
