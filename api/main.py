@@ -47,11 +47,20 @@ try:
 except OSError:
     VERSION = "0"
 WEB_DIR = _RAIZ / "web"
-# "build" cambia en cada despliegue (mtime del index.html) o lo fija el hosting (ARANDUKA_BUILD)
-try:
-    _BUILD = os.environ.get("ARANDUKA_BUILD") or str(int((WEB_DIR / "index.html").stat().st_mtime))
-except OSError:
-    _BUILD = VERSION
+# "build" cambia en cada despliegue: lo fija el hosting (ARANDUKA_BUILD / RENDER_GIT_COMMIT /
+# RAILWAY_GIT_COMMIT_SHA) o, si no, el mtime del index.html al arrancar.
+def _build_id() -> str:
+    for k in ("ARANDUKA_BUILD", "RENDER_GIT_COMMIT", "RAILWAY_GIT_COMMIT_SHA", "SOURCE_COMMIT"):
+        v = os.environ.get(k, "").strip()
+        if v and not v.startswith("${"):
+            return v[:12]
+    try:
+        return str(int((WEB_DIR / "index.html").stat().st_mtime))
+    except OSError:
+        return VERSION
+
+
+_BUILD = _build_id()
 
 app = FastAPI(title="Aranduka · Sistema Contable", version=VERSION)
 
