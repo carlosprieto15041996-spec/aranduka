@@ -1476,6 +1476,15 @@ def listar_facturas(tipo: Optional[str] = None, desde: Optional[str] = None,
         con.close()
 
 
+@app.get("/facturas/sugerir-cuenta")
+def facturas_sugerir_cuenta(tipo: str, tercero_id: Optional[int] = None, texto: str = ""):
+    con = db()
+    try:
+        return {"cuenta": facturas_mod.sugerir_cuenta(con, tipo, tercero_id, None, texto)}
+    finally:
+        con.close()
+
+
 @app.get("/facturas/{factura_id}")
 def ver_factura(factura_id: int):
     con = db()
@@ -1591,9 +1600,14 @@ async def factura_ocr(archivo: UploadFile = File(...)):
         nom_ocr = campos.get("nombre_receptor" if campos["tipo"] == "VENTA" else "nombre_emisor")
         if nom_ocr and "nombre_tercero_sugerido" not in campos:
             campos["nombre_tercero_sugerido"] = nom_ocr
+        texto_ocr = " ".join(str(campos.get(k) or "") for k in ("nombre_emisor", "nombre_receptor",
+                             "nombre_tercero_sugerido", "detalle", "concepto"))
+        cuenta_sugerida = facturas_mod.sugerir_cuenta(
+            con, campos["tipo"], tercero["id"] if tercero else None,
+            campos.get("items"), texto_ocr)
         return {"imagen": destino.name, "campos": campos, "motor": motor,
                 "tipo": campos["tipo"], "rol": rol, "ruc_tercero": ruc_tercero,
-                "tercero": tercero, "aviso": aviso}
+                "tercero": tercero, "aviso": aviso, "cuenta_sugerida": cuenta_sugerida}
     finally:
         con.close()
 

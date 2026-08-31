@@ -1149,8 +1149,21 @@ function barChart(rows, labelKey, valKey){
 async function viewFacturas(view){
   viewFacturas._orden = viewFacturas._orden || "asc";
   const orden = viewFacturas._orden;
-  const [lista, terceros, notas] = await Promise.all([
-    api("/facturas"+qsPer("orden="+orden)), api("/terceros"), api("/notas"+qsPer("orden="+orden))]);
+  const [lista, terceros, notas, cuentas] = await Promise.all([
+    api("/facturas"+qsPer("orden="+orden)), api("/terceros"), api("/notas"+qsPer("orden="+orden)),
+    api("/cuentas")]);
+  // desplegable de cuenta de resultado: ingresos para venta, gastos+activo+pasivo para compra
+  const cuentaSelect = (id, sel, tipo)=>{
+    const grupos = tipo==="VENTA" ? ["INGRESO"] : ["GASTO","ACTIVO","PASIVO"];
+    const nomNat = {INGRESO:"Ingresos",GASTO:"Gastos",ACTIVO:"Activo (bienes / anticipos)",PASIVO:"Pasivo (documentos a pagar)"};
+    const og = grupos.map(nat=>{
+      const cs = cuentas.filter(c=>c.naturaleza===nat && c.imputable);
+      if(!cs.length) return "";
+      return `<optgroup label="${nomNat[nat]}">`+cs.map(c=>
+        `<option value="${c.codigo}" ${c.codigo===sel?'selected':''}>${c.codigo} · ${c.nombre}</option>`).join("")+`</optgroup>`;
+    }).join("");
+    return `<select id="${id}">${og}</select>`;
+  };
   view.innerHTML = `
     <div class="cta"><h2><span>Cargar factura</span></h2>
       <p class="muted" style="margin:0 0 12px">Sacá una foto de la factura y el sistema lee los datos, o cargala a mano.</p>
@@ -1230,6 +1243,12 @@ async function viewFacturas(view){
             <option value="CONTADO" ${(edit?edit.condicion:ocr?.campos?.condicion)==='CONTADO'?'selected':''}>Contado</option>
             <option value="CREDITO" ${(edit?edit.condicion:ocr?.campos?.condicion)!=='CONTADO'?'selected':''}>Crédito</option></select></label>
         </div>
+        <div class="row">
+          <label style="flex:1;min-width:280px">${tipo==="VENTA"?"Cuenta de ingreso":"Cuenta de gasto / imputación"}
+            ${cuentaSelect("ff-cuenta", edit?.cuenta || ocr?.cuenta_sugerida || (tipo==="VENTA"?"7000":"6000"), tipo)}</label>
+          <button class="gh" id="ff-cuenta-new" type="button">+ Nueva cuenta</button>
+          <span class="muted" id="ff-cuenta-hint" style="align-self:center">${edit?"":"Sugerida automáticamente — se recuerda para la próxima factura de este "+(tipo==="VENTA"?"cliente":"proveedor")+"."}</span>
+        </div>
         <table><thead><tr><th>Descripción</th><th class="num">Cantidad</th><th class="num">Precio unit. (c/IVA)</th><th>IVA</th><th class="num">Importe</th></tr></thead>
           <tbody id="ff-items"></tbody></table>
         <div class="row" style="margin-top:8px">
@@ -1258,6 +1277,35 @@ async function viewFacturas(view){
     };
     body.addEventListener("input", recalc);
     document.getElementById("ff-add").onclick = ()=>addRow();
+
+    // cuenta de imputación: sugerir al cambiar de tercero (salvo que se haya tocado a mano)
+    const selCuenta = document.getElementById("ff-cuenta");
+    let cuentaTocada = !!edit;
+    selCuenta.addEventListener("change", ()=>{ cuentaTocada = true;
+      document.getElementById("ff-cuenta-hint").textContent = ""; });
+    const sugerirCuenta = async ()=>{
+      if(cuentaTocada) return;
+      const tid = +document.getElementById("ff-t").value;
+      if(!tid) return;
+      try{
+        const r = await api(`/facturas/sugerir-cuenta?tipo=${tipo}&tercero_id=${tid}`);
+        if(r.cuenta && [...selCuenta.options].some(o=>o.value===r.cuenta)) selCuenta.value = r.cuenta;
+      }catch(e){}
+    };
+    document.getElementById("ff-t").addEventListener("change", sugerirCuenta);
+    document.getElementById("ff-cuenta-new").onclick = async ()=>{
+      const codigo = prompt("Código de la cuenta nueva (ej. 6245):"); if(!codigo) return;
+      const nombre = prompt("Nombre de la cuenta:"); if(!nombre) return;
+      const naturaleza = tipo==="VENTA" ? "INGRESO"
+        : (prompt("Naturaleza: GASTO, ACTIVO o PASIVO","GASTO")||"GASTO").toUpperCase();
+      try{
+        const nc = await apiJson("/cuentas", {codigo:codigo.trim(), nombre:nombre.trim(), naturaleza});
+        cuentas.push({codigo:nc.codigo, nombre:nc.nombre, naturaleza:nc.naturaleza, imputable:1});
+        selCuenta.appendChild(el(`<option value="${nc.codigo}" selected>${nc.codigo} · ${nc.nombre}</option>`));
+        cuentaTocada = true;
+      }catch(e){ showErr(e); }
+    };
+
     const crearT = document.getElementById("ff-crear-t");
     if(crearT) crearT.onclick = async ()=>{
       const nombre = ocr.campos.nombre_tercero_sugerido
@@ -1300,6 +1348,7 @@ async function viewFacturas(view){
         numero:document.getElementById("ff-num").value, fecha:document.getElementById("ff-fecha").value,
         timbrado:document.getElementById("ff-timb").value||null,
         condicion:document.getElementById("ff-cond").value,
+        cuenta:document.getElementById("ff-cuenta").value||null,
         items, origen: ocr?"OCR":"MANUAL", imagen: ocr?.imagen||null,
         emitir_de: tipo==="VENTA" && !edit};
       try{

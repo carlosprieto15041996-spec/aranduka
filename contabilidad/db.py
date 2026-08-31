@@ -386,6 +386,8 @@ _MIGRACIONES = [
     ("empresa", "email", "TEXT"),
     ("empresa", "telefono", "TEXT"),
     ("empresa", "notas", "TEXT"),
+    # cuenta de resultado habitual del tercero (imputación automática de facturas)
+    ("tercero", "cuenta_resultado", "TEXT"),
 ]
 
 

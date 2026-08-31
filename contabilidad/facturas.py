@@ -10,6 +10,7 @@ Los precios se ingresan **con IVA incluido** (criterio habitual en Paraguay).
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import date
@@ -27,6 +28,30 @@ CUENTA_IVA_CREDITO = "4700"
 CUENTA_IVA_DEBITO = "4750"
 CUENTA_VENTA_DEF = "7000"
 CUENTA_COMPRA_DEF = "6000"
+
+# cuentas que son "patas fijas" del asiento de factura: no pueden ser la contrapartida
+CUENTAS_RESERVADAS = {CUENTA_CLIENTE, CUENTA_PROVEEDOR, CUENTA_IVA_CREDITO, CUENTA_IVA_DEBITO}
+
+# Imputación automática por palabra clave (nombre del tercero + detalle + texto OCR).
+# El orden importa: gana la primera regla que matchea. El usuario siempre puede
+# corregir en el formulario, y esa corrección se recuerda en la ficha del tercero.
+REGLAS_CUENTA = [
+    ("COMPRA", r"alquiler|arrendamiento|locaci[oó]n|inmobiliaria", "6210"),
+    ("COMPRA", r"mantenimiento|reparaci[oó]n|repuesto|taller|service|gomer[ií]a", "6220"),
+    ("COMPRA", r"honorario|profesional|consultor[ií]a|estudio jur|abogad|contad|escriban|gestor[ií]a", "6230"),
+    ("COMPRA", r"librer[ií]a|resma|papel|tinta|t[oó]ner|cartucho|[uú]tiles de oficina|birome|cuaderno", "6240"),
+    ("COMPRA", r"combustible|nafta|gasoil|di[eé]sel|lubricante|petropar|shell|puma|copetrol|barcos", "6250"),
+    ("COMPRA", r"flete|encomienda|transporte de carga|log[ií]stica|courier|mudanza", "6260"),
+    ("COMPRA", r"publicidad|propaganda|marketing|aviso|cartel|imprenta.*volante|redes sociales", "6270"),
+    ("COMPRA", r"\bande\b|essap|copaco|tigo|personal|claro|vox|internet|energ[ií]a el[eé]ctrica|agua corriente|telefon", "6280"),
+    ("COMPRA", r"inter[eé]s|comisi[oó]n bancaria|gasto financiero|mora punitorio", "6620"),
+    ("COMPRA", r"notebook|computador|laptop|impresora|monitor|servidor|escritorio|silla|mueble|estanter[ií]a|heladera|aire acondicionado", "2180"),
+    ("COMPRA", r"veh[ií]culo|camioneta|autom[oó]vil|moto\b|rodado", "2190"),
+    ("COMPRA", r"sueldo|salario|jornal|remuneraci[oó]n", "6400"),
+    ("VENTA", r"inter[eé]s ganado|inter[eé]s cobrado|renta financiera", "7600"),
+    ("VENTA", r"servicio|honorario|asesor[ií]a|consultor[ií]a|mano de obra|instalaci[oó]n|mantenimiento|flete", "7050"),
+    ("VENTA", r"alquiler|arrendamiento", "7690"),
+]
 
 
 class ErrorFactura(Exception):
@@ -65,6 +90,34 @@ def calcular_totales(items: list[Item], dec: int = 0) -> dict:
             "exento": r(ex), "total": r(tot)}
 
 
+def sugerir_cuenta(con, tipo: str, tercero_id: int | None,
+                   items: list | None = None, texto: str = "") -> str:
+    """Devuelve el código de cuenta de ingreso/gasto sugerido para la factura.
+
+    Cascada: cuenta habitual del tercero → regla por palabra clave → default por tipo.
+    """
+    tipo = tipo.upper()
+    if tercero_id:
+        t = con.execute("SELECT cuenta_resultado FROM tercero WHERE id = ?", (tercero_id,)).fetchone()
+        if t and t["cuenta_resultado"]:
+            c = con.execute("SELECT 1 FROM cuenta WHERE codigo = ? AND activa = 1",
+                            (t["cuenta_resultado"],)).fetchone()
+            if c:
+                return t["cuenta_resultado"]
+        nombre = con.execute("SELECT nombre FROM tercero WHERE id = ?", (tercero_id,)).fetchone()
+        if nombre:
+            texto = f"{nombre['nombre']} {texto}"
+    for it in (items or []):
+        d = it.get("descripcion") if isinstance(it, dict) else getattr(it, "descripcion", "")
+        texto = f"{texto} {d or ''}"
+    blob = texto.lower()
+    for rtipo, patron, codigo in REGLAS_CUENTA:
+        if rtipo == tipo and re.search(patron, blob):
+            if con.execute("SELECT 1 FROM cuenta WHERE codigo = ? AND activa = 1", (codigo,)).fetchone():
+                return codigo
+    return CUENTA_VENTA_DEF if tipo == "VENTA" else CUENTA_COMPRA_DEF
+
+
 def _tercero(con, tercero_id, tipo):
     t = con.execute("SELECT * FROM tercero WHERE id = ?", (tercero_id,)).fetchone()
     if t is None:
@@ -99,9 +152,14 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
     if tot["total"] <= 0:
         raise ErrorFactura("El total de la factura debe ser positivo")
 
-    cuenta = cuenta or (CUENTA_VENTA_DEF if tipo == "VENTA" else CUENTA_COMPRA_DEF)
-    if con.execute("SELECT 1 FROM cuenta WHERE codigo = ?", (cuenta,)).fetchone() is None:
-        raise ErrorFactura(f"La cuenta {cuenta} no existe")
+    cuenta = cuenta or sugerir_cuenta(con, tipo, tercero_id, items)
+    if cuenta in CUENTAS_RESERVADAS:
+        raise ErrorFactura(f"La cuenta {cuenta} es una pata fija del asiento; elegí otra cuenta de ingreso/gasto")
+    cta = con.execute("SELECT imputable FROM cuenta WHERE codigo = ? AND activa = 1", (cuenta,)).fetchone()
+    if cta is None:
+        raise ErrorFactura(f"La cuenta {cuenta} no existe o está inactiva")
+    if not cta["imputable"]:
+        raise ErrorFactura(f"La cuenta {cuenta} es un título (no admite movimientos); elegí una subcuenta")
 
     base = round(tot["gravado_10"] + tot["gravado_5"] + tot["exento"], dec)
     iva = round(tot["iva_10"] + tot["iva_5"], dec)
@@ -138,6 +196,8 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
          tot["total"], cuenta, doc_id, aid, origen, imagen),
     )
     factura_id = cur.lastrowid
+    # recordá la cuenta para la próxima factura de este tercero
+    con.execute("UPDATE tercero SET cuenta_resultado = ? WHERE id = ?", (cuenta, tercero_id))
     con.executemany(
         "INSERT INTO factura_item (factura_id, descripcion, cantidad, precio_unitario, "
         "iva_tasa, importe) VALUES (?,?,?,?,?,?)",
@@ -252,6 +312,7 @@ def editar(con: sqlite3.Connection, factura_id: int, *, tercero_id: int, numero:
         raise ErrorFactura(f"Factura {factura_id} no existe")
     _sin_movimientos(con, f)
     tipo, origen, imagen = f["tipo"], f["origen"], f["imagen"]
+    cuenta = cuenta or f["cuenta"]
     eliminar(con, factura_id, usuario=usuario)
     return registrar(con, tipo, tercero_id, numero, fecha, items, timbrado=timbrado,
                      condicion=condicion, cuenta=cuenta, emitir_de=emitir_de,

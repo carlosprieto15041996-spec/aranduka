@@ -21,7 +21,8 @@ PLAN_BASE = [
 
     ("43", "Créditos", "ACTIVO", None),
     ("4300", "Deudores por ventas (clientes)", "ACTIVO", "43"),
-    ("4390", "Anticipos al personal", "ACTIVO", "43"),
+    ("4310", "Documentos a cobrar", "ACTIVO", "43"),
+    ("4390", "Anticipos al personal (anticipo de sueldo)", "ACTIVO", "43"),
     ("4700", "IVA crédito fiscal", "ACTIVO", None),
     ("4770", "Retenciones de IVA sufridas", "ACTIVO", None),
     ("4771", "Retenciones de renta sufridas", "ACTIVO", None),
@@ -36,6 +37,7 @@ PLAN_BASE = [
     ("4000", "Proveedores", "PASIVO", "40"),
     ("41", "Acreedores varios", "PASIVO", None),
     ("4100", "Acreedores por servicios", "PASIVO", "41"),
+    ("4110", "Documentos a pagar", "PASIVO", "41"),
     ("4650", "Remuneraciones a pagar", "PASIVO", None),
     ("4750", "IVA débito fiscal", "PASIVO", None),
     ("4751", "Retenciones IRP a pagar", "PASIVO", None),
@@ -55,6 +57,7 @@ PLAN_BASE = [
     ("70", "Ventas", "INGRESO", None),
     ("7000", "Ventas de mercaderías", "INGRESO", "70"),
     ("7050", "Prestación de servicios", "INGRESO", "70"),
+    ("7600", "Intereses ganados", "INGRESO", None),
     ("7690", "Otros ingresos", "INGRESO", None),
 
     # --- GASTOS ---
@@ -65,6 +68,10 @@ PLAN_BASE = [
     ("6210", "Alquileres", "GASTO", "62"),
     ("6220", "Mantenimiento y reparaciones", "GASTO", "62"),
     ("6230", "Honorarios profesionales", "GASTO", "62"),
+    ("6240", "Útiles de oficina y librería", "GASTO", "62"),
+    ("6250", "Combustibles y lubricantes", "GASTO", "62"),
+    ("6260", "Fletes y transportes", "GASTO", "62"),
+    ("6270", "Publicidad y propaganda", "GASTO", "62"),
     ("6280", "Servicios básicos (luz, agua, internet)", "GASTO", "62"),
     ("6290", "Otros servicios", "GASTO", "62"),
     ("64", "Gastos de personal", "GASTO", None),

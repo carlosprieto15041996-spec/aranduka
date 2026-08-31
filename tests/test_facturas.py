@@ -119,6 +119,38 @@ def test_no_editar_factura_con_pago(con):
         facturas.eliminar(con, fid)
 
 
+def test_sugerir_cuenta_por_palabra_clave(con):
+    prov = terceros.crear(con, "PROVEEDOR", "ANDE - Administración Nacional de Electricidad")
+    assert facturas.sugerir_cuenta(con, "COMPRA", prov) == "6280"
+    prov2 = terceros.crear(con, "PROVEEDOR", "Librería El Estudiante")
+    assert facturas.sugerir_cuenta(con, "COMPRA", prov2) == "6240"
+    prov3 = terceros.crear(con, "PROVEEDOR", "Ferretería Central")
+    assert facturas.sugerir_cuenta(con, "COMPRA", prov3) == "6000"        # sin match -> default
+    cli = terceros.crear(con, "CLIENTE", "Cliente X")
+    assert facturas.sugerir_cuenta(con, "VENTA", cli,
+                                   [{"descripcion": "Servicio de instalación"}]) == "7050"
+
+
+def test_factura_recuerda_cuenta_del_tercero(con):
+    prov = terceros.crear(con, "PROVEEDOR", "Estudio Contable Paraguay")
+    fid = facturas.registrar(con, "COMPRA", prov, "001-001-0000001", "2026-01-10",
+                             [Item("Honorarios enero", 1_100_000, 1, 0.10)], cuenta="6210")
+    a = asientos.obtener(con, facturas.obtener(con, fid)["asiento_id"])
+    assert any(m["cuenta"] == "6210" for m in a["movimientos"])
+    # la próxima factura del mismo proveedor propone 6210, no la regla de honorarios
+    assert facturas.sugerir_cuenta(con, "COMPRA", prov) == "6210"
+
+
+def test_factura_rechaza_cuenta_reservada_o_titulo(con):
+    prov = terceros.crear(con, "PROVEEDOR", "Prov Z")
+    with pytest.raises(ErrorFactura):
+        facturas.registrar(con, "COMPRA", prov, "F1", "2026-01-10",
+                           [Item("x", 100_000, 1, 0.10)], cuenta="4000")
+    with pytest.raises(ErrorFactura):
+        facturas.registrar(con, "COMPRA", prov, "F2", "2026-01-10",
+                           [Item("x", 100_000, 1, 0.10)], cuenta="62")   # título
+
+
 # ---------------- libro IVA desde facturas ----------------
 def test_libro_iva_y_formulario_120(con):
     cli = terceros.crear(con, "CLIENTE", "Cliente A", nif="80012345-6")
