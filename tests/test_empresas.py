@@ -162,6 +162,28 @@ def test_avisos_vencimientos(control):
     assert not any(x["tipo"] == "iva_vencido" for x in a2["avisos"])
 
 
+def test_notificaciones_email(control):
+    from contabilidad import notificaciones, config
+    empresas.crear(control, "Aurora SA", "80017726-6")
+
+    r = notificaciones.enviar_avisos(control, forzar=True)
+    assert r["enviado"] is False and "Falta configurar" in r["motivo"]
+
+    config.set(control, "avisos_email_activo", "0")
+    assert notificaciones.enviar_avisos(control)["motivo"].startswith("Los recordatorios")
+
+    config.set(control, "smtp_host", "smtp.invalid.local")
+    config.set(control, "smtp_from", "x@x.com")
+    config.set(control, "avisos_email_a", "dest@x.com, otro@x.com")
+    r2 = notificaciones.enviar_avisos(control, forzar=True)
+    assert r2["enviado"] is False and "SMTP" in r2["motivo"]   # falla la conexión, no revienta
+
+    av = {"hoy": "2026-09-01", "total": 1, "criticos": 1,
+          "avisos": [{"cliente": "X", "texto": "IVA vencido", "fecha": "2026-08-19", "urgencia": 3}]}
+    texto, html = notificaciones._cuerpo(av)
+    assert "IVA vencido" in texto and "<table" in html
+
+
 def test_eliminar_borra_la_base(control):
     import contabilidad.db as _db
     e = empresas.crear(control, "Temporal")

@@ -53,6 +53,15 @@ DEFAULTS: dict[str, str] = {
     "ruc_lookup_online": "1",            # 1 = consultar un servicio online si el RUC no está en la caché
     "ruc_lookup_url": "https://ruc.sun.com.py/api/ruc/",
     "ruc_lookup_api_key": "",
+    # --- recordatorios por email (SMTP) — solo base de control ---
+    "smtp_host": "",
+    "smtp_port": "",
+    "smtp_user": "",
+    "smtp_pass": "",
+    "smtp_from": "",
+    "smtp_tls": "starttls",              # starttls | ssl | no
+    "avisos_email_a": "",                # destinatario(s), separados por coma
+    "avisos_email_activo": "0",
 }
 
 

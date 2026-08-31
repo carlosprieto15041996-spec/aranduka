@@ -688,10 +688,13 @@ function panelAvisos(){
   const m = el(`<div class="modal-bg"><div class="modal" style="max-width:520px">
     <h3>Vencimientos y pendientes (${a.total})</h3>
     <div class="avisos-list">${filas||'<p class="muted">Sin avisos. Todo al día. ✓</p>'}</div>
-    <div style="text-align:right;margin-top:10px"><button class="gh" id="av-cerrar">Cerrar</button></div>
+    <div style="display:flex;justify-content:space-between;margin-top:10px">
+      <button class="gh" id="av-config">⚙ Recordatorios por email</button>
+      <button class="gh" id="av-cerrar">Cerrar</button></div>
   </div></div>`);
   document.body.appendChild(m);
   m.querySelector("#av-cerrar").onclick = ()=>m.remove();
+  m.querySelector("#av-config").onclick = ()=>{ m.remove(); pantallaConfigAvisos(); };
   m.onclick = (e)=>{ if(e.target===m) m.remove(); };
   m.querySelectorAll(".aviso").forEach(btn=>btn.onclick=()=>{
     m.remove();
@@ -881,6 +884,63 @@ async function pantallaHonorarios(){
 }
 function pantallaHonorarios2(periodo){ HON_PER = periodo; pantallaHonorarios(); }
 let HON_PER = null;
+
+async function pantallaConfigAvisos(){
+  let c;
+  try{ c = await api("/estudio/config"); }catch(e){ return pantallaEmpresas(String(e.message||e).replace(/^\d+\s*/,"")); }
+  const inp = (k,label,ph,type)=>`<div class="fe-field"><label for="cf-${k}">${label}</label>
+    <input id="cf-${k}" type="${type||'text'}" placeholder="${ph||''}" value="${(c[k]||'').replace(/"/g,'&quot;')}"></div>`;
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>Recordatorios por email</h1>
+    <p>El sistema manda un resumen de los vencimientos y pendientes de todos tus clientes al correo que indiques.</p>
+    <div class="err" id="err" style="display:none"></div>
+    <label style="display:flex;align-items:center;gap:8px;margin:8px 0">
+      <input type="checkbox" id="cf-activo" ${c.avisos_email_activo==="1"?"checked":""}> Activar el envío diario</label>
+    <div class="fe-form">
+      ${inp("avisos_email_a","Enviar a","tu@correo.com, otro@correo.com")}
+      ${inp("smtp_host","Servidor SMTP","smtp.gmail.com")}
+      ${inp("smtp_port","Puerto","587")}
+      <div class="fe-field"><label for="cf-smtp_tls">Seguridad</label>
+        <select id="cf-smtp_tls">
+          <option value="starttls"${c.smtp_tls!=="ssl"&&c.smtp_tls!=="no"?" selected":""}>STARTTLS (587)</option>
+          <option value="ssl"${c.smtp_tls==="ssl"?" selected":""}>SSL (465)</option>
+          <option value="no"${c.smtp_tls==="no"?" selected":""}>Sin cifrado</option></select></div>
+      ${inp("smtp_user","Usuario","tu@correo.com")}
+      <div class="fe-field"><label for="cf-smtp_pass">Contraseña ${c.smtp_pass_set?'<span class="mut">(ya cargada)</span>':''}</label>
+        <input id="cf-smtp_pass" type="password" placeholder="${c.smtp_pass_set?'•••••• (dejá vacío para no cambiar)':''}"></div>
+      ${inp("smtp_from","Remitente (From)","Aranduka <tu@correo.com>")}
+    </div>
+    <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <button class="act" id="cf-guardar" style="padding:7px 14px">Guardar</button>
+      <button class="gh" id="cf-probar">Enviar un correo de prueba</button>
+      <span id="cf-msg" class="muted"></span>
+    </div>
+    <div class="login-foot"><a href="#" id="cf-volver">← Volver a empresas</a></div>`);
+  document.getElementById("cf-volver").onclick = (e)=>{ e.preventDefault(); pantallaEmpresas(); };
+  const guardar = async ()=>{
+    const claves = ["avisos_email_a","smtp_host","smtp_port","smtp_tls","smtp_user","smtp_from"];
+    for(const k of claves){
+      const v = document.getElementById("cf-"+k).value.trim();
+      await apiJson("/estudio/config", {clave:k, valor:v}, "PUT");
+    }
+    const pass = document.getElementById("cf-smtp_pass").value;
+    if(pass) await apiJson("/estudio/config", {clave:"smtp_pass", valor:pass}, "PUT");
+    await apiJson("/estudio/config", {clave:"avisos_email_activo", valor: document.getElementById("cf-activo").checked?"1":"0"}, "PUT");
+  };
+  document.getElementById("cf-guardar").onclick = async ()=>{
+    try{ await guardar(); document.getElementById("cf-msg").textContent = "✓ Guardado"; }
+    catch(e){ showErr(e); }
+  };
+  document.getElementById("cf-probar").onclick = async ()=>{
+    const m = document.getElementById("cf-msg"); m.textContent = "Guardando y enviando…";
+    try{
+      await guardar();
+      const r = await apiJson("/estudio/avisos/enviar?forzar=true", {});
+      m.textContent = r.enviado ? `✓ Enviado a ${r.a.join(", ")}` : `✗ ${r.motivo}`;
+    }catch(e){ m.textContent=""; showErr(e); }
+  };
+}
 
 let CHK_PER = null;
 async function pantallaChecklist(){

@@ -118,7 +118,7 @@ _PERMISOS_RUTA = [
 ]
 _ABIERTAS = ("/ui", "/docs", "/openapi.json", "/redoc", "/auth/login", "/",
              "/favicon.ico", "/config/publico", "/version",
-             "/auth/necesita-setup", "/auth/setup")
+             "/auth/necesita-setup", "/auth/setup", "/cron/avisos")
 
 
 _SIN_DB = ("/ui", "/version", "/docs", "/openapi.json", "/redoc", "/favicon.ico")
@@ -938,6 +938,61 @@ def estudio_avisos(dias: int = 7):
     con = db_control()
     try:
         return estudio_mod.avisos(con, dias_aviso=dias)
+    finally:
+        con.close()
+
+
+_ESTUDIO_CFG = ("smtp_host", "smtp_port", "smtp_user", "smtp_from", "smtp_tls",
+                "avisos_email_a", "avisos_email_activo")
+
+
+@app.get("/estudio/config")
+def estudio_config():
+    con = db_control()
+    try:
+        d = {k: config.get(con, k, "") for k in _ESTUDIO_CFG}
+        d["smtp_pass_set"] = bool(config.get(con, "smtp_pass", ""))
+        return d
+    finally:
+        con.close()
+
+
+class EstudioCfgIn(BaseModel):
+    clave: str
+    valor: str
+
+
+@app.put("/estudio/config")
+def estudio_config_set(c: EstudioCfgIn):
+    if c.clave not in _ESTUDIO_CFG and c.clave != "smtp_pass":
+        raise HTTPException(400, "Parámetro no permitido")
+    con = db_control()
+    try:
+        config.set(con, c.clave, c.valor)
+        return {"ok": True}
+    finally:
+        con.close()
+
+
+@app.post("/estudio/avisos/enviar")
+def estudio_avisos_enviar(forzar: bool = True):
+    from contabilidad import notificaciones
+    con = db_control()
+    try:
+        return notificaciones.enviar_avisos(con, forzar=forzar)
+    finally:
+        con.close()
+
+
+@app.post("/cron/avisos")
+def cron_avisos(x_cron_token: str = Header("")):
+    esperado = os.environ.get("ARANDUKA_CRON_TOKEN", "")
+    if not esperado or x_cron_token != esperado:
+        raise HTTPException(401, "token de cron inválido")
+    from contabilidad import notificaciones
+    con = db_control()
+    try:
+        return notificaciones.enviar_avisos(con)
     finally:
         con.close()
 

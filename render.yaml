@@ -14,4 +14,6 @@ services:
         sync: false            # se carga a mano en el panel: connection string de Neon
       - key: ARANDUKA_SEGURIDAD_ACTIVA   # exige login; en el primer ingreso pide crear el admin
         value: "1"
+      - key: ARANDUKA_CRON_TOKEN        # token que usa GitHub Actions para /cron/avisos (recordatorios)
+        sync: false
       # RENDER_GIT_COMMIT lo inyecta Render solo; el código lo usa para el "build".

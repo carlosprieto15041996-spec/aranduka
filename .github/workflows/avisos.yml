@@ -1,0 +1,20 @@
+name: Recordatorios por email
+
+# Manda el resumen diario de vencimientos. Requiere en el repo:
+#   - Variable  ARANDUKA_URL         (p. ej. https://aranduka.onrender.com)
+#   - Secret    ARANDUKA_CRON_TOKEN  (el mismo valor que la env var del servicio en Render)
+on:
+  schedule:
+    - cron: "0 11 * * *"    # 11:00 UTC = 08:00 en Paraguay
+  workflow_dispatch: {}
+
+jobs:
+  enviar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: POST /cron/avisos
+        run: |
+          curl -sS -m 90 -X POST \
+            -H "X-Cron-Token: ${{ secrets.ARANDUKA_CRON_TOKEN }}" \
+            "${{ vars.ARANDUKA_URL || 'https://aranduka.onrender.com' }}/cron/avisos" \
+          | tee /dev/stderr
