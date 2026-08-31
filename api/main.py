@@ -93,6 +93,8 @@ _PERMISOS_RUTA = [
     ("POST", r"/empleados/\d+/vacaciones$", "nomina.contabilizar"),
     ("POST", r"/empleados/\d+/aguinaldo$", "nomina.calcular"),
     ("POST", r"/aguinaldos/generar$", "nomina.calcular"),
+    ("POST", r"/anticipos/\d+/plan$", "asiento.crear"),
+    ("POST", r"/anticipos/\d+/pagar$", "asiento.crear"),
     ("POST", r"/empleados/\d+/liquidacion$", "nomina.contabilizar"),
     ("POST", r"/liquidaciones/\d+/contabilizar$", "nomina.contabilizar"),
     ("POST", r"/empleados", "empleado.gestionar"),
@@ -2054,11 +2056,45 @@ def irp_anual(empleado_id: int, anio: int, gastos_deducibles: float = 0):
         con.close()
 
 
+@app.get("/anticipos/{anio}")
+def anticipos_listar(anio: int, tipo: Optional[str] = None):
+    from contabilidad import anticipos as ant
+    con = db()
+    try:
+        return ant.listar(con, anio, tipo)
+    finally:
+        con.close()
+
+
+@app.post("/anticipos/{anio}/plan")
+def anticipos_plan(anio: int, tipo: str = "IRE", impuesto_anterior: Optional[float] = None):
+    from contabilidad import anticipos as ant
+    con = db()
+    try:
+        return ant.plan(con, anio, tipo, impuesto_anterior=impuesto_anterior)
+    except ant.ErrorAnticipo as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/anticipos/{anticipo_id}/pagar")
+def anticipos_pagar(anticipo_id: int, fecha: str, cuenta_tesoreria: str = "5720"):
+    from contabilidad import anticipos as ant
+    con = db()
+    try:
+        return ant.pagar(con, anticipo_id, fecha, cuenta_tesoreria=cuenta_tesoreria)
+    except ant.ErrorAnticipo as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
 @app.get("/ire/{anio}")
 def ire_contribuyente(anio: int,
                       ajustes_no_deducibles: float = 0.0,
                       ingresos_no_gravados: float = 0.0,
-                      anticipos: float = 0.0,
+                      anticipos: Optional[float] = None,
                       retenciones_sufridas: Optional[float] = None,
                       regimen: str = "ire_general"):
     """Liquidación anual de IRE del cliente persona jurídica (formulario 500)."""
@@ -2078,7 +2114,7 @@ def irp_contribuyente(anio: int,
                       ingresos_capital: float = 0.0,
                       gastos_deducibles: Optional[float] = None,
                       aporte_ips: float = 0.0,
-                      anticipos: float = 0.0,
+                      anticipos: Optional[float] = None,
                       retenciones_sufridas: Optional[float] = None):
     """Liquidación anual de IRP del cliente persona física (formulario 515)."""
     con = db()

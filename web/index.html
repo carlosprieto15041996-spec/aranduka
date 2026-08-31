@@ -1724,7 +1724,7 @@ async function viewFiscal(view){
       `</div>`;})():""}
     <div class="cards">
       <div class="card"><div class="label">IVA ${iva.resultado}</div><div class="value">${fmt(iva.saldo)}</div>
-        <div class="sub">Débito ${fmt(iva.debito_fiscal)} − Crédito ${fmt(iva.credito_fiscal)}</div></div>
+        <div class="sub">Débito ${fmt(iva.debito_fiscal)} − Crédito ${fmt(iva.prorrateo?iva.credito_fiscal_deducible:iva.credito_fiscal)}${iva.prorrateo?' (prorrateado)':''}</div></div>
       <div class="card"><div class="label">Flujo neto del período</div>
         <div class="value ${flujo.flujo_neto>=0?'ok':'bad'}">${fmt(flujo.flujo_neto)}</div>
         <div class="sub">Saldo final ${fmt(flujo.saldo_final)}</div></div>
@@ -1735,8 +1735,13 @@ async function viewFiscal(view){
     <div class="panel"><h2>Resumen IVA — formulario 120 (${iva.desde} a ${iva.hasta})</h2>` + tbl(
       [{t:"Concepto",k:"c"},{t:"Gravado",num:1,f:r=>num(r.g)},{t:"IVA",num:1,f:r=>num(r.i)}],
       [{c:"Ventas / débito fiscal", g:iva.ventas_gravadas, i:iva.debito_fiscal},
+       ...(iva.ventas.exento?[{c:"Ventas exentas", g:iva.ventas.exento, i:""}]:[]),
        {c:"Compras / crédito fiscal", g:iva.compras_gravadas, i:iva.credito_fiscal},
-       {c:"IVA "+iva.resultado, g:"", i:iva.saldo}]) + `</div>
+       ...(iva.prorrateo?[
+         {c:`Prorrateo del crédito (factor ${(iva.prorrateo.factor*100).toFixed(2)}%)`, g:"", i:-iva.prorrateo.credito_no_deducible},
+         {c:"Crédito fiscal deducible", g:"", i:iva.credito_fiscal_deducible}]:[]),
+       {c:"IVA "+iva.resultado, g:"", i:iva.saldo}]) +
+      (iva.prorrateo?`<p class="muted" style="font-size:12px">Hay ventas exentas: solo es deducible el ${(iva.prorrateo.factor*100).toFixed(2)}% del crédito fiscal (proporción de las ventas gravadas sobre el total).</p>`:"") + `</div>
     <div class="grid2">
       <div class="panel"><h2>Libro IVA ventas (${ventas.filas.length})</h2>` + tbl(
         [{t:"Fecha",k:"fecha"},{t:"Doc",f:r=>`<span class="badge ${r.doc==='NC'?'bad':r.doc==='ND'?'warn':'mut'}">${r.doc}</span>`},
@@ -1754,9 +1759,46 @@ async function viewFiscal(view){
        ${flujo.cuadra?'<span class="ok">✓</span>':'<span class="bad">descuadre</span>'}</p></div>
     ${CFG.regimen_renta==="irp"?'<div id="irp-panel" class="panel"><h2>IRP anual — formulario 515</h2><p class="muted">Cargando…</p></div>':""}
     ${/^ire_/.test(CFG.regimen_renta||"")?'<div id="ire-panel" class="panel"><h2>IRE anual — formulario 500</h2><p class="muted">Cargando…</p></div>':""}
-    ${CFG.regimen_renta==="resimple"?'<div class="panel"><h2>RESIMPLE</h2><p class="muted">Este cliente tributa por el régimen RESIMPLE (cuota fija mensual). No liquida IRE anual.</p></div>':""}`;
+    ${CFG.regimen_renta==="resimple"?'<div class="panel"><h2>RESIMPLE</h2><p class="muted">Este cliente tributa por el régimen RESIMPLE (cuota fija mensual). No liquida IRE anual.</p></div>':""}
+    ${(CFG.regimen_renta==="irp"||/^ire_/.test(CFG.regimen_renta||""))?'<div id="ant-panel" class="panel"><h2>Anticipos</h2><p class="muted">Cargando…</p></div>':""}`;
   if(CFG.regimen_renta==="irp") renderIRP(anio);
   if(/^ire_/.test(CFG.regimen_renta||"")) renderIRE(anio);
+  if(CFG.regimen_renta==="irp"||/^ire_/.test(CFG.regimen_renta||"")) renderAnticipos(anio);
+}
+
+async function renderAnticipos(anio){
+  const el = document.getElementById("ant-panel"); if(!el) return;
+  const tipo = CFG.regimen_renta==="irp" ? "IRP" : "IRE";
+  let lst; try{ lst = await api(`/anticipos/${anio}?tipo=${tipo}`); }catch(e){ el.innerHTML=`<h2>Anticipos</h2><p class="bad">${e.message||e}</p>`; return; }
+  const g = n => "Gs " + Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
+  const hoy = new Date().toISOString().slice(0,10);
+  const filas = lst.map(a=>`<tr>
+    <td>Cuota ${a.numero}</td><td class="r">${g(a.monto)}</td>
+    <td class="${!a.pagado && a.vencimiento<hoy?'neg':''}">${a.vencimiento}</td>
+    <td>${a.pagado?`<span class="pos">pagado ${a.fecha_pago||''}</span>`:
+      `<button class="gh" data-pagar="${a.id}">registrar pago</button>`}</td>
+  </tr>`).join("");
+  el.innerHTML = `<h2><span>Anticipos ${tipo} ${anio}</span></h2>
+    <p class="muted" style="font-size:12px">${lst.length?`${lst.length} cuotas del 25% del impuesto ${tipo} del año anterior. Los pagos se descuentan al liquidar el anual.`:
+      "Todavía no hay cuotas."}</p>
+    <div class="row" style="margin-bottom:8px">
+      <label>Impuesto ${tipo} ${anio-1} <input id="ant-imp" type="number" placeholder="auto (del año anterior)"></label>
+      <button class="gh" id="ant-plan">Calcular / recalcular cuotas</button>
+    </div>
+    ${lst.length?`<table class="tbl-estudio"><thead><tr><th>Cuota</th><th class="r">Monto</th><th>Vence</th><th></th></tr></thead><tbody>${filas}</tbody></table>`:""}`;
+  document.getElementById("ant-plan").onclick = async ()=>{
+    const imp = document.getElementById("ant-imp").value;
+    try{ await apiJson(`/anticipos/${anio}/plan?tipo=${tipo}${imp?`&impuesto_anterior=${imp}`:""}`, {}); renderAnticipos(anio); }
+    catch(e){ showErr(e); }
+  };
+  el.querySelectorAll("[data-pagar]").forEach(b=>b.onclick=()=>{
+    const f = prompt("Fecha del pago (AAAA-MM-DD)", hoy);
+    if(!f) return;
+    apiJson(`/anticipos/${b.dataset.pagar}/pagar?fecha=${f}`, {}).then(()=>{
+      renderAnticipos(anio);
+      if(tipo==="IRE") renderIRE(anio); else renderIRP(anio);
+    }).catch(showErr);
+  });
 }
 
 async function renderIRE(anio, over){
@@ -1768,35 +1810,42 @@ async function renderIRE(anio, over){
   try{ r = await api("/ire/"+anio+(qs?"?"+qs:"")+(qs?"&":"?")+"regimen="+(CFG.regimen_renta||"ire_general")); }
   catch(e){ el.innerHTML = `<h2>IRE anual</h2><p class="bad">${e.message||e}</p>`; return; }
   const g = n => "Gs " + Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
-  const tag = CFG.regimen_renta==="ire_simple" ? "IRE SIMPLE" : "IRE general";
-  el.innerHTML = `<h2><span>IRE anual — formulario 500 · ${anio}</span></h2>
-    <p class="muted">${r.contribuyente}${r.ruc?" · RUC "+r.ruc:""} — <span class="badge">${tag}</span>
-      ${r.supera_umbral_simple && CFG.regimen_renta==="ire_simple"?`<span class="badge bad">supera el tope de IRE SIMPLE (${g(r.umbral_simple)})</span>`:""}</p>
-    <p class="muted" style="font-size:12px">Estimación. Los ajustes fiscales (gastos no deducibles, ingresos no gravados) los definís vos.</p>
-    <div class="grid2" style="align-items:start">
-      <div>` + tbl([{t:"Concepto",k:"c"},{t:"Importe",num:1,f:x=>x.v}],[
+  const simple = CFG.regimen_renta==="ire_simple";
+  const tag = simple ? "IRE SIMPLE" : "IRE general";
+  const filasCalc = simple ? [
+        {c:"Ingresos del ejercicio", v:g(r.ingresos)},
+        {c:"(−) Gastos del ejercicio", v:g(r.gastos)},
+        {c:"RENTA NETA (la menor entre diferencia y 30% de ingresos)", v:g(r.renta_neta_imponible)},
+      ] : [
         {c:"Ingresos del ejercicio", v:g(r.ingresos)},
         {c:"(−) Gastos del ejercicio", v:g(r.gastos)},
         {c:"Resultado contable", v:g(r.resultado_contable)},
         {c:"(+) Gastos no deducibles", v:g(r.ajustes_no_deducibles)},
         {c:"(−) Ingresos no gravados", v:g(r.ingresos_no_gravados)},
         {c:"RENTA NETA IMPONIBLE", v:g(r.renta_neta_imponible)},
+      ];
+  el.innerHTML = `<h2><span>IRE anual — formulario ${r.formulario} · ${anio}</span></h2>
+    <p class="muted">${r.contribuyente}${r.ruc?" · RUC "+r.ruc:""} — <span class="badge">${tag}</span>
+      ${r.supera_umbral_simple && simple?`<span class="badge bad">supera el tope de IRE SIMPLE (${g(r.umbral_simple)})</span>`:""}</p>
+    <p class="muted" style="font-size:12px">Estimación. ${simple?"El IRE SIMPLE toma la renta neta menor entre (ingresos − gastos) y el 30% de los ingresos.":"Los ajustes fiscales (gastos no deducibles, ingresos no gravados) los definís vos."}</p>
+    <div class="grid2" style="align-items:start">
+      <div>` + tbl([{t:"Concepto",k:"c"},{t:"Importe",num:1,f:x=>x.v}], filasCalc.concat([
         {c:`Impuesto (${(r.tasa*100).toFixed(0)}%)`, v:g(r.impuesto_liquidado)},
         {c:"(−) Anticipos", v:g(r.creditos.anticipos)},
         {c:"(−) Retenciones de renta sufridas", v:g(r.creditos.retenciones_sufridas)},
         {c:r.resultado, v:g(r.saldo)},
-      ]) + `</div>
+      ])) + `</div>
       <div class="panel" style="background:var(--panel2)">
         <h3 style="margin:0 0 8px;font-size:13px">Ajustar montos</h3>
-        <label class="mut">Gastos no deducibles</label><input id="ire-nd" type="number" value="${over&&over.ajustes_no_deducibles||''}">
-        <label class="mut">Ingresos no gravados</label><input id="ire-ng" type="number" value="${over&&over.ingresos_no_gravados||''}">
+        ${simple?"":`<label class="mut">Gastos no deducibles</label><input id="ire-nd" type="number" value="${over&&over.ajustes_no_deducibles||''}">
+        <label class="mut">Ingresos no gravados</label><input id="ire-ng" type="number" value="${over&&over.ingresos_no_gravados||''}">`}
         <label class="mut">Anticipos pagados</label><input id="ire-an" type="number" value="${over&&over.anticipos||''}">
         <button class="act" id="ire-calc" style="margin-top:8px;padding:6px 12px">Recalcular</button>
       </div>
     </div>`;
   document.getElementById("ire-calc").onclick = ()=>renderIRE(anio, {
-    ajustes_no_deducibles: document.getElementById("ire-nd").value,
-    ingresos_no_gravados: document.getElementById("ire-ng").value,
+    ajustes_no_deducibles: document.getElementById("ire-nd")?.value,
+    ingresos_no_gravados: document.getElementById("ire-ng")?.value,
     anticipos: document.getElementById("ire-an").value,
   });
 }

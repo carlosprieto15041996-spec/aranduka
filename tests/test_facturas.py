@@ -104,8 +104,13 @@ def test_libro_iva_y_formulario_120(con):
 
     r = lf.resumen_iva(con)
     assert r["debito_fiscal"] == 1_000_000 and r["credito_fiscal"] == 400_000
-    assert r["saldo"] == 600_000 and r["resultado"] == "A PAGAR"
     assert r["ventas"]["exento"] == 500_000
+    # hay ventas exentas -> se prorratea el crédito fiscal
+    assert r["prorrateo"] is not None
+    assert r["prorrateo"]["factor"] == round(10_000_000 / 10_500_000, 4)
+    assert r["credito_fiscal_deducible"] == round(400_000 * r["prorrateo"]["factor"], 2)
+    assert r["saldo"] == round(1_000_000 - r["credito_fiscal_deducible"], 2)
+    assert r["resultado"] == "A PAGAR"
 
 
 # ---------------- OCR: parser ----------------

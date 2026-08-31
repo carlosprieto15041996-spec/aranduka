@@ -76,7 +76,26 @@ def resumen_iva(con: sqlite3.Connection, desde: str | None = None,
     v, c = ventas["totales"], compras["totales"]
     debito = v["iva"]
     credito = c["iva"]
-    saldo = round(debito - credito, 2)
+
+    # Prorrateo del crédito fiscal: si hay ventas exentas, solo es deducible la
+    # proporción del crédito que corresponde a las ventas gravadas.
+    ventas_grav = round(v["gravado_10"] + v["gravado_5"], 2)
+    ventas_op = round(ventas_grav + v["exento"], 2)
+    prorrateo = None
+    credito_deducible = credito
+    if v["exento"] > 0 and ventas_op > 0:
+        factor = round(ventas_grav / ventas_op, 4)
+        credito_deducible = round(credito * factor, 2)
+        prorrateo = {
+            "factor": factor,
+            "ventas_gravadas": ventas_grav,
+            "ventas_exentas": round(v["exento"], 2),
+            "credito_total": credito,
+            "credito_deducible": credito_deducible,
+            "credito_no_deducible": round(credito - credito_deducible, 2),
+        }
+
+    saldo = round(debito - credito_deducible, 2)
     return {
         "desde": ventas["desde"], "hasta": ventas["hasta"],
         "ventas": {"gravado_10": v["gravado_10"], "iva_10": v["iva_10"],
@@ -85,8 +104,10 @@ def resumen_iva(con: sqlite3.Connection, desde: str | None = None,
         "compras": {"gravado_10": c["gravado_10"], "iva_10": c["iva_10"],
                     "gravado_5": c["gravado_5"], "iva_5": c["iva_5"],
                     "exento": c["exento"], "total": c["total"]},
-        "ventas_gravadas": round(v["gravado_10"] + v["gravado_5"], 2), "debito_fiscal": debito,
-        "compras_gravadas": round(c["gravado_10"] + c["gravado_5"], 2), "credito_fiscal": credito,
+        "ventas_gravadas": ventas_grav, "debito_fiscal": debito,
+        "compras_gravadas": round(c["gravado_10"] + c["gravado_5"], 2),
+        "credito_fiscal": credito, "credito_fiscal_deducible": credito_deducible,
+        "prorrateo": prorrateo,
         "saldo": abs(saldo),
         "resultado": "A PAGAR" if saldo > 0 else ("A FAVOR" if saldo < 0 else "SIN MOVIMIENTO"),
     }

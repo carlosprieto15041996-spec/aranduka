@@ -132,6 +132,20 @@ CREATE TABLE IF NOT EXISTS retencion (
 CREATE INDEX IF NOT EXISTS ix_retencion_fecha ON retencion(fecha);
 CREATE INDEX IF NOT EXISTS ix_retencion_tercero ON retencion(tercero_id);
 
+-- Anticipos del impuesto a la renta (IRE / IRP) a cuenta del ejercicio.
+CREATE TABLE IF NOT EXISTS anticipo (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    tipo         TEXT NOT NULL CHECK (tipo IN ('IRE','IRP')),
+    anio         INTEGER NOT NULL,
+    numero       INTEGER NOT NULL,          -- 1..N
+    monto        REAL NOT NULL,
+    vencimiento  TEXT NOT NULL,
+    pagado       INTEGER NOT NULL DEFAULT 0,
+    fecha_pago   TEXT,
+    asiento_id   INTEGER REFERENCES asiento(id),
+    UNIQUE (tipo, anio, numero)
+);
+
 -- ---------- Conciliación bancaria ----------
 
 CREATE TABLE IF NOT EXISTS cuenta_bancaria (

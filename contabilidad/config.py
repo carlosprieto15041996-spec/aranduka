@@ -29,6 +29,11 @@ DEFAULTS: dict[str, str] = {
     # --- IRE (renta empresarial, Ley 6380) — para clientes persona jurídica ---
     "py_ire_tasa": "0.10",               # tasa del IRE general
     "py_ire_simple_umbral": "2000000000",  # ingreso anual máx. para IRE SIMPLE
+    # --- anticipos del impuesto a la renta (a cuenta del ejercicio) ---
+    "py_anticipo_cuotas": "4",           # cantidad de anticipos
+    "py_anticipo_pct": "0.25",           # % de cada cuota sobre el impuesto del año anterior
+    "py_anticipo_meses": "5,7,9,11",     # meses del año en que vence cada cuota
+    "py_anticipo_cuenta": "4774",        # cuenta del activo donde se registran los anticipos pagados
     # --- facturación electrónica (SIFEN) — completar con los datos reales del emisor ---
     "fe_ruc": "80000000",               # RUC del emisor sin DV
     "fe_dv": "0",

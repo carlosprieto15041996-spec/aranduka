@@ -115,6 +115,42 @@ def test_irp_contribuyente_override(con):
     assert r["es_contribuyente"] is False        # 40M < umbral 80M
 
 
+def test_anticipos_ire(con):
+    from contabilidad import anticipos
+    # impuesto IRE 2025: resultado 100M * 10% = 10M -> cuota 2.5M
+    asientos.registrar(con, "2025-05-01", "venta 25",
+                       [asientos.Linea("1000", debe=200_000_000), asientos.Linea("7000", haber=200_000_000)])
+    asientos.registrar(con, "2025-07-01", "gasto 25",
+                       [asientos.Linea("6400", debe=100_000_000), asientos.Linea("1000", haber=100_000_000)])
+    p = anticipos.plan(con, 2026, "IRE")
+    assert len(p) == 4 and p[0]["monto"] == 2_500_000
+    assert anticipos.plan(con, 2026, "IRE")[0]["monto"] == 2_500_000   # idempotente
+
+    anticipos.pagar(con, p[0]["id"], "2026-05-14")
+    anticipos.pagar(con, p[1]["id"], "2026-07-14")
+    assert anticipos.pagados_del_anio(con, 2026, "IRE") == 5_000_000
+
+    # la liquidación anual descuenta los anticipos pagados sin pasarlos a mano
+    asientos.registrar(con, "2026-03-01", "venta 26",
+                       [asientos.Linea("1000", debe=300_000_000), asientos.Linea("7000", haber=300_000_000)])
+    r = liquidaciones.liquidacion_ire(con, 2026)
+    assert r["impuesto_liquidado"] == 30_000_000
+    assert r["creditos"]["anticipos"] == 5_000_000
+    assert r["saldo"] == 25_000_000
+
+
+def test_ire_simple(con):
+    asientos.registrar(con, "2026-04-01", "ventas",
+                       [asientos.Linea("1000", debe=200_000_000), asientos.Linea("7000", haber=200_000_000)])
+    asientos.registrar(con, "2026-06-01", "gastos",
+                       [asientos.Linea("6400", debe=100_000_000), asientos.Linea("1000", haber=100_000_000)])
+    r = liquidaciones.liquidacion_ire(con, 2026, regimen="ire_simple")
+    # menor entre (200-100)=100M y 30% de 200M = 60M -> 60M
+    assert r["renta_neta_imponible"] == 60_000_000
+    assert r["impuesto_liquidado"] == 6_000_000
+    assert r["formulario"] == "501"
+
+
 def test_ire_anual(con):
     asientos.registrar(con, "2026-05-10", "Ventas del ejercicio",
                        [asientos.Linea("1000", debe=500_000_000),

@@ -204,7 +204,7 @@ def liquidacion_irp_contribuyente(
         con: sqlite3.Connection, anio: int, *,
         ingresos_trabajo: float | None = None, ingresos_capital: float = 0.0,
         gastos_deducibles: float | None = None, aporte_ips: float = 0.0,
-        anticipos: float = 0.0, retenciones_sufridas: float | None = None) -> dict:
+        anticipos: float | None = None, retenciones_sufridas: float | None = None) -> dict:
     """Liquidación anual de IRP para un cliente **persona física** (formulario 515).
 
     Si no se pasan los montos, se toman de la contabilidad del cliente:
@@ -222,6 +222,12 @@ def liquidacion_irp_contribuyente(
         ingresos_trabajo = er["total_ingresos"]
     if gastos_deducibles is None:
         gastos_deducibles = er["total_gastos"]
+    if anticipos is None:
+        try:
+            from . import anticipos as _ant
+            anticipos = _ant.pagados_del_anio(con, anio, "IRP")
+        except Exception:
+            anticipos = 0.0
     if retenciones_sufridas is None:
         try:
             from . import retenciones as _ret
@@ -282,7 +288,7 @@ def liquidacion_irp_contribuyente(
 # ------------------------------------------------------------ IRE anual (empresas)
 def liquidacion_ire(con: sqlite3.Connection, anio: int, *,
                     ajustes_no_deducibles: float = 0.0, ingresos_no_gravados: float = 0.0,
-                    anticipos: float = 0.0, retenciones_sufridas: float | None = None,
+                    anticipos: float | None = None, retenciones_sufridas: float | None = None,
                     regimen: str = "ire_general") -> dict:
     """Liquidación anual del IRE para un cliente **persona jurídica** (formulario 500).
 
@@ -298,6 +304,12 @@ def liquidacion_ire(con: sqlite3.Connection, anio: int, *,
     er = reportes.estado_resultados(con, d, h)
     resultado_contable = er["resultado"]
 
+    if anticipos is None:
+        try:
+            from . import anticipos as _ant
+            anticipos = _ant.pagados_del_anio(con, anio, "IRE")
+        except Exception:
+            anticipos = 0.0
     if retenciones_sufridas is None:
         try:
             from . import retenciones as _ret
@@ -308,10 +320,18 @@ def liquidacion_ire(con: sqlite3.Connection, anio: int, *,
         except Exception:
             retenciones_sufridas = 0.0
 
-    renta_imponible = round(resultado_contable + (ajustes_no_deducibles or 0)
-                            - (ingresos_no_gravados or 0), 2)
-    base = max(0.0, renta_imponible)
     tasa = config.get_float(con, "py_ire_tasa", 0.10)
+    if regimen == "ire_simple":
+        # IRE SIMPLE: renta neta = la MENOR entre (ingresos − egresos) y el 30 % de los ingresos
+        por_diferencia = er["total_ingresos"] - er["total_gastos"]
+        por_presuncion = er["total_ingresos"] * 0.30
+        renta_imponible = round(min(por_diferencia, por_presuncion), 2)
+        formulario = "501"
+    else:
+        renta_imponible = round(resultado_contable + (ajustes_no_deducibles or 0)
+                                - (ingresos_no_gravados or 0), 2)
+        formulario = "500"
+    base = max(0.0, renta_imponible)
     impuesto = _g(con, base * tasa)
 
     creditos = round((anticipos or 0) + (retenciones_sufridas or 0), 2)
@@ -340,5 +360,5 @@ def liquidacion_ire(con: sqlite3.Connection, anio: int, *,
         "resultado": "A PAGAR" if saldo > 0 else ("A FAVOR" if saldo < 0 else "SIN IMPUESTO"),
         "supera_umbral_simple": er["total_ingresos"] > umbral_simple,
         "umbral_simple": _g(con, umbral_simple),
-        "formulario": "500",
+        "formulario": formulario,
     }

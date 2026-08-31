@@ -25,6 +25,7 @@ PLAN_BASE = [
     ("4700", "IVA crédito fiscal", "ACTIVO", None),
     ("4770", "Retenciones de IVA sufridas", "ACTIVO", None),
     ("4771", "Retenciones de renta sufridas", "ACTIVO", None),
+    ("4774", "Anticipos del impuesto a la renta", "ACTIVO", None),
 
     ("57", "Disponibilidades", "ACTIVO", None),
     ("5700", "Caja", "ACTIVO", "57"),
