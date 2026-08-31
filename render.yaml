@@ -1,6 +1,7 @@
 # Despliegue en Render (https://render.com) — "Blueprint".
 # En Render:  New +  →  Blueprint  →  elegí el repo `aranduka`.
-# Crea el servicio web + una base PostgreSQL, ya conectados entre sí.
+# La base de datos es Neon (gratis, permanente). Se configura DATABASE_URL a mano
+# en el panel de Render (Environment) con la connection string de Neon.
 services:
   - type: web
     name: aranduka
@@ -10,14 +11,7 @@ services:
     autoDeploy: true           # cada `git push` a main redespliega
     envVars:
       - key: DATABASE_URL
-        fromDatabase:
-          name: aranduka-db
-          property: connectionString
+        sync: false            # se carga a mano en el panel: connection string de Neon
       - key: ARANDUKA_SEGURIDAD_ACTIVA   # exige login; en el primer ingreso pide crear el admin
         value: "1"
       # RENDER_GIT_COMMIT lo inyecta Render solo; el código lo usa para el "build".
-
-databases:
-  - name: aranduka-db
-    plan: free                 # gratis 90 días; después: pasar a "basic" (~7 USD) o migrar a Neon (gratis)
-    databaseName: aranduka
