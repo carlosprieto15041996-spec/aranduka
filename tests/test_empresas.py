@@ -33,8 +33,9 @@ def test_slugificar():
 
 
 def test_crear_empresa_con_base_propia(control):
-    e = empresas.crear(control, "Comercial Aurora SA", "80012345-6")
+    e = empresas.crear(control, "Comercial Aurora SA", "80012345-0")
     assert e["slug"] == "comercial_aurora_sa"
+    assert e["dv"] == 0 and e["tipo_persona"] == "juridica"
     assert [x["nombre"] for x in empresas.listar(control)] == ["Comercial Aurora SA"]
 
     c = conectar_empresa(e["slug"])
@@ -86,6 +87,22 @@ def test_login_funciona_con_empresas_cargadas(control, monkeypatch):
         r2 = cli.post("/auth/login", headers={"X-Empresa": "cliente_uno"},
                       json={"usuario": "admin", "clave": "clave-larga-123"})
         assert r2.status_code == 200
+
+
+def test_ficha_cliente(control):
+    e = empresas.crear(control, "Juana Pérez", "4785302-6",
+                       ficha={"tipo_persona": "fisica", "regimen_renta": "irp", "mes_cierre": 12})
+    assert e["tipo_persona"] == "fisica" and e["regimen_renta"] == "irp"
+    empresas.actualizar(control, e["slug"], {"actividad": "Servicios profesionales", "regimen_iva": "general"})
+    f = empresas.obtener(control, e["slug"])
+    assert f["actividad"] == "Servicios profesionales"
+
+
+def test_ficha_rechaza_dv_malo(control):
+    with pytest.raises(empresas.ErrorEmpresa):
+        empresas.crear(control, "X SA", "80012345-9")   # DV correcto es 0
+    with pytest.raises(empresas.ErrorEmpresa):
+        empresas.crear(control, "Y SA", ficha={"mes_cierre": 13})
 
 
 def test_eliminar_borra_la_base(control):

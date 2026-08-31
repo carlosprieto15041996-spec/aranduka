@@ -367,7 +367,8 @@ def eliminar_base_empresa(slug: str) -> None:
         admin.close()
 
 
-# (tabla, columna, definición) — se añaden si faltan en bases SQLite ya creadas
+# (tabla, columna, definición) — se añaden si faltan en bases ya creadas.
+# Sirve para SQLite y PostgreSQL (la tabla puede no existir en esa base: se ignora).
 _MIGRACIONES = [
     ("documento", "asiento_auto", "INTEGER NOT NULL DEFAULT 0"),
     ("aplicacion", "asiento_auto", "INTEGER NOT NULL DEFAULT 0"),
@@ -375,16 +376,36 @@ _MIGRACIONES = [
     ("auditoria", "hash", "TEXT"),
     ("movimiento", "centro_costo", "TEXT"),
     ("retencion", "asiento_auto", "INTEGER NOT NULL DEFAULT 0"),
+    # ficha del cliente (solo base de control)
+    ("empresa", "dv", "INTEGER"),
+    ("empresa", "tipo_persona", "TEXT DEFAULT 'juridica'"),
+    ("empresa", "regimen_iva", "TEXT DEFAULT 'general'"),
+    ("empresa", "regimen_renta", "TEXT DEFAULT 'ire_general'"),
+    ("empresa", "mes_cierre", "INTEGER DEFAULT 12"),
+    ("empresa", "actividad", "TEXT"),
+    ("empresa", "email", "TEXT"),
+    ("empresa", "telefono", "TEXT"),
+    ("empresa", "notas", "TEXT"),
 ]
 
 
 def _migrar(con) -> None:
-    """Migraciones incrementales — solo SQLite (en PostgreSQL el esquema ya está al día)."""
-    if getattr(con, "tipo", "sqlite") == "postgresql":
+    """Migraciones incrementales de columnas para bases ya existentes."""
+    es_pg = getattr(con, "tipo", "sqlite") == "postgresql"
+    if es_pg:
+        for tabla, columna, definicion in _MIGRACIONES:
+            try:
+                con.execute(f"ALTER TABLE {tabla} ADD COLUMN IF NOT EXISTS {columna} {definicion}")
+                con.commit()
+            except Exception:
+                con.rollback()   # la tabla no existe en esta base: seguir
         return
     for tabla, columna, definicion in _MIGRACIONES:
-        cols = {r["name"] for r in con.execute(f"PRAGMA table_info({tabla})")}
-        if columna not in cols:
+        try:
+            cols = {r["name"] for r in con.execute(f"PRAGMA table_info({tabla})")}
+        except Exception:
+            continue
+        if cols and columna not in cols:
             con.execute(f"ALTER TABLE {tabla} ADD COLUMN {columna} {definicion}")
 
 

@@ -225,8 +225,10 @@
   .emp-list{display:flex;flex-direction:column;gap:8px;margin:6px 0 18px}
   .emp-item{display:flex;gap:6px;align-items:stretch}
   .emp-item .emp-row{flex:1}
-  .emp-del{border:1px solid var(--line);background:var(--panel2);border-radius:12px;padding:0 12px;cursor:pointer;font-size:14px;color:var(--muted);transition:border-color .12s,color .12s}
+  .emp-del,.emp-ed{border:1px solid var(--line);background:var(--panel2);border-radius:12px;padding:0 12px;cursor:pointer;font-size:14px;color:var(--muted);transition:border-color .12s,color .12s}
   .emp-del:hover{border-color:var(--bad);color:var(--bad)}
+  .emp-ed:hover{border-color:var(--accent);color:var(--accent)}
+  #emp-new select{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--text,inherit);font-family:inherit;font-size:13px;margin-bottom:4px}
   .emp-row{text-align:left;border:1px solid var(--line);background:var(--panel2);border-radius:12px;padding:11px 14px;cursor:pointer;display:flex;flex-direction:column;gap:2px;font-family:inherit;transition:border-color .12s}
   .emp-row:hover{border-color:var(--accent)}
   .emp-row.on{border-color:var(--accent);background:var(--accent-soft,rgba(91,75,230,.08))}
@@ -620,36 +622,52 @@ function renderShell(){
 
 /* ---------------- multiempresa ---------------- */
 let EMP_NOMBRE = null;
-async function pantallaEmpresas(msg){
+async function pantallaEmpresas(msg, editar){
   if(typeof msg !== "string") msg = "";
   let lista = [];
   try{ lista = await api("/empresas"); }catch(e){ lista = []; }
+  const ed = (typeof editar === "string") ? lista.find(e=>e.slug===editar) : null;
+  const RENTA = {ire_general:"IRE general", ire_simple:"IRE SIMPLE", resimple:"RESIMPLE", irp:"IRP (persona física)", ninguno:"sin renta"};
   const filas = lista.map(e=>`<div class="emp-item">
       <button class="emp-row${e.slug===EMPRESA?' on':''}" data-slug="${e.slug}" ${e.activa?'':'data-off'}>
         <span class="emp-n">${e.nombre}</span>
-        <span class="emp-m">${e.ruc?('RUC '+e.ruc):'sin RUC'}${e.activa?'':' · archivada'}</span>
+        <span class="emp-m">${e.ruc?('RUC '+e.ruc+(e.dv!=null?'-'+e.dv:'')):'sin RUC'} · ${RENTA[e.regimen_renta]||e.regimen_renta||'—'}${e.activa?'':' · archivada'}</span>
       </button>
+      <button class="emp-ed" data-ed="${e.slug}" title="Editar ficha">✎</button>
       <button class="emp-del" data-del="${e.slug}" title="Eliminar esta empresa y su base">🗑</button>
     </div>`).join("");
+  const v = (k,d)=> ed && ed[k]!=null ? ed[k] : (d||"");
+  const opt = (val,txt,sel)=>`<option value="${val}"${sel===val?' selected':''}>${txt}</option>`;
+  const selPersona = `<select id="en-tp">${opt("juridica","Persona jurídica (SA, SRL, EAS)",v("tipo_persona","juridica"))}${opt("fisica","Persona física (unipersonal, profesional)",v("tipo_persona"))}</select>`;
+  const selRenta = `<select id="en-rr">${Object.entries(RENTA).map(([k,t])=>opt(k,t,v("regimen_renta","ire_general"))).join("")}</select>`;
+  const selIva = `<select id="en-ri">${opt("general","IVA general (10/5)",v("regimen_iva","general"))}${opt("simplificado","IVA simplificado",v("regimen_iva"))}${opt("ninguno","No liquida IVA",v("regimen_iva"))}</select>`;
   authShell(`
     <div class="mark">${MARK}</div>
-    <h1>Elegí una empresa</h1>
-    <p>Cada cliente del estudio tiene su contabilidad separada.</p>
+    <h1>${ed?"Editar ficha":"Elegí una empresa"}</h1>
+    <p>${ed?"Datos del cliente "+ed.nombre:"Cada cliente del estudio tiene su contabilidad separada."}</p>
     <div class="err" id="err" style="${msg?'display:block':''}">${msg||""}</div>
-    <div class="emp-list">${filas||'<p class="muted">Todavía no hay empresas cargadas.</p>'}</div>
+    ${ed?"":`<div class="emp-list">${filas||'<p class="muted">Todavía no hay empresas cargadas.</p>'}</div>`}
     <form id="emp-new">
-      <label for="en-nom">Nueva empresa</label>
-      <input id="en-nom" placeholder="Razón social del cliente" autocomplete="off">
-      <label for="en-ruc">RUC (opcional)</label>
-      <input id="en-ruc" placeholder="80012345-6" autocomplete="off">
-      <button class="act" type="submit">Crear empresa</button>
+      <label for="en-nom">${ed?"Razón social":"Nueva empresa"}</label>
+      <input id="en-nom" placeholder="Razón social del cliente" autocomplete="off" value="${v("nombre").replace(/"/g,'&quot;')}">
+      <label for="en-ruc">RUC <span class="muted">(con dígito verificador)</span></label>
+      <input id="en-ruc" placeholder="80012345-6" autocomplete="off" value="${v("ruc")}${ed&&ed.dv!=null?'-'+ed.dv:''}">
+      <label>Tipo de contribuyente</label>${selPersona}
+      <label>Régimen de renta</label>${selRenta}
+      <label>Régimen de IVA</label>${selIva}
+      <label for="en-mc">Mes de cierre</label>
+      <input id="en-mc" type="number" min="1" max="12" value="${v("mes_cierre",12)}">
+      <label for="en-ac">Actividad económica <span class="muted">(opcional)</span></label>
+      <input id="en-ac" autocomplete="off" value="${v("actividad").replace(/"/g,'&quot;')}">
+      <button class="act" type="submit">${ed?"Guardar cambios":"Crear empresa"}</button>
     </form>
-    ${EMPRESA?'<div class="login-foot"><a href="#" id="emp-cancel">← Volver</a></div>':''}`);
+    <div class="login-foot">${ed?'<a href="#" id="emp-cancel">← Cancelar</a>':(EMPRESA?'<a href="#" id="emp-cancel">← Volver</a>':'')}</div>`);
   document.querySelectorAll(".emp-row").forEach(b=>b.onclick=()=>{
     setEmpresa(b.dataset.slug);
     EMP_NOMBRE = b.querySelector(".emp-n").textContent;
     arrancar();
   });
+  document.querySelectorAll(".emp-ed").forEach(b=>b.onclick=()=>pantallaEmpresas("", b.dataset.ed));
   document.querySelectorAll(".emp-del").forEach(b=>b.onclick=()=>{
     const slug = b.dataset.del;
     confirmar(`¿Eliminar la empresa "${slug}" y TODA su contabilidad? No se puede deshacer.`,
@@ -662,15 +680,28 @@ async function pantallaEmpresas(msg){
       });
   });
   const cx = document.getElementById("emp-cancel");
-  if(cx) cx.onclick = (e)=>{ e.preventDefault(); arrancar(); };
+  if(cx) cx.onclick = (e)=>{ e.preventDefault(); ed ? pantallaEmpresas() : arrancar(); };
   document.getElementById("emp-new").onsubmit = async (e)=>{
     e.preventDefault();
-    const nombre = document.getElementById("en-nom").value.trim();
-    if(!nombre) return;
+    const body = {
+      nombre: document.getElementById("en-nom").value.trim(),
+      ruc: document.getElementById("en-ruc").value.trim() || null,
+      tipo_persona: document.getElementById("en-tp").value,
+      regimen_renta: document.getElementById("en-rr").value,
+      regimen_iva: document.getElementById("en-ri").value,
+      mes_cierre: +document.getElementById("en-mc").value || 12,
+      actividad: document.getElementById("en-ac").value.trim() || null,
+    };
+    if(!body.nombre) return;
     try{
-      const r = await apiJson("/empresas", {nombre, ruc: document.getElementById("en-ruc").value.trim() || null});
-      setEmpresa(r.slug); EMP_NOMBRE = r.nombre; arrancar();
-    }catch(err){ pantallaEmpresas(String(err.message||err).replace(/^\d+\s*/,"")); }
+      if(ed){
+        await apiJson("/empresas/"+encodeURIComponent(ed.slug), body, "PUT");
+        pantallaEmpresas("Ficha actualizada.");
+      }else{
+        const r = await apiJson("/empresas", body);
+        setEmpresa(r.slug); EMP_NOMBRE = r.nombre; arrancar();
+      }
+    }catch(err){ pantallaEmpresas(String(err.message||err).replace(/^\d+\s*/,""), ed?ed.slug:undefined); }
   };
 }
 function toggleSide(open){

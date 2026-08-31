@@ -855,7 +855,28 @@ def config_publico(x_empresa: str = Header("")):
 class EmpresaIn(BaseModel):
     nombre: str
     ruc: Optional[str] = None
+    tipo_persona: Optional[str] = None
+    regimen_iva: Optional[str] = None
+    regimen_renta: Optional[str] = None
+    mes_cierre: Optional[int] = None
+    actividad: Optional[str] = None
+    email: Optional[str] = None
+    telefono: Optional[str] = None
+    notas: Optional[str] = None
     plan_base: bool = True
+
+
+class EmpresaEdit(BaseModel):
+    nombre: Optional[str] = None
+    ruc: Optional[str] = None
+    tipo_persona: Optional[str] = None
+    regimen_iva: Optional[str] = None
+    regimen_renta: Optional[str] = None
+    mes_cierre: Optional[int] = None
+    actividad: Optional[str] = None
+    email: Optional[str] = None
+    telefono: Optional[str] = None
+    notas: Optional[str] = None
 
 
 @app.get("/empresas")
@@ -871,7 +892,21 @@ def empresas_listar():
 def empresas_crear(e: EmpresaIn):
     con = db_control()
     try:
-        r = empresas_mod.crear(con, e.nombre, e.ruc, plan_base=e.plan_base)
+        ficha = e.model_dump(exclude={"plan_base"}, exclude_none=True)
+        r = empresas_mod.crear(con, e.nombre, ficha=ficha, plan_base=e.plan_base)
+        _SLUGS_CACHE["t"] = 0.0
+        return r
+    except ErrorEmpresa as ex:
+        raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.put("/empresas/{slug}")
+def empresas_editar(slug: str, e: EmpresaEdit):
+    con = db_control()
+    try:
+        r = empresas_mod.actualizar(con, slug, e.model_dump(exclude_none=True))
         _SLUGS_CACHE["t"] = 0.0
         return r
     except ErrorEmpresa as ex:
