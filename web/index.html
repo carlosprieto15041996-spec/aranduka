@@ -676,9 +676,10 @@ async function cargarAvisos(){
   try{ AVISOS = await api("/estudio/avisos"); }catch(e){ return; }
   const b = document.getElementById("avisos-btn"), n = document.getElementById("avisos-n");
   if(!b) return;
-  b.style.display = AVISOS.total ? "" : "none";
+  b.style.display = "";
   n.textContent = AVISOS.total;
   b.classList.toggle("danger", AVISOS.criticos > 0);
+  b.title = AVISOS.total ? "Vencimientos y pendientes" : "Sin avisos · configurar recordatorios";
 }
 function panelAvisos(){
   const a = AVISOS || {avisos:[], total:0};
@@ -731,6 +732,7 @@ async function pantallaEmpresas(msg, editar){
     ${ed?"":'<div id="avisos-banner"></div>'}
     ${ed?"":`<div class="estudio-acc">
       ${lista.length?'<button class="gh" id="ver-tablero">📊 Tablero del estudio</button><button class="gh" id="ver-checklist">✅ Checklist mensual</button><button class="gh" id="ver-honorarios">💰 Honorarios</button>':""}
+      <button class="gh" id="cfg-avisos">🔔 Recordatorios por email</button>
       <button class="gh" id="act-padron">🔄 Actualizar padrón RUC</button>
     </div>
     <div class="muted" id="padron-estado" style="font-size:12px;margin:4px 0"></div>`}
@@ -783,6 +785,8 @@ async function pantallaEmpresas(msg, editar){
   if(vh) vh.onclick = pantallaHonorarios;
   const vc = document.getElementById("ver-checklist");
   if(vc) vc.onclick = ()=>pantallaChecklist();
+  const vca = document.getElementById("cfg-avisos");
+  if(vca) vca.onclick = pantallaConfigAvisos;
   const ap = document.getElementById("act-padron");
   if(ap) ap.onclick = ()=>confirmar(
     "Descargar el padrón de la DNIT (~2 millones de contribuyentes, unos minutos y ~300 MB en la base). ¿Seguir?",
