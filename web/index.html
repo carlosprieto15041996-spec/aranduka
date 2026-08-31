@@ -1251,12 +1251,15 @@ async function viewFacturas(view){
       }catch(e){ showErr(e); }
     };
     // pre-cargar ítems desde OCR o una fila vacía
-    if(ocr && ocr.campos && ocr.campos.total){
-      const c=ocr.campos;
+    const c = ocr?.campos;
+    if(c && Array.isArray(c.items) && c.items.length){
+      // el OCR reconoció el detalle línea por línea
+      c.items.forEach(it=>addRow(it.descripcion, it.cantidad||1, Math.round(it.precio_unitario||0), "0.10"));
+    } else if(c && c.total){
       if(c.gravado_10||c.iva_10) addRow("Gravado 10% (según factura)",1,Math.round((c.gravado_10||0)+(c.iva_10||0)),"0.10");
       if(c.gravado_5||c.iva_5) addRow("Gravado 5%",1,Math.round((c.gravado_5||0)+(c.iva_5||0)),"0.05");
       if(c.exento) addRow("Exento",1,Math.round(c.exento),"0");
-      if(!body.children.length) addRow("",1,c.total,"0.10");
+      if(!body.children.length) addRow("Total factura",1,c.total,"0.10");
     } else addRow();
 
     document.getElementById("ff-save").onclick = async ()=>{
@@ -1267,8 +1270,12 @@ async function viewFacturas(view){
         precio_unitario: +tr.querySelector(".i-p").value||0,
         iva_tasa: +tr.querySelector(".i-iva").value,
       })).filter(i=>i.precio_unitario>0);
+      const tid = +document.getElementById("ff-t").value;
+      if(!tid){ showErr("Elegí o creá el "+(tipo==="VENTA"?"cliente":"proveedor")+"."); return; }
+      if(!items.length){ showErr("Cargá al menos un ítem con su importe (Precio unit.)."); return; }
+      if(!document.getElementById("ff-num").value.trim()){ showErr("Falta el N° de factura."); return; }
       try{
-        await apiJson("/facturas", {tipo, tercero_id:+document.getElementById("ff-t").value,
+        await apiJson("/facturas", {tipo, tercero_id: tid,
           numero:document.getElementById("ff-num").value, fecha:document.getElementById("ff-fecha").value,
           timbrado:document.getElementById("ff-timb").value||null,
           condicion:document.getElementById("ff-cond").value,

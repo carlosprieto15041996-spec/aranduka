@@ -168,7 +168,7 @@ def _num(s: str) -> float:
         return 0.0
 
 
-_NUM_TOKEN = r"(\d{1,3}(?:[.,\s]\d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?)"
+_NUM_TOKEN = r"(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?)"
 
 
 def _monto_cerca(texto: str, *claves: str, minimo: float = 0, tomar_max: bool = False) -> float:
@@ -176,13 +176,62 @@ def _monto_cerca(texto: str, *claves: str, minimo: float = 0, tomar_max: bool = 
     devuelve el mayor de todas las coincidencias (útil para el total)."""
     valores = []
     for clave in claves:
-        for m in re.finditer(clave + r"[^\d\-]{0,20}" + _NUM_TOKEN, texto, re.I):
+        for m in re.finditer(clave + r"[^\d\-]{0,40}" + _NUM_TOKEN, texto, re.I):
             v = _num(m.group(1))
             if v > minimo:
                 if not tomar_max:
                     return v
                 valores.append(v)
     return max(valores) if valores else 0.0
+
+
+# importe formateado: obliga a tener separador de miles (evita confundir con RUC/timbrado)
+_RE_MONTO_FMT = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.,]\d{3})+(?:,\d{1,2})?)(?![\d.,\d])")
+
+
+def _todos_los_montos(texto: str, minimo: float = 1000) -> list[float]:
+    vals = [_num(m) for m in _RE_MONTO_FMT.findall(texto)]
+    return sorted((v for v in vals if v >= minimo), reverse=True)
+
+
+_NO_ITEM = re.compile(
+    r"total|subtotal|sub-total|iva|liquidaci|timbrado|ruc\b|vto|vence|c[oó]d|"
+    r"cantidad|descripci|precio|p\.?\s*unit|importe|fecha|condici|guaran[ií]|son:", re.I)
+
+
+def _extraer_items(texto: str) -> list[dict]:
+    """Heurística: cada línea con una descripción y 1..3 importes es un ítem."""
+    items = []
+    for linea in (texto or "").splitlines():
+        l = linea.strip()
+        if len(l) < 6 or _NO_ITEM.search(l):
+            continue
+        nums = _RE_MONTO_FMT.findall(l)
+        if not nums:
+            continue
+        vals = [_num(n) for n in nums if _num(n) >= 100]
+        if not vals:
+            continue
+        # texto = lo que queda al sacar los números y las cantidades sueltas
+        desc = _RE_MONTO_FMT.sub(" ", l)
+        desc = re.sub(r"\b\d{1,4}([.,]\d{1,3})?\b", " ", desc)   # cantidades
+        desc = re.sub(r"\s{2,}", " ", desc).strip(" .-|")
+        if len(desc) < 3 or not re.search(r"[A-Za-zÁÉÍÓÚÑáéíóúñ]{3}", desc):
+            continue
+        # el importe del ítem = el mayor de la línea (suele ser el total de la fila)
+        importe = max(vals)
+        cant = 1
+        mc = re.match(r"^\s*(\d{1,4})\s+[A-Za-z]", l) or re.search(r"\bcant\w*\D{0,3}(\d{1,4})\b", l, re.I)
+        if mc:
+            try:
+                cant = int(mc.group(1))
+            except ValueError:
+                cant = 1
+        items.append({"descripcion": desc[:120], "cantidad": cant,
+                      "precio_unitario": round(importe / cant, 2) if cant else importe})
+        if len(items) >= 40:
+            break
+    return items
 
 
 def parsear_texto(texto: str) -> dict:
@@ -249,9 +298,17 @@ def parsear_texto(texto: str) -> dict:
     campos["gravado_5"] = _monto_cerca(t, r"gravad[ao].{0,6}5", r"grav.{0,6}5", minimo=999)
     campos["exento"] = _monto_cerca(t, r"exent[ao]", minimo=999)
     campos["total"] = _monto_cerca(
-        t, r"total\s*del\s*documento", r"total\s*a\s*pagar", r"total\s*general",
-        r"total\s*factura", r"total\s*de\s*la\s*operaci[oó]n", r"total\s*operaci[oó]n",
-        r"total\s*g?u?a?ran[ií]", r"\btotal\b", minimo=99, tomar_max=True)
+        t, r"total\s*del\s*documento", r"total\s*(?:a\s*)?(?:pagar|abonar)",
+        r"total\s*general", r"total\s*factura", r"importe\s*total", r"neto\s*a\s*pagar",
+        r"total\s*(?:de\s*la\s*)?operaci[oó]n", r"total\s*(?:gs|g[uú]aran|₲|\$)",
+        r"\btotal\b", minimo=999, tomar_max=True)
+    montos = _todos_los_montos(t)
+    if not campos["total"] and montos:
+        # sin etiqueta reconocible: el total suele ser el número más grande de la factura
+        campos["total"] = montos[0]
+    elif campos["total"] and montos and montos[0] > campos["total"] * 1.05:
+        # hay un número mayor que el "total" etiquetado -> probablemente ESE es el total
+        campos["total"] = montos[0]
     if campos["total"]:
         hits += 1
 
@@ -265,6 +322,22 @@ def parsear_texto(texto: str) -> dict:
         campos["gravado_5"] = campos["iva_5"] = campos["exento"] = 0.0
     elif desglose and not campos["total"]:
         campos["total"] = round(desglose, 2)
+        hits += 1
+
+    # ítems (líneas de detalle)
+    its = _extraer_items(t)
+    suma_items = sum(i["cantidad"] * i["precio_unitario"] for i in its)
+    campos["items"] = []
+    if its and campos["total"] and suma_items:
+        # aceptar si la suma del detalle se acerca al total (con o sin IVA: hasta 13%)
+        if abs(suma_items - campos["total"]) <= campos["total"] * 0.13:
+            factor = campos["total"] / suma_items      # escalar para que sume EXACTO el total
+            for i in its:
+                i["precio_unitario"] = round(i["precio_unitario"] * factor, 2)
+            campos["items"] = its
+    elif its and not campos["total"] and suma_items:
+        campos["items"] = its
+        campos["total"] = round(suma_items, 2)
         hits += 1
 
     campos["confianza"] = round(min(1.0, hits / 5), 2)

@@ -171,6 +171,28 @@ def test_extractor_pdf_disponible():
     assert ocr.ExtractorPDF().disponible is True
 
 
+def test_parser_ocr_items_de_tabla():
+    texto = ("CARTONES YAGUARETE S.A.\nRUC 80001883-4  Timbrado 15705670\n"
+             "FACTURA 006-017-0021456  Fecha 20/02/2026  Condicion: CREDITO\n"
+             "10 Caja microcorrugada 45.000 450.000\n"
+             "5 Lamina kraft 120.000 600.000\n"
+             "IVA 10%: 105.000\nTOTAL A PAGAR Gs. 1.155.000\n")
+    c = ocr.parsear_texto(texto)
+    assert c["total"] == 1_155_000
+    assert len(c["items"]) == 2
+    # los precios se escalan para incluir el IVA y sumar exacto el total
+    assert sum(i["cantidad"] * i["precio_unitario"] for i in c["items"]) == 1_155_000
+    assert c["items"][0]["descripcion"].startswith("Caja") and c["items"][0]["cantidad"] == 10
+
+
+def test_parser_ocr_total_grande_sin_etiqueta():
+    # RUC y timbrado NO deben confundirse con el importe
+    c = ocr.parsear_texto("EMPRESA X\nRUC 80112373-9  Timbrado 15705670\n"
+                          "FACTURA 001-001-0000001  Fecha 10/05/2026\n"
+                          "Servicios prestados\nGs 3.750.000\n")
+    assert c["total"] == 3_750_000
+
+
 def test_ocr_sin_motor_avisa(tmp_path):
     ocr.set_extractor(None)
     img = tmp_path / "f.png"; img.write_bytes(b"\x89PNG")
