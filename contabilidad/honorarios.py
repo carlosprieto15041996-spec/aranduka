@@ -1,0 +1,134 @@
+"""Honorarios del estudio: lo que el contador le cobra a cada cliente.
+
+Vive en la base de **control** (es la facturación propia del estudio, no la
+contabilidad de un cliente). Un `honorario_plan` guarda el monto mensual pactado;
+`generar_mes` crea el honorario del período para cada cliente con plan.
+"""
+from __future__ import annotations
+
+from datetime import date
+
+from .db import auditar
+
+
+def plan_get(con_control, slug: str) -> dict:
+    r = con_control.execute(
+        "SELECT monto, moneda FROM honorario_plan WHERE empresa_slug = ?", (slug,)).fetchone()
+    return {"monto": r["monto"], "moneda": r["moneda"]} if r else {"monto": 0.0, "moneda": "PYG"}
+
+
+def plan_set(con_control, slug: str, monto: float, moneda: str = "PYG",
+             usuario: str = "sistema") -> dict:
+    monto = round(float(monto or 0), 2)
+    con_control.execute(
+        "INSERT INTO honorario_plan (empresa_slug, monto, moneda, actualizado) "
+        "VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(empresa_slug) DO UPDATE SET monto = excluded.monto, "
+        "moneda = excluded.moneda, actualizado = excluded.actualizado",
+        (slug, monto, moneda or "PYG", date.today().isoformat()))
+    auditar(con_control, "editar", "honorario_plan", slug, f"monto={monto}", usuario)
+    con_control.commit()
+    return {"monto": monto, "moneda": moneda or "PYG"}
+
+
+def _fila(r) -> dict:
+    d = dict(r)
+    d["emitido"] = bool(d["emitido"])
+    d["pagado"] = bool(d["pagado"])
+    return d
+
+
+def listar(con_control, periodo: str | None = None) -> list[dict]:
+    sql = "SELECT * FROM honorario"
+    p: list = []
+    if periodo:
+        sql += " WHERE periodo = ?"
+        p.append(periodo)
+    sql += " ORDER BY periodo DESC, empresa_slug"
+    return [_fila(r) for r in con_control.execute(sql, p)]
+
+
+def registrar(con_control, slug: str, periodo: str, monto: float, *,
+              concepto: str = "Honorarios contables", moneda: str = "PYG",
+              notas: str | None = None, usuario: str = "sistema") -> dict:
+    monto = round(float(monto or 0), 2)
+    cur = con_control.execute(
+        "INSERT INTO honorario (empresa_slug, periodo, concepto, monto, moneda, notas) "
+        "VALUES (?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(empresa_slug, periodo) DO UPDATE SET monto = excluded.monto, "
+        "concepto = excluded.concepto, notas = excluded.notas",
+        (slug, periodo, concepto, monto, moneda or "PYG", notas))
+    auditar(con_control, "crear", "honorario", f"{slug}/{periodo}", f"monto={monto}", usuario)
+    con_control.commit()
+    r = con_control.execute(
+        "SELECT * FROM honorario WHERE empresa_slug = ? AND periodo = ?", (slug, periodo)).fetchone()
+    return _fila(r)
+
+
+def generar_mes(con_control, periodo: str, usuario: str = "sistema") -> dict:
+    """Crea el honorario de `periodo` para cada cliente activo con plan > 0."""
+    from . import empresas as _emp
+    creados = 0
+    for e in _emp.listar(con_control):
+        if not e.get("activa"):
+            continue
+        plan = plan_get(con_control, e["slug"])
+        if plan["monto"] <= 0:
+            continue
+        existe = con_control.execute(
+            "SELECT 1 FROM honorario WHERE empresa_slug = ? AND periodo = ?",
+            (e["slug"], periodo)).fetchone()
+        if existe:
+            continue
+        con_control.execute(
+            "INSERT INTO honorario (empresa_slug, periodo, monto, moneda) VALUES (?, ?, ?, ?)",
+            (e["slug"], periodo, plan["monto"], plan["moneda"]))
+        creados += 1
+    if creados:
+        auditar(con_control, "generar", "honorario", periodo, f"{creados} honorarios", usuario)
+    con_control.commit()
+    return {"periodo": periodo, "creados": creados}
+
+
+def marcar_emitido(con_control, hon_id: int, numero: str | None = None,
+                   usuario: str = "sistema") -> dict:
+    con_control.execute(
+        "UPDATE honorario SET emitido = 1, fecha_emision = ?, numero = COALESCE(?, numero) "
+        "WHERE id = ?", (date.today().isoformat(), numero, hon_id))
+    auditar(con_control, "emitir", "honorario", hon_id, numero, usuario)
+    con_control.commit()
+    return _fila(con_control.execute("SELECT * FROM honorario WHERE id = ?", (hon_id,)).fetchone())
+
+
+def marcar_pagado(con_control, hon_id: int, fecha: str | None = None,
+                  usuario: str = "sistema") -> dict:
+    f = fecha or date.today().isoformat()
+    con_control.execute(
+        "UPDATE honorario SET pagado = 1, fecha_pago = ? WHERE id = ?", (f, hon_id))
+    auditar(con_control, "cobrar", "honorario", hon_id, f, usuario)
+    con_control.commit()
+    return _fila(con_control.execute("SELECT * FROM honorario WHERE id = ?", (hon_id,)).fetchone())
+
+
+def resumen(con_control, periodo: str | None = None) -> dict:
+    hs = listar(con_control, periodo)
+    fact = sum(h["monto"] for h in hs)
+    cob = sum(h["monto"] for h in hs if h["pagado"])
+    return {"honorarios": len(hs), "facturado": round(fact, 2),
+            "cobrado": round(cob, 2), "pendiente": round(fact - cob, 2)}
+
+
+def tablero(con_control, periodo: str | None = None) -> dict:
+    from . import empresas as _emp
+    periodo = periodo or date.today().isoformat()[:7]
+    porper = {h["empresa_slug"]: h for h in listar(con_control, periodo)}
+    clientes = []
+    for e in _emp.listar(con_control):
+        if not e.get("activa"):
+            continue
+        clientes.append({
+            "slug": e["slug"], "nombre": e["nombre"],
+            "plan": plan_get(con_control, e["slug"])["monto"],
+            "honorario": porper.get(e["slug"]),
+        })
+    return {"periodo": periodo, "resumen": resumen(con_control, periodo), "clientes": clientes}

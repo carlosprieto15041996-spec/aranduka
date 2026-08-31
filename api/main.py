@@ -912,6 +912,94 @@ def estudio_tablero(periodo: Optional[str] = None):
         con.close()
 
 
+# ---------- honorarios del estudio ----------
+class HonorarioPlanIn(BaseModel):
+    monto: float
+    moneda: str = "PYG"
+
+
+class HonorarioIn(BaseModel):
+    empresa_slug: str
+    periodo: str
+    monto: float
+    concepto: str = "Honorarios contables"
+    moneda: str = "PYG"
+    notas: Optional[str] = None
+
+
+@app.get("/honorarios/tablero")
+def honorarios_tablero(periodo: Optional[str] = None):
+    from contabilidad import honorarios as hon
+    con = db_control()
+    try:
+        return hon.tablero(con, periodo)
+    finally:
+        con.close()
+
+
+@app.get("/honorarios")
+def honorarios_listar(periodo: Optional[str] = None):
+    from contabilidad import honorarios as hon
+    con = db_control()
+    try:
+        return hon.listar(con, periodo)
+    finally:
+        con.close()
+
+
+@app.put("/empresas/{slug}/honorario-plan")
+def honorario_plan_set(slug: str, p: HonorarioPlanIn):
+    from contabilidad import honorarios as hon
+    con = db_control()
+    try:
+        if not empresas_mod.existe(con, slug):
+            raise HTTPException(404, "La empresa no existe")
+        return hon.plan_set(con, slug, p.monto, p.moneda)
+    finally:
+        con.close()
+
+
+@app.post("/honorarios/generar")
+def honorarios_generar(periodo: str):
+    from contabilidad import honorarios as hon
+    con = db_control()
+    try:
+        return hon.generar_mes(con, periodo)
+    finally:
+        con.close()
+
+
+@app.post("/honorarios", status_code=201)
+def honorarios_crear(h: HonorarioIn):
+    from contabilidad import honorarios as hon
+    con = db_control()
+    try:
+        return hon.registrar(con, h.empresa_slug, h.periodo, h.monto,
+                             concepto=h.concepto, moneda=h.moneda, notas=h.notas)
+    finally:
+        con.close()
+
+
+@app.post("/honorarios/{hon_id}/emitir")
+def honorarios_emitir(hon_id: int, numero: Optional[str] = None):
+    from contabilidad import honorarios as hon
+    con = db_control()
+    try:
+        return hon.marcar_emitido(con, hon_id, numero)
+    finally:
+        con.close()
+
+
+@app.post("/honorarios/{hon_id}/pagar")
+def honorarios_pagar(hon_id: int, fecha: Optional[str] = None):
+    from contabilidad import honorarios as hon
+    con = db_control()
+    try:
+        return hon.marcar_pagado(con, hon_id, fecha)
+    finally:
+        con.close()
+
+
 @app.put("/empresas/{slug}")
 def empresas_editar(slug: str, e: EmpresaEdit):
     con = db_control()

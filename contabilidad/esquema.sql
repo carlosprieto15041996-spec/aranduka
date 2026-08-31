@@ -522,6 +522,31 @@ CREATE TABLE IF NOT EXISTS padron_ruc (
 );
 CREATE INDEX IF NOT EXISTS idx_padron_nombre ON padron_ruc (nombre);
 
+-- Honorarios del estudio: lo que el contador le factura a cada cliente por el
+-- servicio contable. Vive en la base de CONTROL.
+CREATE TABLE IF NOT EXISTS honorario_plan (
+    empresa_slug TEXT PRIMARY KEY,
+    monto        REAL NOT NULL DEFAULT 0,
+    moneda       TEXT NOT NULL DEFAULT 'PYG',
+    actualizado  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS honorario (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    empresa_slug  TEXT NOT NULL,
+    periodo       TEXT NOT NULL,             -- AAAA-MM
+    concepto      TEXT NOT NULL DEFAULT 'Honorarios contables',
+    monto         REAL NOT NULL,
+    moneda        TEXT NOT NULL DEFAULT 'PYG',
+    emitido       INTEGER NOT NULL DEFAULT 0,
+    fecha_emision TEXT,
+    numero        TEXT,
+    pagado        INTEGER NOT NULL DEFAULT 0,
+    fecha_pago    TEXT,
+    notas         TEXT,
+    creado_en     TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (empresa_slug, periodo)
+);
+
 -- En modo multiempresa, usuario/sesion viven en la base de CONTROL (un solo login
 -- para todo el estudio); la auditoría es por empresa.
 

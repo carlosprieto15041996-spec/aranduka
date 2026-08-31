@@ -222,6 +222,7 @@
   .topbar .pill.btn:hover{border-color:var(--accent);color:var(--accent)}
   .topbar .pill.btn.danger{font-weight:600}
   .topbar .pill.btn.danger:hover{border-color:var(--bad);color:var(--bad);background:var(--bad-soft)}
+  .estudio-acc{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 4px}
   .emp-list{display:flex;flex-direction:column;gap:8px;margin:6px 0 18px}
   .emp-item{display:flex;gap:6px;align-items:stretch}
   .emp-item .emp-row{flex:1}
@@ -656,7 +657,11 @@ async function pantallaEmpresas(msg, editar){
     <h1>${ed?"Editar ficha":"Elegí una empresa"}</h1>
     <p>${ed?"Datos del cliente "+ed.nombre:"Cada cliente del estudio tiene su contabilidad separada."}</p>
     <div class="err" id="err" style="${msg?'display:block':''}">${msg||""}</div>
-    ${ed||!lista.length?"":'<button class="gh" id="ver-tablero" style="margin:2px 0 10px">📊 Tablero del estudio</button>'}
+    ${ed?"":`<div class="estudio-acc">
+      ${lista.length?'<button class="gh" id="ver-tablero">📊 Tablero del estudio</button><button class="gh" id="ver-honorarios">💰 Honorarios</button>':""}
+      <button class="gh" id="act-padron">🔄 Actualizar padrón RUC</button>
+    </div>
+    <div class="muted" id="padron-estado" style="font-size:12px;margin:4px 0"></div>`}
     ${ed?"":`<div class="emp-list">${filas||'<p class="muted">Todavía no hay empresas cargadas.</p>'}</div>`}
     <form id="emp-new">
       <label for="en-nom">${ed?"Razón social":"Nueva empresa"}</label>
@@ -693,6 +698,12 @@ async function pantallaEmpresas(msg, editar){
   });
   const vt = document.getElementById("ver-tablero");
   if(vt) vt.onclick = tableroEstudio;
+  const vh = document.getElementById("ver-honorarios");
+  if(vh) vh.onclick = pantallaHonorarios;
+  const ap = document.getElementById("act-padron");
+  if(ap) ap.onclick = ()=>confirmar(
+    "Descargar el padrón de la DNIT (~2 millones de contribuyentes, unos minutos y ~300 MB en la base). ¿Seguir?",
+    "Sí, actualizar", actualizarPadron);
   const rucInp = document.getElementById("en-ruc"), rucHint = document.getElementById("en-ruc-hint");
   rucInp.onblur = async ()=>{
     const raw = rucInp.value.trim().replace(/[^\d-]/g,"");
@@ -735,6 +746,62 @@ async function pantallaEmpresas(msg, editar){
     }catch(err){ pantallaEmpresas(String(err.message||err).replace(/^\d+\s*/,""), ed?ed.slug:undefined); }
   };
 }
+async function actualizarPadron(){
+  const est = document.getElementById("padron-estado");
+  if(!est) return;
+  let total = 0, err = 0;
+  for(let d=0; d<=9; d++){
+    est.textContent = `Descargando padrón… bloque ${d}/9 (importados: ${total.toLocaleString("es-PY")})`;
+    try{
+      const r = await api("/padron/descargar?digitos="+d, {method:"POST"});
+      total = r.total_padron || total;
+    }catch(e){ err++; }
+  }
+  est.innerHTML = `✓ Padrón actualizado: <strong>${total.toLocaleString("es-PY")}</strong> contribuyentes${err?` · ${err} bloque(s) fallaron`:""}`;
+}
+
+async function pantallaHonorarios(){
+  let data;
+  try{ data = await api("/honorarios/tablero" + (HON_PER ? "?periodo="+HON_PER : "")); }
+  catch(e){ return pantallaEmpresas(String(e.message||e).replace(/^\d+\s*/,"")); }
+  const money = n => "Gs " + Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
+  const filas = data.clientes.map(c=>`<tr data-slug="${c.slug}">
+    <td><strong>${c.nombre}</strong></td>
+    <td class="r"><input class="hon-plan" data-slug="${c.slug}" type="number" value="${c.plan||0}" style="width:110px;text-align:right"></td>
+    <td class="r">${c.honorario ? (c.honorario.pagado ? '<span class="pos">pagado</span>' :
+        c.honorario.emitido ? 'facturado' : 'pendiente') + '<br>'+money(c.honorario.monto) : '<span class="muted">—</span>'}</td>
+    <td>${c.honorario && !c.honorario.pagado ? `<button class="gh hon-pagar" data-id="${c.honorario.id}">marcar pagado</button>` : ""}</td>
+  </tr>`).join("");
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>Honorarios del estudio</h1>
+    <p>Período ${data.periodo} · facturado ${money(data.resumen.facturado)} · cobrado ${money(data.resumen.cobrado)} · pendiente ${money(data.resumen.pendiente)}</p>
+    <div class="err" id="err" style="display:none"></div>
+    <div style="margin:6px 0"><input id="hon-periodo" type="month" value="${data.periodo}"> <button class="gh" id="hon-recargar">Ver período</button> <button class="act" id="hon-generar" style="padding:6px 12px">Generar honorarios del mes</button></div>
+    <div style="overflow-x:auto"><table class="tbl-estudio">
+      <thead><tr><th>Cliente</th><th>Honorario mensual</th><th>Este mes</th><th></th></tr></thead>
+      <tbody>${filas||'<tr><td colspan="4" class="muted">Sin clientes.</td></tr>'}</tbody>
+    </table></div>
+    <div class="login-foot"><a href="#" id="hon-volver">← Volver a empresas</a></div>`);
+  const per = ()=>document.getElementById("hon-periodo").value || data.periodo;
+  document.getElementById("hon-recargar").onclick = ()=>pantallaHonorarios2(per());
+  document.getElementById("hon-generar").onclick = async ()=>{
+    try{ await apiJson("/honorarios/generar?periodo="+per(), {}); pantallaHonorarios2(per()); }
+    catch(e){ showErr(e); }
+  };
+  document.getElementById("hon-volver").onclick = (e)=>{ e.preventDefault(); pantallaEmpresas(); };
+  document.querySelectorAll(".hon-plan").forEach(inp=>inp.onchange=async ()=>{
+    try{ await apiJson("/empresas/"+encodeURIComponent(inp.dataset.slug)+"/honorario-plan", {monto:+inp.value||0}, "PUT"); }
+    catch(e){ showErr(e); }
+  });
+  document.querySelectorAll(".hon-pagar").forEach(b=>b.onclick=async ()=>{
+    try{ await apiJson("/honorarios/"+b.dataset.id+"/pagar", {}); pantallaHonorarios2(per()); }
+    catch(e){ showErr(e); }
+  });
+}
+function pantallaHonorarios2(periodo){ HON_PER = periodo; pantallaHonorarios(); }
+let HON_PER = null;
+
 async function tableroEstudio(){
   let t;
   try{ t = await api("/estudio/tablero"); }
