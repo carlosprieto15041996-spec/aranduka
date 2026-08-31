@@ -95,6 +95,7 @@ _PERMISOS_RUTA = [
     ("POST", r"/aguinaldos/generar$", "nomina.calcular"),
     ("POST", r"/anticipos/\d+/plan$", "asiento.crear"),
     ("POST", r"/anticipos/\d+/pagar$", "asiento.crear"),
+    ("POST", r"/ejercicios$", "asiento.crear"),
     ("POST", r"/empleados/\d+/liquidacion$", "nomina.contabilizar"),
     ("POST", r"/liquidaciones/\d+/contabilizar$", "nomina.contabilizar"),
     ("POST", r"/empleados", "empleado.gestionar"),
@@ -1377,6 +1378,18 @@ def r_ejercicios():
     con = db()
     try:
         return [dict(r) for r in con.execute("SELECT * FROM ejercicio ORDER BY anio DESC")]
+    finally:
+        con.close()
+
+
+@app.post("/ejercicios", status_code=201)
+def abrir_ejercicio(anio: int):
+    """Abre un ejercicio contable (año). Idempotente."""
+    con = db()
+    try:
+        asientos.asegurar_ejercicio(con, anio)
+        con.commit()
+        return dict(con.execute("SELECT * FROM ejercicio WHERE anio = ?", (anio,)).fetchone())
     finally:
         con.close()
 
