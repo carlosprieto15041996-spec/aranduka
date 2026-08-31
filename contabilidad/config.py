@@ -55,6 +55,18 @@ def get(con: sqlite3.Connection, clave: str, defecto: str | None = None) -> str:
     return DEFAULTS.get(clave, defecto)
 
 
+def get_muchos(con: sqlite3.Connection, claves) -> dict[str, str]:
+    """Lee varios parámetros en UNA sola consulta (evita N round trips)."""
+    claves = list(claves)
+    if not claves:
+        return {}
+    marc = ",".join("?" for _ in claves)
+    filas = con.execute(
+        f"SELECT clave, valor FROM parametro WHERE clave IN ({marc})", claves).fetchall()
+    hallados = {f[0]: f[1] for f in filas}
+    return {k: hallados.get(k, DEFAULTS.get(k)) for k in claves}
+
+
 def get_float(con: sqlite3.Connection, clave: str, defecto: float = 0.0) -> float:
     v = get(con, clave)
     return float(v) if v is not None else defecto

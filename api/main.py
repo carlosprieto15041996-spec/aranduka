@@ -116,22 +116,44 @@ _ABIERTAS = ("/ui", "/docs", "/openapi.json", "/redoc", "/auth/login", "/",
              "/auth/necesita-setup", "/auth/setup")
 
 
+_SIN_DB = ("/ui", "/version", "/docs", "/openapi.json", "/redoc", "/favicon.ico")
+
+# Cache de slugs de empresa válidos (evita 1 consulta por request). TTL corto.
+_SLUGS_CACHE: dict = {"t": 0.0, "set": frozenset()}
+
+
+def _slug_valido(con, slug: str) -> bool:
+    import time as _t
+    if _t.monotonic() - _SLUGS_CACHE["t"] > 30:
+        try:
+            filas = con.execute("SELECT slug FROM empresa WHERE activa = 1").fetchall()
+            _SLUGS_CACHE["set"] = frozenset(r[0] for r in filas)
+            _SLUGS_CACHE["t"] = _t.monotonic()
+        except Exception:
+            return empresas_mod.existe(con, slug)
+    return slug in _SLUGS_CACHE["set"]
+
+
 @app.middleware("http")
 async def guardia_seguridad(request: Request, call_next):
+    path = request.url.path
+    # Rutas que nunca tocan la base: ni abrir conexión.
+    if request.method == "OPTIONS" or path == "/" or any(
+            path == p or path.startswith(p + "/") for p in _SIN_DB):
+        return await call_next(request)
+
     con = conectar()               # base = control (usuarios del estudio + directorio de empresas)
     inicializar(con)
     tok_e = None
     try:
         # empresa activa del request (validada contra el directorio)
         slug = request.headers.get("x-empresa", "").strip()
-        if slug and empresas_mod.existe(con, slug):
+        if slug and _slug_valido(con, slug):
             tok_e = EMPRESA_ACTUAL.set(slug)
 
         activa = config.seguridad_activa(con)
-        path = request.url.path
-        if (not activa or request.method == "OPTIONS"
-                or any(path == p or path.startswith(p + "/") or path == "/" for p in _ABIERTAS)
-                or path.startswith("/ui")):
+        if (not activa
+                or any(path == p or path.startswith(p + "/") or path == "/" for p in _ABIERTAS)):
             return await call_next(request)
 
         auth = request.headers.get("authorization", "")
@@ -811,15 +833,18 @@ def config_publico(x_empresa: str = Header("")):
         try:
             if slug:
                 inicializar(cfg_con)
-            datos = {k: config.get(cfg_con, k) for k in _PARAMS_PUBLICOS}
+            datos = config.get_muchos(cfg_con, _PARAMS_PUBLICOS)   # 1 sola consulta
         finally:
             if slug:
                 cfg_con.close()
-        datos["seguridad_activa"] = "1" if config.seguridad_activa(ctrl) else "0"
+        seg = config.seguridad_activa(ctrl)
+        n_users = seguridad.contar_usuarios(ctrl)
+        n_emp = ctrl.execute("SELECT COUNT(*) FROM empresa").fetchone()[0]
+        datos["seguridad_activa"] = "1" if seg else "0"
         datos["motor_bd"] = motor()
-        datos["necesita_setup"] = seguridad.necesita_setup(ctrl)
+        datos["necesita_setup"] = seg and n_users == 0
         datos["multiempresa"] = True
-        datos["hay_empresas"] = ctrl.execute("SELECT COUNT(*) FROM empresa").fetchone()[0] > 0
+        datos["hay_empresas"] = n_emp > 0
         datos["empresa_actual"] = slug
         return datos
     finally:
@@ -846,7 +871,9 @@ def empresas_listar():
 def empresas_crear(e: EmpresaIn):
     con = db_control()
     try:
-        return empresas_mod.crear(con, e.nombre, e.ruc, plan_base=e.plan_base)
+        r = empresas_mod.crear(con, e.nombre, e.ruc, plan_base=e.plan_base)
+        _SLUGS_CACHE["t"] = 0.0
+        return r
     except ErrorEmpresa as ex:
         raise HTTPException(400, str(ex))
     finally:
@@ -858,6 +885,7 @@ def empresas_archivar(slug: str, activa: bool = True):
     con = db_control()
     try:
         empresas_mod.archivar(con, slug, activa)
+        _SLUGS_CACHE["t"] = 0.0
         return {"ok": True}
     except ErrorEmpresa as ex:
         raise HTTPException(400, str(ex))
@@ -872,6 +900,7 @@ def empresas_eliminar(slug: str, confirmar: str = ""):
     con = db_control()
     try:
         empresas_mod.eliminar(con, slug)
+        _SLUGS_CACHE["t"] = 0.0
         return {"ok": True}
     except ErrorEmpresa as ex:
         raise HTTPException(400, str(ex))

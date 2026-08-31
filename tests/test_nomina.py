@@ -22,6 +22,13 @@ def test_config_moneda_por_defecto_es_guaranies(con):
     assert config.get(con, "pais") == "PY"
 
 
+def test_get_muchos_una_consulta(con):
+    config.set(con, "moneda_simbolo", "G$")
+    d = config.get_muchos(con, ["moneda", "moneda_simbolo", "no_existe_x"])
+    assert d == {"moneda": "PYG", "moneda_simbolo": "G$", "no_existe_x": None}
+    assert config.get_muchos(con, []) == {}
+
+
 def test_calculo_basico_ips():
     emp = Empleado(salario_base=3_000_000)
     r = calcular_nomina(emp, Novedades(), PAR)
