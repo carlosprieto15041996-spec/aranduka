@@ -23,6 +23,9 @@ DEFAULTS: dict[str, str] = {
     "es_agente_retencion": "0",          # 1 = la empresa fue designada agente de retención por la SET
     "py_ret_iva_tasa": "0.30",           # % del IVA a retener al proveedor (agente de retención)
     "py_ret_renta_tasa": "0.0",          # % de la base a retener por renta (según caso; 0 = no aplica)
+    "ret_establecimiento": "001",        # comprobante de retención: establecimiento
+    "ret_punto": "001",                  # comprobante de retención: punto de expedición
+    "ret_timbrado": "",                  # timbrado del comprobante de retención (si es distinto del de facturas)
     # --- IRP (renta personal, Ley 6380) — para clientes persona física ---
     "py_irp_umbral": "80000000",         # ingreso bruto anual desde el que se es contribuyente
     "py_irp_capital_tasa": "0.08",       # tasa de las rentas y ganancias de capital

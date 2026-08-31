@@ -98,3 +98,23 @@ def test_export_libro_retenciones(con, datos):
     cartera.aplicar(con, doc, 11_000_000, "2026-02-10", "banco", retencion_iva=300_000)
     data = export_excel.libro_retenciones(con, "2026-02-01", "2026-02-28")
     assert data[:2] == b"PK"
+
+
+def test_comprobante_retencion(con, datos):
+    doc = facturas.obtener(con, 1)["documento_id"]   # compra al proveedor
+    cartera.aplicar(con, doc, 11_000_000, "2026-02-10", "banco", retencion_iva=300_000)
+    ids = [r["id"] for r in retenciones.listar(con, sentido="PRACTICADA")]
+    assert ids
+    num = retenciones.numerar(con, ids)
+    assert num.startswith("001-001-")
+
+    c = retenciones.comprobante(con, num)
+    assert c["retenido"]["nombre"] == "Servicios ACME"
+    assert c["iva"]["importe"] == 300_000 and c["total_retenido"] == 300_000
+    assert c["origen"]["numero"] == "002-001-0000050"
+
+    html = retenciones.comprobante_html(con, num)
+    assert "Comprobante de retención" in html and "300.000" in html and "Servicios ACME" in html
+
+    archivo = retenciones.archivo_marangatu(con, "2026-02", "PRACTICADA")
+    assert "|1|80011122|Servicios ACME|" in archivo and "|300000" in archivo

@@ -1576,18 +1576,30 @@ async function viewCartera(view){
 
   const rets = await api("/retenciones"+qsPer()).catch(()=>[]);
   const cf = await api("/config/publico");
+  const per = (PER.hasta||new Date().toISOString().slice(0,10)).slice(0,7);
   const p = el(`<div class="panel"><h2><span>Retenciones de IVA / renta (${rets.length})</span>
-    <span class="tools"><button class="act" onclick="descargarXlsx('libro-retenciones')">⬇ Libro de retenciones</button></span></h2>
-    <p class="muted" style="margin:0 0 10px">${cf.es_agente_retencion==='1'?'La empresa es <b>agente de retención</b> (tasa IVA '+Math.round((+cf.py_ret_iva_tasa||0)*100)+'%).':'La empresa no está designada agente de retención — se registran solo las retenciones que <i>sufre</i>.'}</p>`);
+    <span class="tools">
+      <button class="gh" onclick="abrirConToken('/retenciones/${per}/archivo?sentido=PRACTICADA','text/plain')">⬇ Archivo Marangatú (practicadas)</button>
+      <button class="act" onclick="descargarXlsx('libro-retenciones')">⬇ Libro de retenciones</button></span></h2>
+    <p class="muted" style="margin:0 0 10px">${cf.es_agente_retencion==='1'?'La empresa es <b>agente de retención</b> (tasa IVA '+Math.round((+cf.py_ret_iva_tasa||0)*100)+'%). Las retenciones practicadas se numeran y se les emite comprobante.':'La empresa no está designada agente de retención — se registran solo las retenciones que <i>sufre</i>.'}</p>`);
   p.innerHTML += rets.length ? tbl([
     {t:"Fecha",k:"fecha"},
     {t:"Sentido",f:r=>`<span class="badge ${r.sentido==='PRACTICADA'?'warn':'ok'}">${r.sentido==='PRACTICADA'?'Practicada':'Sufrida'}</span>`},
-    {t:"Tipo",k:"tipo"},{t:"Comprobante",k:"numero"},{t:"Tercero",k:"tercero"},
+    {t:"Tipo",k:"tipo"},{t:"Comprobante",f:r=>r.numero||'<span class="muted">s/nº</span>'},{t:"Tercero",k:"tercero"},
     {t:"Base",num:1,f:r=>num(r.base)},{t:"Tasa",f:r=>Math.round(r.tasa*100)+"%"},
     {t:"Retenido",num:1,f:r=>num(r.importe)},
-    {t:"Estado",f:r=>r.estado==='ANULADA'?'<span class="badge bad">ANULADA</span>':''},
+    {t:"",f:r=>r.estado==='ANULADA'?'<span class="badge bad">ANULADA</span>':
+      (r.sentido==='PRACTICADA'
+        ? (r.numero
+            ? `<a href="#" onclick="abrirConToken('/retenciones/${r.numero}/comprobante');return false">comprobante</a>`
+            : `<button class="gh" data-num="${r.id}">numerar</button>`)
+        : '')},
   ], rets) : '<p class="muted">Sin retenciones en el período. Se generan al registrar un cobro/pago con retención.</p>';
   view.appendChild(p);
+  p.querySelectorAll("[data-num]").forEach(b=>b.onclick=async ()=>{
+    try{ await api("/retenciones/"+b.dataset.num+"/numerar",{method:"POST"}); route(); }
+    catch(e){ showErr(e); }
+  });
 }
 
 /* ---------------- Inventario ---------------- */

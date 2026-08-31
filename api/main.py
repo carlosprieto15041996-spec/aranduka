@@ -83,6 +83,7 @@ _PERMISOS_RUTA = [
     ("POST", r"/documentos/\d+/anular$", "cartera.documento"),
     ("POST", r"/retenciones$", "cartera.aplicar"),
     ("POST", r"/retenciones/\d+/anular$", "cartera.aplicar"),
+    ("POST", r"/retenciones/\d+/numerar$", "cartera.aplicar"),
     ("POST", r"/bancos/\d+/conciliar-automatico$", "banco.conciliar"),
     ("POST", r"/movimientos-banco/\d+/conciliar$", "banco.conciliar"),
     ("POST", r"/movimientos-banco/\d+/deshacer$", "banco.conciliar"),
@@ -529,6 +530,45 @@ def retenciones_anular(retencion_id: int, fecha: Optional[str] = None):
         return {"ok": True}
     except ret_mod.ErrorRetencion as e:
         raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/retenciones/{retencion_id}/numerar")
+def retenciones_numerar(retencion_id: int):
+    con = db()
+    try:
+        r0 = con.execute("SELECT numero, timbrado, fecha, asiento_id FROM retencion WHERE id=?",
+                         (retencion_id,)).fetchone()
+        if r0 is None:
+            raise HTTPException(404, "Retención no encontrada")
+        hermanas = [x["id"] for x in con.execute(
+            "SELECT id FROM retencion WHERE (numero IS ? AND asiento_id = ?) OR numero = ?",
+            (r0["numero"], r0["asiento_id"], r0["numero"] or "\x00"))]
+        num = ret_mod.numerar(con, hermanas or [retencion_id])
+        return {"numero": num}
+    finally:
+        con.close()
+
+
+@app.get("/retenciones/{ref}/comprobante", response_class=HTMLResponse)
+def retenciones_comprobante(ref: str):
+    con = db()
+    try:
+        return HTMLResponse(ret_mod.comprobante_html(con, ref))
+    except ret_mod.ErrorRetencion as e:
+        raise HTTPException(404, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/retenciones/{periodo}/archivo", response_class=PlainTextResponse)
+def retenciones_archivo(periodo: str, sentido: str = "PRACTICADA"):
+    con = db()
+    try:
+        txt = ret_mod.archivo_marangatu(con, periodo, sentido)
+        return PlainTextResponse(txt, media_type="text/plain",
+                                 headers={"Content-Disposition": f'attachment; filename="retenciones_{periodo}.txt"'})
     finally:
         con.close()
 

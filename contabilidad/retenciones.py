@@ -173,3 +173,136 @@ def libro(con, periodo: str, sentido: str) -> dict:
     }
     tot["total"] = round(tot["iva"] + tot["renta"], config.decimales(con))
     return {"periodo": periodo, "sentido": sentido.upper(), "filas": filas, "totales": tot}
+
+
+# --------------------------------------------------------------- comprobante de retención
+def _next_numero_ret(con, est: str, punto: str) -> str:
+    fila = con.execute(
+        "SELECT MAX(CAST(SUBSTR(numero, -7) AS INTEGER)) AS n FROM retencion "
+        "WHERE sentido='PRACTICADA' AND numero LIKE ?", (f"{est}-{punto}-%",)).fetchone()
+    return f"{est}-{punto}-{(fila['n'] or 0) + 1:07d}"
+
+
+def numerar(con, retencion_ids: list[int], usuario: str = "sistema") -> str:
+    """Asigna número + timbrado de comprobante de retención a un grupo de filas."""
+    est = config.get(con, "ret_establecimiento", "001")
+    punto = config.get(con, "ret_punto", "001")
+    timb = config.get(con, "ret_timbrado", "") or config.get(con, "fe_timbrado", "")
+    numero = _next_numero_ret(con, est, punto)
+    q = ",".join("?" for _ in retencion_ids)
+    con.execute(f"UPDATE retencion SET numero=?, timbrado=? WHERE id IN ({q})",
+                [numero, timb, *retencion_ids])
+    auditar(con, "numerar", "retencion", numero, str(retencion_ids), usuario)
+    con.commit()
+    return numero
+
+
+def comprobante(con, ref) -> dict:
+    """Datos del comprobante de retención. `ref` = id de una fila o el `numero`."""
+    if isinstance(ref, int) or str(ref).isdigit():
+        r0 = con.execute("SELECT * FROM retencion WHERE id=?", (int(ref),)).fetchone()
+        if r0 is None:
+            raise ErrorRetencion("La retención no existe")
+        clave, valor = ("numero", r0["numero"]) if r0["numero"] else ("asiento_id", r0["asiento_id"])
+    else:
+        clave, valor = "numero", ref
+    filas = con.execute(
+        f"SELECT r.*, t.nombre AS tercero, t.nif AS tercero_ruc "
+        f"FROM retencion r JOIN tercero t ON t.id = r.tercero_id "
+        f"WHERE r.{clave} = ? AND r.estado='REGISTRADA' ORDER BY r.tipo", (valor,)).fetchall()
+    if not filas:
+        raise ErrorRetencion("Sin retenciones para ese comprobante")
+    f = filas[0]
+    por_tipo = {x["tipo"]: dict(x) for x in filas}
+    origen = None
+    fid = f["factura_id"]
+    if not fid and f["documento_id"]:
+        fr = con.execute("SELECT id FROM factura WHERE documento_id=?", (f["documento_id"],)).fetchone()
+        fid = fr["id"] if fr else None
+    if fid:
+        fx = con.execute("SELECT numero, fecha, total FROM factura WHERE id=?", (fid,)).fetchone()
+        if fx:
+            origen = {"tipo": "Factura", "numero": fx["numero"], "fecha": fx["fecha"], "total": fx["total"]}
+    elif f["documento_id"]:
+        dx = con.execute("SELECT numero, fecha, importe FROM documento WHERE id=?",
+                         (f["documento_id"],)).fetchone()
+        if dx:
+            origen = {"tipo": "Documento", "numero": dx["numero"], "fecha": dx["fecha"],
+                      "total": dx["importe"]}
+    return {
+        "sentido": f["sentido"], "numero": f["numero"], "timbrado": f["timbrado"],
+        "fecha": f["fecha"],
+        "agente": {"ruc": f"{config.get(con,'fe_ruc','')}-{config.get(con,'fe_dv','')}",
+                   "nombre": config.get(con, "fe_razon_social", "")},
+        "retenido": {"ruc": f["tercero_ruc"], "nombre": f["tercero"]},
+        "origen": origen,
+        "iva": ({"base": por_tipo["IVA"]["base"], "tasa": por_tipo["IVA"]["tasa"],
+                 "importe": por_tipo["IVA"]["importe"]} if "IVA" in por_tipo else None),
+        "renta": ({"base": por_tipo["RENTA"]["base"], "tasa": por_tipo["RENTA"]["tasa"],
+                   "importe": por_tipo["RENTA"]["importe"]} if "RENTA" in por_tipo else None),
+        "total_retenido": round(sum(x["importe"] for x in filas), config.decimales(con)),
+    }
+
+
+def comprobante_html(con, ref) -> str:
+    import html as _h
+    c = comprobante(con, ref)
+    g = lambda n: f"{n:,.0f}".replace(",", ".")
+    def bloque(nom, d):
+        if not d:
+            return ""
+        return (f"<tr><td>{nom}</td><td class='n'>{g(d['base'])}</td>"
+                f"<td class='n'>{d['tasa']*100:.2f}%</td><td class='n'>{g(d['importe'])}</td></tr>")
+    org = ""
+    if c["origen"]:
+        org = (f"<div class='box'>Comprobante que origina la retención: "
+               f"{c['origen']['tipo']} {c['origen']['numero']} · {c['origen']['fecha']} · "
+               f"{g(c['origen']['total'])} Gs</div>")
+    return f"""<!doctype html><html lang="es"><meta charset="utf-8">
+<title>Comprobante de retención {c['numero'] or ''}</title>
+<style>
+ body{{font:13px/1.5 system-ui,sans-serif;color:#111;max-width:640px;margin:20px auto;padding:0 16px}}
+ h1{{font-size:16px;margin:0}} .box{{border:1px solid #999;border-radius:6px;padding:10px 12px;margin:8px 0}}
+ table{{width:100%;border-collapse:collapse;margin:10px 0}} th,td{{border:1px solid #bbb;padding:6px 8px;text-align:left}}
+ td.n,th.n{{text-align:right;font-variant-numeric:tabular-nums}} .muted{{color:#666}}
+ @media print{{body{{margin:0}}}}
+</style>
+<h1>Comprobante de retención {"Nº " + c['numero'] if c['numero'] else "(sin numerar)"}</h1>
+<p class="muted">{'Timbrado ' + c['timbrado'] if c['timbrado'] else ''} · Fecha: {c['fecha']}</p>
+<div class="box"><b>Agente de retención:</b> {_h.escape(c['agente']['nombre'])} · RUC {c['agente']['ruc']}</div>
+<div class="box"><b>Sujeto retenido:</b> {_h.escape(c['retenido']['nombre'] or '')} · RUC {c['retenido']['ruc'] or 's/d'}</div>
+{org}
+<table><thead><tr><th>Concepto</th><th class="n">Base</th><th class="n">Tasa</th><th class="n">Retenido</th></tr></thead>
+<tbody>{bloque('Retención de IVA', c['iva'])}{bloque('Retención de renta', c['renta'])}
+<tr><td colspan="3"><b>TOTAL RETENIDO</b></td><td class="n"><b>{g(c['total_retenido'])}</b></td></tr></tbody></table>
+<p class="muted" style="font-size:11px">El importe retenido se ingresa a la DNIT por el agente de retención. Este documento respalda el crédito del sujeto retenido.</p>
+</html>"""
+
+
+# Layout del archivo de retenciones para Marangatú (texto delimitado por '|').
+# tipo_registro | tipo_id_retenido | id_retenido | nombre_retenido | fecha | nro_comprobante |
+# timbrado | tipo_impuesto(1=IVA,2=RENTA) | base | tasa | importe
+_CAMPOS_RET = ("tipo_registro", "tipo_id", "id_retenido", "nombre", "fecha", "numero",
+               "timbrado", "tipo_impuesto", "base", "tasa", "importe")
+
+
+def archivo_marangatu(con, periodo: str, sentido: str = "PRACTICADA") -> str:
+    from .ruc import digito_verificador
+    ini, fin = periodo + "-01", periodo + "-31"
+    filas = con.execute(
+        "SELECT r.*, t.nombre AS tercero, t.nif AS ruc FROM retencion r "
+        "JOIN tercero t ON t.id = r.tercero_id "
+        "WHERE r.sentido=? AND r.estado='REGISTRADA' AND r.fecha BETWEEN ? AND ? "
+        "ORDER BY r.fecha, r.numero", (sentido.upper(), ini, fin)).fetchall()
+    lineas = []
+    for r in filas:
+        ruc = (r["ruc"] or "").split("-")[0]
+        tipo_id = "1" if ruc else "2"
+        lineas.append("|".join(str(x) for x in [
+            "1", tipo_id, ruc or (r["ruc"] or ""), (r["tercero"] or "")[:60],
+            r["fecha"].replace("-", "/") if r["fecha"] else "",
+            r["numero"] or "", r["timbrado"] or "",
+            "1" if r["tipo"] == "IVA" else "2",
+            int(round(r["base"])), f"{r['tasa']*100:.2f}", int(round(r["importe"])),
+        ]))
+    return "\n".join(lineas) + ("\n" if lineas else "")
