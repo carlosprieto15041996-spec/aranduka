@@ -197,3 +197,83 @@ def liquidacion_irp_anual(con: sqlite3.Connection, empleado_id: int, anio: int, 
         "saldo": abs(saldo),
         "resultado": "A PAGAR" if saldo > 0 else ("A FAVOR" if saldo < 0 else "SIN SALDO"),
     }
+
+
+# ------------------------------------------------------------ IRP anual del contribuyente
+def liquidacion_irp_contribuyente(
+        con: sqlite3.Connection, anio: int, *,
+        ingresos_trabajo: float | None = None, ingresos_capital: float = 0.0,
+        gastos_deducibles: float | None = None, aporte_ips: float = 0.0,
+        anticipos: float = 0.0, retenciones_sufridas: float | None = None) -> dict:
+    """Liquidación anual de IRP para un cliente **persona física** (formulario 515).
+
+    Si no se pasan los montos, se toman de la contabilidad del cliente:
+      · ingresos_trabajo  = ingresos del ejercicio (cuentas de naturaleza INGRESO)
+      · gastos_deducibles = gastos del ejercicio (cuentas de naturaleza GASTO)
+      · retenciones_sufridas = retenciones de RENTA sufridas en el año
+
+    Es una **estimación**. La DDJJ real admite reglas de deducibilidad (gastos a
+    nombre del contribuyente, topes, inversiones) que exceden este cálculo.
+    """
+    from . import reportes
+    d, h = f"{anio}-01-01", f"{anio}-12-31"
+    er = reportes.estado_resultados(con, d, h)
+    if ingresos_trabajo is None:
+        ingresos_trabajo = er["total_ingresos"]
+    if gastos_deducibles is None:
+        gastos_deducibles = er["total_gastos"]
+    if retenciones_sufridas is None:
+        try:
+            from . import retenciones as _ret
+            filas = _ret.listar(con, sentido="SUFRIDA", desde=d, hasta=h)
+            retenciones_sufridas = sum(
+                f["importe"] for f in filas
+                if f["tipo"] == "RENTA" and f["estado"] == "REGISTRADA")
+        except Exception:
+            retenciones_sufridas = 0.0
+
+    ingresos_total = round(ingresos_trabajo + ingresos_capital, 2)
+    ded_total = round(gastos_deducibles + aporte_ips, 2)
+
+    neta_trabajo = max(0.0, round(ingresos_trabajo - gastos_deducibles - aporte_ips, 2))
+    neta_capital = max(0.0, round(ingresos_capital, 2))
+
+    imp_trabajo = irp_impuesto_anual(neta_trabajo)
+    tasa_cap = config.get_float(con, "py_irp_capital_tasa", 0.08)
+    imp_capital = _g(con, neta_capital * tasa_cap)
+    impuesto_total = imp_trabajo + imp_capital
+
+    creditos = round((anticipos or 0) + (retenciones_sufridas or 0), 2)
+    saldo = round(impuesto_total - creditos)
+    umbral = config.get_float(con, "py_irp_umbral", 80_000_000)
+
+    return {
+        "anio": anio,
+        "contribuyente": config.get(con, "fe_razon_social", ""),
+        "ruc": config.get(con, "fe_ruc", ""),
+        "es_contribuyente": ingresos_total > umbral,
+        "umbral": _g(con, umbral),
+        "ingresos": {
+            "trabajo": _g(con, ingresos_trabajo),
+            "capital": _g(con, ingresos_capital),
+            "total": _g(con, ingresos_total),
+        },
+        "deducciones": {
+            "gastos": _g(con, gastos_deducibles),
+            "aporte_ips": _g(con, aporte_ips),
+            "total": _g(con, ded_total),
+        },
+        "renta_neta_trabajo": _g(con, neta_trabajo),
+        "renta_neta_capital": _g(con, neta_capital),
+        "impuesto_trabajo": imp_trabajo,
+        "impuesto_capital": imp_capital,
+        "impuesto_total": impuesto_total,
+        "creditos": {
+            "anticipos": _g(con, anticipos or 0),
+            "retenciones_sufridas": _g(con, retenciones_sufridas or 0),
+            "total": _g(con, creditos),
+        },
+        "saldo": abs(saldo),
+        "resultado": "A PAGAR" if saldo > 0 else ("A FAVOR" if saldo < 0 else "SIN IMPUESTO"),
+        "formulario": "515",
+    }

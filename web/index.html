@@ -1552,7 +1552,56 @@ async function viewFiscal(view){
       <p class="muted">Saldo inicial ${fmt(flujo.saldo_inicial)}</p>` +
       barChart(fc.map(x=>({c:x.c, v:Math.abs(x.v), signo:x.v})), "c", "v") +
       `<p class="num">Flujo neto: <b>${fmt(flujo.flujo_neto)}</b> · Saldo final: <b>${fmt(flujo.saldo_final)}</b>
-       ${flujo.cuadra?'<span class="ok">✓</span>':'<span class="bad">descuadre</span>'}</p></div>`;
+       ${flujo.cuadra?'<span class="ok">✓</span>':'<span class="bad">descuadre</span>'}</p></div>
+    <div id="irp-panel" class="panel"><h2>IRP anual — formulario 515</h2><p class="muted">Cargando…</p></div>`;
+  renderIRP(anio);
+}
+
+async function renderIRP(anio, over){
+  const el = document.getElementById("irp-panel");
+  if(!el) return;
+  const qs = Object.entries(over||{}).filter(([,v])=>v!=="" && v!=null)
+    .map(([k,v])=>k+"="+encodeURIComponent(v)).join("&");
+  let r;
+  try{ r = await api("/irp/"+anio+(qs?"?"+qs:"")); }
+  catch(e){ el.innerHTML = `<h2>IRP anual</h2><p class="bad">${e.message||e}</p>`; return; }
+  const g = n => "Gs " + Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
+  el.innerHTML = `<h2><span>IRP anual — formulario 515 · ${anio}</span></h2>
+    <p class="muted">${r.contribuyente}${r.ruc?" · RUC "+r.ruc:""} —
+      ${r.es_contribuyente?'<span class="badge ok">contribuyente de IRP</span>':
+        `<span class="badge mut">ingresos por debajo del umbral (${g(r.umbral)})</span>`}</p>
+    <p class="muted" style="font-size:12px">Estimación. Los montos salen de la contabilidad del año; ajustalos si la DDJJ real difiere.</p>
+    <div class="grid2" style="align-items:start">
+      <div>` + tbl([{t:"Concepto",k:"c"},{t:"Importe",num:1,f:x=>x.v}],[
+        {c:"Ingresos por trabajo / servicios", v:g(r.ingresos.trabajo)},
+        {c:"Ingresos y ganancias de capital", v:g(r.ingresos.capital)},
+        {c:"(−) Gastos deducibles", v:g(r.deducciones.gastos)},
+        {c:"(−) Aporte a la jubilación / IPS", v:g(r.deducciones.aporte_ips)},
+        {c:"Renta neta del trabajo", v:g(r.renta_neta_trabajo)},
+        {c:"Impuesto rentas del trabajo (escala 8/9/10%)", v:g(r.impuesto_trabajo)},
+        {c:"Impuesto rentas de capital (8%)", v:g(r.impuesto_capital)},
+        {c:"IMPUESTO LIQUIDADO", v:g(r.impuesto_total)},
+        {c:"(−) Anticipos", v:g(r.creditos.anticipos)},
+        {c:"(−) Retenciones de renta sufridas", v:g(r.creditos.retenciones_sufridas)},
+        {c:r.resultado, v:g(r.saldo)},
+      ]) + `</div>
+      <div class="panel" style="background:var(--panel2)">
+        <h3 style="margin:0 0 8px;font-size:13px">Ajustar montos</h3>
+        <label class="mut">Ingresos por trabajo</label><input id="irp-it" type="number" placeholder="${r.ingresos.trabajo}">
+        <label class="mut">Ingresos de capital</label><input id="irp-ic" type="number" value="${over&&over.ingresos_capital||''}">
+        <label class="mut">Gastos deducibles</label><input id="irp-gd" type="number" placeholder="${r.deducciones.gastos}">
+        <label class="mut">Aporte IPS / jubilación</label><input id="irp-ips" type="number" value="${over&&over.aporte_ips||''}">
+        <label class="mut">Anticipos pagados</label><input id="irp-an" type="number" value="${over&&over.anticipos||''}">
+        <button class="act" id="irp-calc" style="margin-top:8px;padding:6px 12px">Recalcular</button>
+      </div>
+    </div>`;
+  document.getElementById("irp-calc").onclick = ()=>renderIRP(anio, {
+    ingresos_trabajo: document.getElementById("irp-it").value,
+    ingresos_capital: document.getElementById("irp-ic").value,
+    gastos_deducibles: document.getElementById("irp-gd").value,
+    aporte_ips: document.getElementById("irp-ips").value,
+    anticipos: document.getElementById("irp-an").value,
+  });
 }
 
 /* ---------------- Analítica y activos ---------------- */

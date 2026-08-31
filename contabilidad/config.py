@@ -23,6 +23,9 @@ DEFAULTS: dict[str, str] = {
     "es_agente_retencion": "0",          # 1 = la empresa fue designada agente de retención por la SET
     "py_ret_iva_tasa": "0.30",           # % del IVA a retener al proveedor (agente de retención)
     "py_ret_renta_tasa": "0.0",          # % de la base a retener por renta (según caso; 0 = no aplica)
+    # --- IRP (renta personal, Ley 6380) — para clientes persona física ---
+    "py_irp_umbral": "80000000",         # ingreso bruto anual desde el que se es contribuyente
+    "py_irp_capital_tasa": "0.08",       # tasa de las rentas y ganancias de capital
     # --- facturación electrónica (SIFEN) — completar con los datos reales del emisor ---
     "fe_ruc": "80000000",               # RUC del emisor sin DV
     "fe_dv": "0",

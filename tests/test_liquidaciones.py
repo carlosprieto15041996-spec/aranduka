@@ -87,3 +87,29 @@ def test_irp_anual(con):
     assert r["impuesto_liquidado"] > 0
     # las retenciones mensuales deberían aproximar el impuesto anual
     assert abs(r["saldo"]) < r["impuesto_liquidado"] * 0.1
+
+
+def test_irp_contribuyente(con):
+    # cliente persona física: registra ingresos y gastos del año
+    asientos.registrar(con, "2026-03-10", "Honorarios cobrados",
+                       [asientos.Linea("1000", debe=120_000_000),
+                        asientos.Linea("7000", haber=120_000_000)])
+    asientos.registrar(con, "2026-06-10", "Gastos del consultorio",
+                       [asientos.Linea("6400", debe=30_000_000),
+                        asientos.Linea("1000", haber=30_000_000)])
+    r = liquidaciones.liquidacion_irp_contribuyente(con, 2026, aporte_ips=8_000_000,
+                                                    anticipos=1_000_000)
+    assert r["ingresos"]["trabajo"] == 120_000_000
+    assert r["deducciones"]["gastos"] == 30_000_000
+    assert r["renta_neta_trabajo"] == 82_000_000        # 120 - 30 - 8
+    # escala marginal: 50M@8% + 32M@9% = 4.0M + 2.88M
+    assert r["impuesto_trabajo"] == 6_880_000
+    assert r["saldo"] == 5_880_000 and r["resultado"] == "A PAGAR"
+    assert r["es_contribuyente"] is True and r["formulario"] == "515"
+
+
+def test_irp_contribuyente_override(con):
+    r = liquidaciones.liquidacion_irp_contribuyente(
+        con, 2026, ingresos_trabajo=40_000_000, gastos_deducibles=0, aporte_ips=0)
+    assert r["impuesto_trabajo"] == 3_200_000
+    assert r["es_contribuyente"] is False        # 40M < umbral 80M

@@ -1979,6 +1979,25 @@ def irp_anual(empleado_id: int, anio: int, gastos_deducibles: float = 0):
         con.close()
 
 
+@app.get("/irp/{anio}")
+def irp_contribuyente(anio: int,
+                      ingresos_trabajo: Optional[float] = None,
+                      ingresos_capital: float = 0.0,
+                      gastos_deducibles: Optional[float] = None,
+                      aporte_ips: float = 0.0,
+                      anticipos: float = 0.0,
+                      retenciones_sufridas: Optional[float] = None):
+    """Liquidación anual de IRP del cliente persona física (formulario 515)."""
+    con = db()
+    try:
+        return liquidaciones.liquidacion_irp_contribuyente(
+            con, anio, ingresos_trabajo=ingresos_trabajo, ingresos_capital=ingresos_capital,
+            gastos_deducibles=gastos_deducibles, aporte_ips=aporte_ips,
+            anticipos=anticipos, retenciones_sufridas=retenciones_sufridas)
+    finally:
+        con.close()
+
+
 # ---------- centros de costo ----------
 class CentroIn(BaseModel):
     codigo: str
