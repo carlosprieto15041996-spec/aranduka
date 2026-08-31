@@ -1996,6 +1996,22 @@ def activar_usuario(usuario_id: int, activo: bool):
         con.close()
 
 
+class ClaveIn(BaseModel):
+    clave: str
+
+
+@app.put("/usuarios/{usuario_id}/clave")
+def resetear_clave(usuario_id: int, c: ClaveIn):
+    if len(c.clave) < 8:
+        raise HTTPException(400, "La contraseña debe tener al menos 8 caracteres")
+    con = db_control()
+    try:
+        seguridad.cambiar_clave(con, usuario_id, c.clave)
+        return {"ok": True}
+    finally:
+        con.close()
+
+
 # ---------- auditoría ----------
 @app.get("/auditoria")
 def ver_auditoria(entidad: Optional[str] = None, usuario: Optional[str] = None,

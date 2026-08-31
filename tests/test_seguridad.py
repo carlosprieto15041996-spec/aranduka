@@ -67,6 +67,14 @@ def test_desactivar_revoca_sesiones(con):
         seguridad.usuario_de_token(con, tok)
 
 
+def test_admin_cambia_clave_de_otro(con):
+    uid = seguridad.crear_usuario(con, "beto", "Beto", "clave-vieja-1", rol="AUDITOR")
+    seguridad.cambiar_clave(con, uid, "clave-nueva-2", actor="admin")
+    with pytest.raises(seguridad.ErrorSeguridad):
+        seguridad.login(con, "beto", "clave-vieja-1")
+    assert seguridad.login(con, "beto", "clave-nueva-2")["token"]
+
+
 # ---------------- auditoría encadenada ----------------
 def test_auditoria_cadena_integra(con):
     asientos.registrar(con, "2026-01-02", "a", [Linea("5720", debe=100), Linea("1000", haber=100)])

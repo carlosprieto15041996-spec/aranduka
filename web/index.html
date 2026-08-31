@@ -614,6 +614,7 @@ const TABS = [
   ["fe","Factura electrónica", viewFE, "⚡", "Impuestos"],
   ["migracion","Importar / Migración", viewMigracion, "⬆️", "Sistema"],
   ["integraciones","Integraciones", viewIntegraciones, "🔌", "Sistema"],
+  ["usuarios","Usuarios y accesos", viewUsuarios, "👤", "Sistema"],
   ["auditoria","Auditoría", viewAuditoria, "🛡️", "Sistema"],
 ];
 let current = "dashboard";
@@ -2053,6 +2054,60 @@ async function viewMigracion(view){
 }
 
 /* ---------------- Auditoría ---------------- */
+const ROL_DESC = {
+  ADMIN:"Todo, incluida la gestión de usuarios y empresas",
+  CONTADOR:"Asientos, cuentas, cierre, impuestos, facturas, nómina",
+  TESORERO:"Cobros, pagos, conciliación bancaria, transmitir facturas electrónicas",
+  RRHH:"Empleados y nómina",
+  AUDITOR:"Solo lectura",
+};
+async function viewUsuarios(view){
+  if(!USR || USR.rol!=="ADMIN"){
+    view.innerHTML = '<div class="panel"><p class="muted">Solo un usuario ADMIN puede gestionar accesos.</p></div>';
+    return;
+  }
+  const [usuarios, roles] = await Promise.all([api("/usuarios"), api("/roles").catch(()=>({}))]);
+  const ROLES = Object.keys(roles).length ? Object.keys(roles) : Object.keys(ROL_DESC);
+  const selRol = (id,actual)=>`<select data-rol="${id}">${ROLES.map(r=>`<option value="${r}"${r===actual?' selected':''}>${r}</option>`).join("")}</select>`;
+  view.innerHTML = `
+    <div class="cta"><h2><span>Usuarios y accesos</span></h2>
+      <p class="muted" style="margin:0">Un solo login para todo el estudio. El rol define qué puede hacer cada persona.</p></div>
+    <div class="panel"><h2>Usuarios (${usuarios.length})</h2>` + tbl(
+      [{t:"Usuario",k:"usuario"},{t:"Nombre",k:"nombre"},{t:"Email",f:u=>u.email||"—"},
+       {t:"Rol",f:u=>u.usuario===USR.usuario?`<b>${u.rol}</b>`:selRol(u.id,u.rol)},
+       {t:"Estado",f:u=>u.activo?'<span class="ok">activo</span>':'<span class="muted">inactivo</span>'},
+       {t:"",f:u=>u.usuario===USR.usuario?'<span class="muted">tu cuenta</span>':
+         `<button class="gh" data-clave="${u.id}">clave</button>
+          <button class="gh" data-activo="${u.id}" data-v="${u.activo?0:1}">${u.activo?'desactivar':'activar'}</button>`}],
+      usuarios) + `</div>
+    <div class="panel"><h2>Qué puede hacer cada rol</h2>` + tbl(
+      [{t:"Rol",k:"r"},{t:"Alcance",k:"d"}],
+      ROLES.map(r=>({r, d:ROL_DESC[r]||(roles[r]||[]).join(", ")}))) + `</div>`;
+  view.appendChild(miniForm("Nuevo usuario", [
+    {k:"usuario",label:"Usuario (para el login)"},
+    {k:"nombre",label:"Nombre completo"},
+    {k:"email",label:"Email (opcional)"},
+    {k:"rol",label:"Rol",type:"select",options:ROLES.map(r=>({v:r,t:r}))},
+    {k:"clave",label:"Contraseña (mín. 8)",type:"password"},
+  ], d=>apiJson("/usuarios", d)));
+
+  view.querySelectorAll("[data-rol]").forEach(s=>s.onchange=async ()=>{
+    try{ await api(`/usuarios/${s.dataset.rol}/rol?rol=${s.value}`, {method:"PUT"}); }
+    catch(e){ showErr(e); route(); }
+  });
+  view.querySelectorAll("[data-activo]").forEach(b=>b.onclick=async ()=>{
+    try{ await api(`/usuarios/${b.dataset.activo}/activo?activo=${b.dataset.v==="1"}`, {method:"PUT"}); route(); }
+    catch(e){ showErr(e); }
+  });
+  view.querySelectorAll("[data-clave]").forEach(b=>b.onclick=async ()=>{
+    const c = prompt("Nueva contraseña para este usuario (mín. 8 caracteres):");
+    if(!c) return;
+    try{ await apiJson(`/usuarios/${b.dataset.clave}/clave`, {clave:c}, "PUT");
+      b.textContent = "✓ cambiada"; setTimeout(()=>b.textContent="clave", 2500); }
+    catch(e){ showErr(e); }
+  });
+}
+
 async function viewAuditoria(view){
   const [chk, filas, usuarios] = await Promise.all([
     api("/auditoria/verificar"), api("/auditoria?limite=150"),
