@@ -229,6 +229,16 @@
   .emp-del:hover{border-color:var(--bad);color:var(--bad)}
   .emp-ed:hover{border-color:var(--accent);color:var(--accent)}
   #emp-new select{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--text,inherit);font-family:inherit;font-size:13px;margin-bottom:4px}
+  .tbl-estudio{width:100%;border-collapse:collapse;font-size:12.5px;margin:6px 0 14px}
+  .tbl-estudio th{text-align:left;padding:7px 8px;border-bottom:2px solid var(--line);font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
+  .tbl-estudio td{padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
+  .tbl-estudio td.r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .tbl-estudio tbody tr{cursor:pointer}
+  .tbl-estudio tbody tr:hover{background:var(--panel2)}
+  .al{display:inline-block;font-size:11px;padding:2px 7px;border-radius:999px;margin:1px 0;background:var(--panel2);border:1px solid var(--line)}
+  .al-iva_a_pagar,.al-vence_pronto{border-color:var(--warn,#c60);color:var(--warn,#c60)}
+  .al-vencido,.al-error{border-color:var(--bad);color:var(--bad)}
+  .al-sin_movimientos{color:var(--muted)}
   .emp-row{text-align:left;border:1px solid var(--line);background:var(--panel2);border-radius:12px;padding:11px 14px;cursor:pointer;display:flex;flex-direction:column;gap:2px;font-family:inherit;transition:border-color .12s}
   .emp-row:hover{border-color:var(--accent)}
   .emp-row.on{border-color:var(--accent);background:var(--accent-soft,rgba(91,75,230,.08))}
@@ -646,6 +656,7 @@ async function pantallaEmpresas(msg, editar){
     <h1>${ed?"Editar ficha":"Elegí una empresa"}</h1>
     <p>${ed?"Datos del cliente "+ed.nombre:"Cada cliente del estudio tiene su contabilidad separada."}</p>
     <div class="err" id="err" style="${msg?'display:block':''}">${msg||""}</div>
+    ${ed||!lista.length?"":'<button class="gh" id="ver-tablero" style="margin:2px 0 10px">📊 Tablero del estudio</button>'}
     ${ed?"":`<div class="emp-list">${filas||'<p class="muted">Todavía no hay empresas cargadas.</p>'}</div>`}
     <form id="emp-new">
       <label for="en-nom">${ed?"Razón social":"Nueva empresa"}</label>
@@ -679,6 +690,8 @@ async function pantallaEmpresas(msg, editar){
         }catch(err){ pantallaEmpresas(String(err.message||err).replace(/^\d+\s*/,"")); }
       });
   });
+  const vt = document.getElementById("ver-tablero");
+  if(vt) vt.onclick = tableroEstudio;
   const cx = document.getElementById("emp-cancel");
   if(cx) cx.onclick = (e)=>{ e.preventDefault(); ed ? pantallaEmpresas() : arrancar(); };
   document.getElementById("emp-new").onsubmit = async (e)=>{
@@ -704,6 +717,42 @@ async function pantallaEmpresas(msg, editar){
     }catch(err){ pantallaEmpresas(String(err.message||err).replace(/^\d+\s*/,""), ed?ed.slug:undefined); }
   };
 }
+async function tableroEstudio(){
+  let t;
+  try{ t = await api("/estudio/tablero"); }
+  catch(e){ return pantallaEmpresas(String(e.message||e).replace(/^\d+\s*/,"")); }
+  const RENTA = {ire_general:"IRE gral", ire_simple:"IRE SIMPLE", resimple:"RESIMPLE", irp:"IRP", ninguno:"—"};
+  const money = n => Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
+  const filas = t.clientes.map(c=>{
+    const iva = c.iva ? (c.iva.resultado==="A PAGAR" ? `<span class="neg">${money(c.iva.saldo)}</span>` :
+                         c.iva.resultado==="A FAVOR" ? `<span class="pos">${money(c.iva.saldo)} a favor</span>` : "–") : "—";
+    const al = (c.alertas||[]).map(a=>`<span class="al al-${a.tipo}">${a.texto}</span>`).join(" ");
+    return `<tr data-slug="${c.slug}">
+      <td><strong>${c.nombre}</strong><br><span class="muted">${c.ruc||"sin RUC"}${c.dv!=null?"-"+c.dv:""} · ${RENTA[c.regimen_renta]||""}</span></td>
+      <td class="r">${c.asientos_periodo||0}<br><span class="muted">${c.ultimo_asiento||"—"}</span></td>
+      <td class="r">${iva}</td>
+      <td class="r">${c.vence_iva||"—"}</td>
+      <td>${al||'<span class="muted">ok</span>'}</td>
+    </tr>`;
+  }).join("");
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>Tablero del estudio</h1>
+    <p>Período ${t.periodo} · ${t.resumen.clientes} clientes · ${t.resumen.con_alertas} con alertas · IVA a pagar total: Gs ${money(t.resumen.iva_a_pagar_total)}</p>
+    <div class="err" id="err" style="display:none"></div>
+    <div style="overflow-x:auto"><table class="tbl-estudio">
+      <thead><tr><th>Cliente</th><th>Asientos<br>del mes</th><th>IVA del<br>período</th><th>Vence<br>SET</th><th>Alertas</th></tr></thead>
+      <tbody>${filas||'<tr><td colspan="5" class="muted">Sin clientes activos.</td></tr>'}</tbody>
+    </table></div>
+    <div class="login-foot"><a href="#" id="te-volver">← Volver a empresas</a></div>`);
+  document.querySelectorAll(".tbl-estudio tbody tr[data-slug]").forEach(tr=>tr.onclick=()=>{
+    setEmpresa(tr.dataset.slug);
+    EMP_NOMBRE = tr.querySelector("strong").textContent;
+    arrancar();
+  });
+  document.getElementById("te-volver").onclick = (e)=>{ e.preventDefault(); pantallaEmpresas(); };
+}
+
 function toggleSide(open){
   document.getElementById("sidebar").classList.toggle("open", open);
   document.getElementById("scrim").classList.toggle("on", open);

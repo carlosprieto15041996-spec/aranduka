@@ -902,6 +902,16 @@ def empresas_crear(e: EmpresaIn):
         con.close()
 
 
+@app.get("/estudio/tablero")
+def estudio_tablero(periodo: Optional[str] = None):
+    from contabilidad import estudio as estudio_mod
+    con = db_control()
+    try:
+        return estudio_mod.tablero(con, periodo)
+    finally:
+        con.close()
+
+
 @app.put("/empresas/{slug}")
 def empresas_editar(slug: str, e: EmpresaEdit):
     con = db_control()

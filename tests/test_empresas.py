@@ -105,6 +105,27 @@ def test_ficha_rechaza_dv_malo(control):
         empresas.crear(control, "Y SA", ficha={"mes_cierre": 13})
 
 
+def test_tablero_estudio(control):
+    from contabilidad import estudio
+    empresas.crear(control, "Aurora SA", "80012345-0")
+    empresas.crear(control, "Beta SA", "80069090-7", ficha={"regimen_iva": "ninguno"})
+    t = estudio.tablero(control, periodo="2026-07", hoy="2026-08-01")
+    assert t["resumen"]["clientes"] == 2
+    porslug = {c["slug"]: c for c in t["clientes"]}
+    # RUC ...5 -> vence el 17 del mes siguiente
+    assert porslug["aurora_sa"]["vence_iva"] == "2026-08-17"
+    assert any(a["tipo"] == "sin_movimientos" for a in porslug["aurora_sa"]["alertas"])
+    # regimen_iva 'ninguno' -> sin bloque IVA
+    assert porslug["beta_sa"].get("iva") is None
+
+
+def test_vencimiento_set():
+    from contabilidad.estudio import vencimiento_set
+    assert vencimiento_set("80012345-0", "2026-03") == "2026-04-07"   # termina en 0 -> día 7
+    assert vencimiento_set("1234567-9", "2026-12") == "2027-01-25"    # termina en 9, cruza año
+    assert vencimiento_set(None, "2026-03") is None
+
+
 def test_eliminar_borra_la_base(control):
     import contabilidad.db as _db
     e = empresas.crear(control, "Temporal")
