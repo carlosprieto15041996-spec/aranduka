@@ -846,6 +846,11 @@ def config_publico(x_empresa: str = Header("")):
         datos["multiempresa"] = True
         datos["hay_empresas"] = n_emp > 0
         datos["empresa_actual"] = slug
+        if slug:
+            e = empresas_mod.obtener(ctrl, slug)
+            if e:
+                datos["tipo_persona"] = e["tipo_persona"]
+                datos["regimen_renta"] = e["regimen_renta"]
         return datos
     finally:
         ctrl.close()

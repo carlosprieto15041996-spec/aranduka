@@ -1553,8 +1553,8 @@ async function viewFiscal(view){
       barChart(fc.map(x=>({c:x.c, v:Math.abs(x.v), signo:x.v})), "c", "v") +
       `<p class="num">Flujo neto: <b>${fmt(flujo.flujo_neto)}</b> · Saldo final: <b>${fmt(flujo.saldo_final)}</b>
        ${flujo.cuadra?'<span class="ok">✓</span>':'<span class="bad">descuadre</span>'}</p></div>
-    <div id="irp-panel" class="panel"><h2>IRP anual — formulario 515</h2><p class="muted">Cargando…</p></div>`;
-  renderIRP(anio);
+    ${CFG.regimen_renta==="irp"?'<div id="irp-panel" class="panel"><h2>IRP anual — formulario 515</h2><p class="muted">Cargando…</p></div>':""}`;
+  if(CFG.regimen_renta==="irp") renderIRP(anio);
 }
 
 async function renderIRP(anio, over){
@@ -1953,6 +1953,7 @@ async function arrancar(){
     const activa = lista.find(e=>e.slug===EMPRESA && e.activa);
     if(!activa){ if(EMPRESA) setEmpresa(null); return pantallaEmpresas(); }
     EMP_NOMBRE = activa.nombre;
+    try{ CFG = Object.assign(CFG, await api("/config/publico")); }catch(e){}
   }
   try{ const t = sessionStorage.getItem("contable_tab"); if(t && TABS.some(x=>x[0]===t)) current = t; }catch(e){}
   renderShell();
