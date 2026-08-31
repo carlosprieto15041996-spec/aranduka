@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aranduka"
-version = "1.9.0"
+version = "1.9.1"
 description = "Aranduka — sistema contable modular (localización Paraguay): partida doble, cartera, bancos, inventario, nómina, facturación electrónica SIFEN, integraciones y seguridad."
 readme = "README.md"
 requires-python = ">=3.11"
