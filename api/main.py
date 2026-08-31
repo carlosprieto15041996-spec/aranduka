@@ -137,9 +137,11 @@ def _slug_valido(con, slug: str) -> bool:
 @app.middleware("http")
 async def guardia_seguridad(request: Request, call_next):
     path = request.url.path
-    # Rutas que nunca tocan la base: ni abrir conexión.
+    # Rutas que nunca tocan la base de control en el middleware: no abrir conexión.
+    # (las abiertas resuelven su propia empresa; las de auth usan db_control())
     if request.method == "OPTIONS" or path == "/" or any(
-            path == p or path.startswith(p + "/") for p in _SIN_DB):
+            path == p or path.startswith(p + "/") for p in _SIN_DB) or any(
+            path == p or path.startswith(p + "/") for p in _ABIERTAS):
         return await call_next(request)
 
     con = conectar()               # base = control (usuarios del estudio + directorio de empresas)
@@ -151,9 +153,7 @@ async def guardia_seguridad(request: Request, call_next):
         if slug and _slug_valido(con, slug):
             tok_e = EMPRESA_ACTUAL.set(slug)
 
-        activa = config.seguridad_activa(con)
-        if (not activa
-                or any(path == p or path.startswith(p + "/") or path == "/" for p in _ABIERTAS)):
+        if not config.seguridad_activa(con):
             return await call_next(request)
 
         auth = request.headers.get("authorization", "")
