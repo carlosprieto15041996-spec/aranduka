@@ -37,6 +37,7 @@ from contabilidad.centros import ErrorCentro
 from contabilidad.activos import ErrorActivo
 from contabilidad.facturas import Item, ErrorFactura
 from contabilidad import importar as importar_mod, notas as notas_mod, marangatu as mg_mod
+from contabilidad import hechauka as he_mod
 from contabilidad.importar import ErrorImportacion
 from contabilidad.notas import ErrorNota
 from contabilidad.marangatu import ErrorMarangatu
@@ -2578,6 +2579,55 @@ def post_reabrir(anio: int):
         cierre.reabrir_ejercicio(con, anio)
         return {"ok": True}
     except ErrorCierre as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+# ---------- Hechauka (agentes de información: F211 compras / F221 ventas) ----------
+@app.get("/hechauka/{periodo}/{libro}")
+def hechauka_libro(periodo: str, libro: str):
+    con = db()
+    try:
+        if libro == "ventas":
+            return he_mod.libro_ventas(con, periodo)
+        if libro == "compras":
+            return he_mod.libro_compras(con, periodo)
+        raise HTTPException(404, "libro debe ser 'ventas' o 'compras'")
+    except ErrorMarangatu as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/hechauka/{periodo}/{libro}/archivo", response_class=PlainTextResponse)
+def hechauka_archivo(periodo: str, libro: str):
+    from fastapi.responses import Response
+    con = db()
+    try:
+        if libro == "ventas":
+            txt, form = he_mod.archivo_ventas(con, periodo), "221_ventas"
+        elif libro == "compras":
+            txt, form = he_mod.archivo_compras(con, periodo), "211_compras"
+        else:
+            raise HTTPException(404, "libro debe ser 'ventas' o 'compras'")
+        return Response(txt, media_type="text/plain", headers={"Content-Disposition":
+                        f'attachment; filename="hechauka_{form}_{periodo.replace("-", "")}.txt"'})
+    except ErrorMarangatu as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/hechauka/{periodo}/paquete.zip")
+def hechauka_paquete(periodo: str):
+    from fastapi.responses import Response
+    con = db()
+    try:
+        data = he_mod.paquete_hechauka(con, periodo)
+        return Response(data, media_type="application/zip", headers={"Content-Disposition":
+                        f'attachment; filename="hechauka_{periodo.replace("-", "")}.zip"'})
+    except ErrorMarangatu as e:
         raise HTTPException(400, str(e))
     finally:
         con.close()

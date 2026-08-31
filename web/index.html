@@ -1853,6 +1853,13 @@ async function viewFiscal(view){
       ])+
       (f.retenciones_iva_practicadas?`<p class="muted" style="margin-top:10px">Retenciones de IVA <b>practicadas</b> este período: ${fmt(f.retenciones_iva_practicadas)} — se ingresan a la SET por separado (formulario de agente de retención).</p>`:"")+
       `</div>`;})():""}
+    <div class="panel"><h2><span>Hechauka · agentes de información · ${periodo}</span>
+      <span class="tools">
+        <button class="gh" onclick="descargarUrl('/hechauka/${periodo}/paquete.zip','hechauka_${periodo}.zip')">⬇ Paquete Hechauka (ZIP)</button>
+        <button class="gh" onclick="descargarUrl('/hechauka/${periodo}/ventas/archivo','hechauka_221_ventas_${periodo}.txt')">F221 Ventas .txt</button>
+        <button class="gh" onclick="descargarUrl('/hechauka/${periodo}/compras/archivo','hechauka_211_compras_${periodo}.txt')">F211 Compras .txt</button>
+      </span></h2>
+      <p class="muted">Archivos de texto (tabuladores) para importar al Software Cliente Hechauka de la DNIT: Formulario 211 (Libro de Compras) y Formulario 221 (Libro de Ventas), versión 2. Sin movimiento en el período → sólo el encabezado.</p></div>
     <div class="cards">
       <div class="card"><div class="label">IVA ${iva.resultado}</div><div class="value">${fmt(iva.saldo)}</div>
         <div class="sub">Débito ${fmt(iva.debito_fiscal)} − Crédito ${fmt(iva.prorrateo?iva.credito_fiscal_deducible:iva.credito_fiscal)}${iva.prorrateo?' (prorrateado)':''}</div></div>
