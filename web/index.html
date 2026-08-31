@@ -230,6 +230,13 @@
   .emp-del:hover{border-color:var(--bad);color:var(--bad)}
   .emp-ed:hover{border-color:var(--accent);color:var(--accent)}
   #emp-new select{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--text,inherit);font-family:inherit;font-size:13px;margin-bottom:4px}
+  .fe-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px 16px;margin-top:8px}
+  .fe-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+  .fe-field label{font-size:12px;font-weight:600;color:var(--muted)}
+  .fe-field input,.fe-field select{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;
+    background:var(--panel);color:var(--text,inherit);font-family:inherit;font-size:13px}
+  .fe-field input:focus,.fe-field select:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:var(--accent)}
+  .fe-field .mut{font-weight:400}
   .tbl-estudio{width:100%;border-collapse:collapse;font-size:12.5px;margin:6px 0 14px}
   .tbl-estudio th{text-align:left;padding:7px 8px;border-bottom:2px solid var(--line);font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
   .tbl-estudio td{padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
@@ -1472,7 +1479,10 @@ async function viewFE(view){
   const [des, par] = await Promise.all([api("/facturacion-electronica"), api("/parametros")]);
   const emisorOk = par.fe_ruc && par.fe_ruc!=="80000000" && par.fe_timbrado && par.fe_timbrado!=="12345678";
   const cscOk = !!par.fe_csc;
-  const inp = (k,ph)=>`<label class="mut">${ph}</label><input id="fe-${k}" value="${(par[k]||'').replace(/"/g,'&quot;')}">`;
+  const inp = (k,label,hint)=>`<div class="fe-field"><label for="fe-${k}">${label}${hint?` <span class="mut">${hint}</span>`:""}</label>`+
+    `<input id="fe-${k}" value="${(par[k]||'').replace(/"/g,'&quot;')}"></div>`;
+  const sel = (k,label,opts)=>`<div class="fe-field"><label for="fe-${k}">${label}</label><select id="fe-${k}">`+
+    opts.map(([v,t])=>`<option value="${v}"${(par[k]||opts[0][0])===v?" selected":""}>${t}</option>`).join("")+`</select></div>`;
   view.innerHTML = `
     <div class="panel"><h2>Estado de la facturación electrónica (SIFEN)</h2>
       <ul style="margin:6px 0 0;padding-left:18px;line-height:1.9">
@@ -1483,22 +1493,22 @@ async function viewFE(view){
       <p class="muted" style="font-size:12px;margin-top:8px">Con lo cargado ya se genera el DE (XML + CDC de 44 dígitos + QR y KuDE imprimible). Falta el certificado para la firma XAdES y el envío al web service.</p>
     </div>
     <div class="panel"><h2>Datos del emisor</h2>
-      <div class="grid2">
-        <div>${inp("fe_razon_social","Razón social")}${inp("fe_ruc","RUC (sin DV)")}${inp("fe_dv","Dígito verificador")}
-          ${inp("fe_timbrado","Timbrado")}</div>
-        <div>${inp("fe_establecimiento","Establecimiento (001)")}${inp("fe_punto","Punto de expedición (001)")}
-          <label class="mut">Tipo de contribuyente</label>
-          <select id="fe-fe_tipo_contribuyente">
-            <option value="1"${par.fe_tipo_contribuyente==="1"?" selected":""}>1 · Persona física</option>
-            <option value="2"${par.fe_tipo_contribuyente!=="1"?" selected":""}>2 · Persona jurídica</option></select>
-          <label class="mut">Ambiente</label>
-          <select id="fe-fe_ambiente">
-            <option value="test"${par.fe_ambiente!=="produccion"?" selected":""}>Pruebas (test)</option>
-            <option value="produccion"${par.fe_ambiente==="produccion"?" selected":""}>Producción</option></select>
-          ${inp("fe_csc","CSC (Código de Seguridad)")}${inp("fe_id_csc","ID del CSC (0001)")}</div>
+      <div class="fe-form">
+        ${inp("fe_razon_social","Razón social")}
+        ${inp("fe_ruc","RUC","(sin dígito verificador)")}
+        ${inp("fe_dv","Dígito verificador")}
+        ${inp("fe_timbrado","Timbrado")}
+        ${inp("fe_establecimiento","Establecimiento")}
+        ${inp("fe_punto","Punto de expedición")}
+        ${sel("fe_tipo_contribuyente","Tipo de contribuyente",[["1","1 · Persona física"],["2","2 · Persona jurídica"]])}
+        ${sel("fe_ambiente","Ambiente",[["test","Pruebas (test)"],["produccion","Producción"]])}
+        ${inp("fe_csc","CSC","(Código de Seguridad del Contribuyente)")}
+        ${inp("fe_id_csc","ID del CSC")}
       </div>
-      <button class="act" id="fe-guardar" style="margin-top:10px;padding:7px 14px">Guardar datos del emisor</button>
-      <span id="fe-guardado" class="ok" style="margin-left:10px"></span>
+      <div style="margin-top:12px;display:flex;align-items:center;gap:10px">
+        <button class="act" id="fe-guardar" style="padding:7px 14px">Guardar datos del emisor</button>
+        <span id="fe-guardado" class="ok"></span>
+      </div>
     </div>
     <div class="panel"><h2>Documentos electrónicos (${des.length})</h2>` + (des.length ? tbl(
     [{t:"Nº",f:r=>r.establecimiento+"-"+r.punto+"-"+r.numero},{t:"Tipo",k:"tipo_de"},
