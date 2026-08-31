@@ -142,6 +142,35 @@ def test_parser_ocr_solo_total_asume_10():
     assert c["gravado_10"] == 50_000 and c["iva_10"] == 5_000
 
 
+def test_ocr_num_formatos():
+    assert ocr._num("6,600,000") == 6_600_000
+    assert ocr._num("1.234.567") == 1_234_567
+    assert ocr._num("1.234.567,89") == 1_234_567.89
+    assert ocr._num("Gs 2.000.000") == 2_000_000
+    assert ocr._num("12,50") == 12.5
+
+
+def test_parser_ocr_fe_pdf_moderna():
+    texto = ("FERRETERIA SAN JOSE S.A.\nRUC: 80055555-1  Timbrado: 16739521\n"
+             "Factura Electronica 001-002-0000345\nFecha de emision: 2026-08-15\n"
+             "Condicion: CREDITO\n"
+             "CDC: 01800555551001002000003452202608151234567891\n"
+             "Gravado 10%: 4.000.000   IVA (10%): 400.000\nExentas: 500.000\n"
+             "Total del documento: 4.900.000\nRUC receptor: 80017726-6\n")
+    c = ocr.parsear_texto(texto)
+    assert c["ruc_emisor"] == "80055555-1" and c["ruc_receptor"] == "80017726-6"
+    assert c["fecha"] == "2026-08-15"
+    assert c["gravado_10"] == 4_000_000 and c["iva_10"] == 400_000
+    assert c["exento"] == 500_000 and c["total"] == 4_900_000
+    assert c["cdc"] == "01800555551001002000003452202608151234567891"
+    assert c["confianza"] == 1.0
+
+
+def test_extractor_pdf_disponible():
+    # pypdf está en las dependencias del proyecto
+    assert ocr.ExtractorPDF().disponible is True
+
+
 def test_ocr_sin_motor_avisa(tmp_path):
     ocr.set_extractor(None)
     img = tmp_path / "f.png"; img.write_bytes(b"\x89PNG")

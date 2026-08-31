@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aranduka"
-version = "1.14.1"
+version = "1.15.0"
 description = "Aranduka — sistema contable modular (localización Paraguay): partida doble, cartera, bancos, inventario, nómina, facturación electrónica SIFEN, integraciones y seguridad."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,6 +16,9 @@ dependencies = [
     "pillow>=10",              # logo en los Excel (openpyxl lo requiere para imágenes)
     "python-multipart>=0.0.9",
     "segno>=1.6",              # código QR del KuDE (Python puro, sin dependencias)
+    "pypdf>=4",                # leer la capa de texto de las facturas en PDF
+    "pytesseract>=0.3.10",     # OCR de fotos/escaneos (usa el binario tesseract del sistema)
+    "pdf2image>=1.17",         # OCR de PDFs escaneados (usa poppler del sistema)
 ]
 
 [project.optional-dependencies]

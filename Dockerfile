@@ -2,6 +2,11 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
+# tesseract (OCR de fotos) + poppler (rasterizar PDFs escaneados) + español
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        tesseract-ocr tesseract-ocr-spa poppler-utils \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY pyproject.toml README.md VERSION ./
 COPY contabilidad/ ./contabilidad/
 COPY api/ ./api/

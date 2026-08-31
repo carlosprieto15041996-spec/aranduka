@@ -36,11 +36,35 @@ class Extractor:
         raise NotImplementedError
 
 
+class ExtractorPDF(Extractor):
+    """Extrae la capa de texto de un PDF (facturas electrónicas). No es OCR:
+    funciona cuando el PDF tiene texto seleccionable, que es el caso de casi
+    todas las facturas electrónicas paraguayas."""
+    def __init__(self):
+        try:
+            import pypdf  # noqa: F401
+            self.disponible = True
+        except Exception:
+            self.disponible = False
+
+    def texto(self, ruta: str) -> str:
+        import pypdf
+        partes = []
+        try:
+            lector = pypdf.PdfReader(ruta)
+            for pag in lector.pages:
+                partes.append(pag.extract_text() or "")
+        except Exception:
+            return ""
+        return "\n".join(partes)
+
+
 class ExtractorTesseract(Extractor):
     def __init__(self):
         try:
-            import pytesseract  # noqa: F401
+            import pytesseract
             from PIL import Image  # noqa: F401
+            pytesseract.get_tesseract_version()
             self.disponible = True
         except Exception:
             self.disponible = False
@@ -48,6 +72,13 @@ class ExtractorTesseract(Extractor):
     def texto(self, ruta: str) -> str:
         import pytesseract
         from PIL import Image
+        if ruta.lower().endswith(".pdf"):
+            try:
+                from pdf2image import convert_from_path
+                paginas = convert_from_path(ruta, dpi=200)
+            except Exception:
+                return ""
+            return "\n".join(pytesseract.image_to_string(p, lang="spa") for p in paginas)
         return pytesseract.image_to_string(Image.open(ruta), lang="spa")
 
 
@@ -60,22 +91,47 @@ def set_extractor(ext: Extractor) -> None:
     _EXTRACTOR = ext
 
 
-def _motor() -> Extractor:
+def _motores(ruta: str) -> list[Extractor]:
     if _EXTRACTOR is not None:
-        return _EXTRACTOR
+        return [_EXTRACTOR]
+    ms: list[Extractor] = []
+    if ruta.lower().endswith(".pdf"):
+        p = ExtractorPDF()
+        if p.disponible:
+            ms.append(p)
     t = ExtractorTesseract()
     if t.disponible:
-        return t
-    raise ErrorOCR(
-        "No hay motor de OCR instalado. Instale 'pytesseract' + el binario 'tesseract', "
-        "o registre un extractor en la nube con contabilidad.ocr.set_extractor(...).")
+        ms.append(t)
+    if not ms:
+        raise ErrorOCR(
+            "No hay motor de lectura disponible. Para PDFs con texto se usa 'pypdf'; "
+            "para fotos/escaneos, 'tesseract-ocr'. O registrá un extractor en la nube.")
+    return ms
 
 
 def extraer(ruta: str) -> dict:
-    """Devuelve {'texto': ..., 'campos': {...}, 'motor': ...}."""
-    ext = _motor()
-    txt = ext.texto(ruta)
-    return {"texto": txt, "campos": parsear_texto(txt), "motor": type(ext).__name__}
+    """Lee la factura (PDF con texto, o foto por OCR) y deduce los campos.
+
+    Devuelve {'texto', 'campos', 'motor'}. Prueba los motores en orden hasta
+    obtener un texto con datos reconocibles.
+    """
+    err = None
+    mejor = {"texto": "", "campos": parsear_texto(""), "motor": None}
+    for ext in _motores(ruta):
+        try:
+            txt = ext.texto(ruta)
+        except Exception as e:  # noqa: BLE001
+            err = e
+            continue
+        campos = parsear_texto(txt)
+        r = {"texto": txt, "campos": campos, "motor": type(ext).__name__}
+        if campos.get("confianza", 0) >= 0.4:
+            return r
+        if campos.get("confianza", 0) > mejor["campos"].get("confianza", 0):
+            mejor = r
+    if mejor["motor"]:
+        return mejor
+    raise ErrorOCR(f"No se pudo leer el archivo: {err or 'formato no reconocido'}")
 
 
 # --------------------------------------------------------------- parser
@@ -85,17 +141,27 @@ _RE_TIMBRADO = re.compile(r"timbrado[^0-9]{0,15}(\d{7,9})", re.I)
 _RE_NUMERO = re.compile(r"(?:factura|f)[^0-9]{0,12}?(\d{3}\s*-\s*\d{3}\s*-\s*\d{6,7})", re.I)
 _RE_NUMERO2 = re.compile(r"\b(\d{3}-\d{3}-\d{6,7})\b")
 _RE_FECHA = re.compile(r"\b(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})\b")
+_RE_FECHA_ISO = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})\b")
+_RE_CDC = re.compile(r"\b(\d{44})\b")
 _RE_CONTADO = re.compile(r"\bcontado\b", re.I)
 _RE_CREDITO = re.compile(r"\bcr[eé]dito\b", re.I)
 
 
 def _num(s: str) -> float:
-    s = s.strip().replace(" ", "").rstrip(".").rstrip("-")
-    # formato PY: el punto es separador de miles (₲ sin decimales); la coma, decimal
-    if "," in s:
-        s = s.replace(".", "").replace(",", ".")
+    s = s.strip().replace(" ", "").replace("Gs", "").replace("₲", "").strip(".-")
+    if not s:
+        return 0.0
+    # decidir qué es separador de miles y qué decimal
+    if "," in s and "." in s:
+        # el último que aparece es el decimal
+        s = (s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".")
+             else s.replace(",", ""))
+    elif "," in s:
+        # coma sola: decimal si son 1-2 dígitos al final, si no es miles
+        s = s.replace(",", ".") if re.search(r",\d{1,2}$", s) else s.replace(",", "")
     else:
-        s = s.replace(".", "")
+        # punto solo: en Gs. casi siempre es miles
+        s = s.replace(".", "") if re.search(r"\.\d{3}(\.\d{3})*$", s) or s.count(".") > 1 else s
     try:
         return float(s)
     except ValueError:
@@ -146,25 +212,38 @@ def parsear_texto(texto: str) -> dict:
     m = _RE_NUMERO.search(t) or _RE_NUMERO2.search(t)
     if m:
         campos["numero"] = re.sub(r"\s", "", m.group(1)); hits += 1
-    m = _RE_FECHA.search(t)
-    if m:
-        d_, mo, y = m.groups()
-        y = ("20" + y) if len(y) == 2 else y
+    mi = _RE_FECHA_ISO.search(t)
+    if mi:
+        y, mo, d_ = mi.groups()
         try:
             campos["fecha"] = date(int(y), int(mo), int(d_)).isoformat(); hits += 1
         except ValueError:
             pass
+    if not campos["fecha"]:
+        m = _RE_FECHA.search(t)
+        if m:
+            d_, mo, y = m.groups()
+            y = ("20" + y) if len(y) == 2 else y
+            try:
+                campos["fecha"] = date(int(y), int(mo), int(d_)).isoformat(); hits += 1
+            except ValueError:
+                pass
+    mc = _RE_CDC.search(t)
+    if mc:
+        campos["cdc"] = mc.group(1); hits += 1
     if _RE_CREDITO.search(t):
         campos["condicion"] = "CREDITO"
     elif _RE_CONTADO.search(t):
         campos["condicion"] = "CONTADO"
 
-    campos["iva_10"] = _monto_cerca(t, r"iva\s*\(?\s*10", r"liquidaci[oó]n.*10", r"10\s*%")
-    campos["iva_5"] = _monto_cerca(t, r"iva\s*\(?\s*5", r"5\s*%")
-    campos["gravado_10"] = _monto_cerca(t, r"gravad[ao].*10", r"grav.*10")
-    campos["gravado_5"] = _monto_cerca(t, r"gravad[ao].*5")
+    campos["iva_10"] = _monto_cerca(t, r"iva\s*\(?\s*10", r"liquidaci[oó]n.{0,8}10", r"impuesto.{0,8}10")
+    campos["iva_5"] = _monto_cerca(t, r"iva\s*\(?\s*5", r"liquidaci[oó]n.{0,8}5")
+    campos["gravado_10"] = _monto_cerca(t, r"gravad[ao].{0,6}10", r"grav.{0,6}10")
+    campos["gravado_5"] = _monto_cerca(t, r"gravad[ao].{0,6}5", r"grav.{0,6}5")
     campos["exento"] = _monto_cerca(t, r"exent[ao]")
-    campos["total"] = _monto_cerca(t, r"total\s*a\s*pagar", r"total\s*general", r"total\s*factura", r"\btotal\b")
+    campos["total"] = _monto_cerca(
+        t, r"total\s*del\s*documento", r"total\s*a\s*pagar", r"total\s*general",
+        r"total\s*factura", r"total\s*de\s*la\s*operaci[oó]n", r"total\s*operaci[oó]n", r"\btotal\b")
     if campos["total"]:
         hits += 1
 
