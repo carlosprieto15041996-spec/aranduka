@@ -68,6 +68,26 @@ def test_slug_no_colisiona(control):
     assert a["slug"] != b["slug"] and b["slug"].startswith("panaderia")
 
 
+def test_login_funciona_con_empresas_cargadas(control, monkeypatch):
+    """Regresión: el admin vive en la base de control, no en la de la empresa.
+    Con empresas cargadas y seguridad activa, /auth/login debe seguir funcionando."""
+    monkeypatch.setenv("ARANDUKA_SEGURIDAD_ACTIVA", "1")
+    from contabilidad import seguridad
+    seguridad.crear_primer_admin(control, "admin", "Jefa", "clave-larga-123")
+    control.commit()
+    empresas.crear(control, "Cliente Uno")          # ahora hay_empresas = True
+
+    from fastapi.testclient import TestClient
+    from api import main
+    with TestClient(main.app) as cli:
+        r = cli.post("/auth/login", json={"usuario": "admin", "clave": "clave-larga-123"})
+        assert r.status_code == 200 and r.json()["token"]
+        # y con la cabecera de empresa puesta también
+        r2 = cli.post("/auth/login", headers={"X-Empresa": "cliente_uno"},
+                      json={"usuario": "admin", "clave": "clave-larga-123"})
+        assert r2.status_code == 200
+
+
 def test_eliminar_borra_la_base(control):
     import contabilidad.db as _db
     e = empresas.crear(control, "Temporal")

@@ -1540,7 +1540,7 @@ class UsuarioIn(BaseModel):
 
 @app.get("/auth/necesita-setup")
 def auth_necesita_setup():
-    con = db()
+    con = db_control()
     try:
         return {"setup": seguridad.necesita_setup(con)}
     finally:
@@ -1556,7 +1556,7 @@ class SetupIn(BaseModel):
 @app.post("/auth/setup", status_code=201)
 def auth_setup(d: SetupIn):
     """Crea el primer administrador. Solo disponible si aún no hay ningún usuario."""
-    con = db()
+    con = db_control()
     try:
         seguridad.crear_primer_admin(con, d.usuario, d.nombre, d.clave)
         return seguridad.login(con, d.usuario, d.clave)
@@ -1568,7 +1568,7 @@ def auth_setup(d: SetupIn):
 
 @app.post("/auth/login")
 def auth_login(d: LoginIn):
-    con = db()
+    con = db_control()
     try:
         return seguridad.login(con, d.usuario, d.clave)
     except seguridad.ErrorSeguridad as e:
@@ -1579,7 +1579,7 @@ def auth_login(d: LoginIn):
 
 @app.get("/auth/me")
 def auth_me(authorization: str = Header("")):
-    con = db()
+    con = db_control()
     try:
         token = authorization[7:] if authorization.lower().startswith("bearer ") else ""
         return seguridad.usuario_de_token(con, token)
@@ -1591,7 +1591,7 @@ def auth_me(authorization: str = Header("")):
 
 @app.post("/auth/logout")
 def auth_logout(authorization: str = Header("")):
-    con = db()
+    con = db_control()
     try:
         token = authorization[7:] if authorization.lower().startswith("bearer ") else ""
         seguridad.logout(con, token)
@@ -1607,7 +1607,7 @@ def listar_roles():
 
 @app.get("/usuarios")
 def listar_usuarios():
-    con = db()
+    con = db_control()
     try:
         return seguridad.listar_usuarios(con)
     finally:
@@ -1616,7 +1616,7 @@ def listar_usuarios():
 
 @app.post("/usuarios", status_code=201)
 def crear_usuario(u: UsuarioIn):
-    con = db()
+    con = db_control()
     try:
         uid = seguridad.crear_usuario(con, u.usuario, u.nombre, u.clave, u.rol, u.email)
         return {"id": uid, "usuario": u.usuario, "rol": u.rol.upper()}
@@ -1628,7 +1628,7 @@ def crear_usuario(u: UsuarioIn):
 
 @app.put("/usuarios/{usuario_id}/rol")
 def cambiar_rol(usuario_id: int, rol: str):
-    con = db()
+    con = db_control()
     try:
         seguridad.cambiar_rol(con, usuario_id, rol)
         return {"ok": True}
@@ -1640,7 +1640,7 @@ def cambiar_rol(usuario_id: int, rol: str):
 
 @app.put("/usuarios/{usuario_id}/activo")
 def activar_usuario(usuario_id: int, activo: bool):
-    con = db()
+    con = db_control()
     try:
         seguridad.activar(con, usuario_id, activo)
         return {"ok": True}
