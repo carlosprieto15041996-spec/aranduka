@@ -168,14 +168,21 @@ def _num(s: str) -> float:
         return 0.0
 
 
-def _monto_cerca(texto: str, *claves: str) -> float:
+_NUM_TOKEN = r"(\d{1,3}(?:[.,\s]\d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?)"
+
+
+def _monto_cerca(texto: str, *claves: str, minimo: float = 0, tomar_max: bool = False) -> float:
+    """Busca el importe que sigue a alguna de las `claves`. Con `tomar_max`
+    devuelve el mayor de todas las coincidencias (útil para el total)."""
+    valores = []
     for clave in claves:
-        m = re.search(clave + r"[^0-9\-]{0,25}([\d.,]{3,})", texto, re.I)
-        if m:
+        for m in re.finditer(clave + r"[^\d\-]{0,20}" + _NUM_TOKEN, texto, re.I):
             v = _num(m.group(1))
-            if v:
-                return v
-    return 0.0
+            if v > minimo:
+                if not tomar_max:
+                    return v
+                valores.append(v)
+    return max(valores) if valores else 0.0
 
 
 def parsear_texto(texto: str) -> dict:
@@ -236,21 +243,29 @@ def parsear_texto(texto: str) -> dict:
     elif _RE_CONTADO.search(t):
         campos["condicion"] = "CONTADO"
 
-    campos["iva_10"] = _monto_cerca(t, r"iva\s*\(?\s*10", r"liquidaci[oó]n.{0,8}10", r"impuesto.{0,8}10")
-    campos["iva_5"] = _monto_cerca(t, r"iva\s*\(?\s*5", r"liquidaci[oó]n.{0,8}5")
-    campos["gravado_10"] = _monto_cerca(t, r"gravad[ao].{0,6}10", r"grav.{0,6}10")
-    campos["gravado_5"] = _monto_cerca(t, r"gravad[ao].{0,6}5", r"grav.{0,6}5")
-    campos["exento"] = _monto_cerca(t, r"exent[ao]")
+    campos["iva_10"] = _monto_cerca(t, r"iva\s*\(?\s*10", r"liquidaci[oó]n.{0,8}10", r"impuesto.{0,8}10", minimo=99)
+    campos["iva_5"] = _monto_cerca(t, r"iva\s*\(?\s*5", r"liquidaci[oó]n.{0,8}5", minimo=99)
+    campos["gravado_10"] = _monto_cerca(t, r"gravad[ao].{0,6}10", r"grav.{0,6}10", minimo=999)
+    campos["gravado_5"] = _monto_cerca(t, r"gravad[ao].{0,6}5", r"grav.{0,6}5", minimo=999)
+    campos["exento"] = _monto_cerca(t, r"exent[ao]", minimo=999)
     campos["total"] = _monto_cerca(
         t, r"total\s*del\s*documento", r"total\s*a\s*pagar", r"total\s*general",
-        r"total\s*factura", r"total\s*de\s*la\s*operaci[oó]n", r"total\s*operaci[oó]n", r"\btotal\b")
+        r"total\s*factura", r"total\s*de\s*la\s*operaci[oó]n", r"total\s*operaci[oó]n",
+        r"total\s*g?u?a?ran[ií]", r"\btotal\b", minimo=99, tomar_max=True)
     if campos["total"]:
         hits += 1
 
-    # si tenemos total pero no el desglose, asumir 10% incluido
-    if campos["total"] and not (campos["gravado_10"] or campos["gravado_5"] or campos["exento"]):
+    # coherencia: el desglose (gravado + IVA + exento) debería sumar el total
+    desglose = (campos["gravado_10"] + campos["iva_10"] + campos["gravado_5"]
+                + campos["iva_5"] + campos["exento"])
+    if campos["total"] and (not desglose or abs(desglose - campos["total"]) > campos["total"] * 0.03):
+        # el desglose no cierra: reconstruir asumiendo 10% incluido en el total
         campos["gravado_10"] = round(campos["total"] / 1.10, 2)
         campos["iva_10"] = round(campos["total"] - campos["gravado_10"], 2)
+        campos["gravado_5"] = campos["iva_5"] = campos["exento"] = 0.0
+    elif desglose and not campos["total"]:
+        campos["total"] = round(desglose, 2)
+        hits += 1
 
     campos["confianza"] = round(min(1.0, hits / 5), 2)
     return campos

@@ -1198,10 +1198,11 @@ async function viewFacturas(view){
           <span class="badge ${ocr.aviso?'warn':'ok'}">${ocr.aviso?'OCR no disponible — completá a mano':'Datos leídos · confianza '+Math.round((ocr.campos.confianza||0)*100)+'%'}</span>
           <span class="badge mut">Detectado: ${tipo}</span>
           ${ocr.tercero?`<span class="badge ok">${tipo==='VENTA'?'Cliente':'Proveedor'}: ${ocr.tercero.nombre}</span>`:
-            (ocr.campos.ruc?`<span class="badge warn">RUC ${ocr.campos.ruc} no registrado</span>`:"")}</div>`:""}
+            (ocr.ruc_tercero?`<span class="badge warn">RUC ${ocr.ruc_tercero} — ${ocr.campos.nombre_tercero_sugerido?('crear «'+ocr.campos.nombre_tercero_sugerido+'»'):'no registrado'}</span>`:"")}</div>`:""}
         <div class="row">
           <label>${tipo==="VENTA"?"Cliente":"Proveedor"}
             <select id="ff-t">${opts.map(o=>`<option value="${o.id}" ${ocr?.tercero&&ocr.tercero.id===o.id?'selected':''}>${o.nombre}${o.nif?" · "+o.nif:""}</option>`).join("")}</select></label>
+          ${(!ocr?.tercero && ocr?.ruc_tercero)?`<button class="gh" id="ff-crear-t" type="button">+ Crear ${tipo==='VENTA'?'cliente':'proveedor'}${ocr.campos.nombre_tercero_sugerido?' «'+ocr.campos.nombre_tercero_sugerido+'»':''}</button>`:""}
           <label>Nº factura <input id="ff-num" value="${ocr?.campos?.numero||''}" placeholder="001-001-0000001"></label>
           <label>Timbrado <input id="ff-timb" value="${ocr?.campos?.timbrado||''}" size="10"></label>
           <label>Fecha <input type="date" id="ff-fecha" value="${ocr?.campos?.fecha||new Date().toISOString().slice(0,10)}"></label>
@@ -1237,6 +1238,18 @@ async function viewFacturas(view){
     };
     body.addEventListener("input", recalc);
     document.getElementById("ff-add").onclick = ()=>addRow();
+    const crearT = document.getElementById("ff-crear-t");
+    if(crearT) crearT.onclick = async ()=>{
+      const nombre = ocr.campos.nombre_tercero_sugerido
+        || prompt(`Nombre del ${tipo==='VENTA'?'cliente':'proveedor'} (RUC ${ocr.ruc_tercero}):`);
+      if(!nombre) return;
+      try{
+        const t = await apiJson("/terceros", {tipo: ocr.rol, nombre, nif: ocr.ruc_tercero});
+        const sel = document.getElementById("ff-t");
+        sel.appendChild(el(`<option value="${t.id}" selected>${nombre} · ${ocr.ruc_tercero}</option>`));
+        crearT.remove();
+      }catch(e){ showErr(e); }
+    };
     // pre-cargar ítems desde OCR o una fila vacía
     if(ocr && ocr.campos && ocr.campos.total){
       const c=ocr.campos;

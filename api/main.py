@@ -1495,14 +1495,33 @@ async def factura_ocr(archivo: UploadFile = File(...)):
         ruc_tercero = campos.get("ruc_receptor") if campos["tipo"] == "VENTA" else campos.get("ruc_emisor")
         campos["ruc"] = ruc_tercero
         tercero = None
+        rol = "CLIENTE" if campos["tipo"] == "VENTA" else "PROVEEDOR"
         if ruc_tercero:
-            rol = "CLIENTE" if campos["tipo"] == "VENTA" else "PROVEEDOR"
-            row = con.execute("SELECT id, nombre FROM tercero WHERE tipo = ? AND nif = ?",
-                              (rol, ruc_tercero)).fetchone()
+            row = con.execute(
+                "SELECT id, nombre FROM tercero WHERE tipo = ? AND (nif = ? OR nif = ?)",
+                (rol, ruc_tercero, ruc_tercero.split("-")[0])).fetchone()
             if row:
                 tercero = {"id": row["id"], "nombre": row["nombre"]}
+            elif not campos.get("nombre_receptor" if campos["tipo"] == "VENTA" else "nombre_emisor"):
+                # buscar la razón social en el padrón RUC (base de control)
+                try:
+                    from contabilidad import padron as padron_mod
+                    ctrl = db_control()
+                    try:
+                        info = padron_mod.consultar(ctrl, ruc_tercero.split("-")[0])
+                    finally:
+                        ctrl.close()
+                    if info.get("nombre"):
+                        campos["nombre_tercero_sugerido"] = info["nombre"]
+                except Exception:
+                    pass
+        # si el OCR ya trajo el nombre del tercero, ofrecerlo como sugerencia
+        nom_ocr = campos.get("nombre_receptor" if campos["tipo"] == "VENTA" else "nombre_emisor")
+        if nom_ocr and "nombre_tercero_sugerido" not in campos:
+            campos["nombre_tercero_sugerido"] = nom_ocr
         return {"imagen": destino.name, "campos": campos, "motor": motor,
-                "tipo": campos["tipo"], "tercero": tercero, "aviso": aviso}
+                "tipo": campos["tipo"], "rol": rol, "ruc_tercero": ruc_tercero,
+                "tercero": tercero, "aviso": aviso}
     finally:
         con.close()
 
