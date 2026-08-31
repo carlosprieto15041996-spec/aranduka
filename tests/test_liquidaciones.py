@@ -108,6 +108,21 @@ def test_irp_contribuyente(con):
     assert r["es_contribuyente"] is True and r["formulario"] == "515"
 
 
+def test_ddjj_irp_con_detalle_y_familiares(con):
+    asientos.registrar(con, "2026-03-10", "Honorarios",
+                       [asientos.Linea("1000", debe=90_000_000), asientos.Linea("7000", haber=90_000_000)])
+    asientos.registrar(con, "2026-06-10", "Gastos consultorio",
+                       [asientos.Linea("6400", debe=20_000_000), asientos.Linea("1000", haber=20_000_000)])
+    liquidaciones.familiar_agregar(con, "Juan Pérez hijo", "HIJO/A", ci="7.123.456")
+    d = liquidaciones.ddjj_irp(con, 2026)
+    assert d["formulario"] == "515"
+    assert any(x["cuenta"].startswith("7") for x in d["detalle_ingresos"])
+    assert any(x["cuenta"].startswith("6") for x in d["detalle_egresos"])
+    assert len(d["familiares"]) == 1 and d["familiares"][0]["parentesco"] == "HIJO/A"
+    liquidaciones.familiar_eliminar(con, d["familiares"][0]["id"])
+    assert liquidaciones.familiares_cargo(con) == []
+
+
 def test_irp_contribuyente_override(con):
     r = liquidaciones.liquidacion_irp_contribuyente(
         con, 2026, ingresos_trabajo=40_000_000, gastos_deducibles=0, aporte_ips=0)

@@ -362,3 +362,46 @@ def liquidacion_ire(con: sqlite3.Connection, anio: int, *,
         "umbral_simple": _g(con, umbral_simple),
         "formulario": formulario,
     }
+
+
+# ------------------------------------------------------------ DDJJ informativa IRP (form. 515)
+def familiares_cargo(con: sqlite3.Connection) -> list[dict]:
+    return [dict(r) for r in con.execute(
+        "SELECT * FROM familiar_cargo ORDER BY nombre")]
+
+
+def familiar_agregar(con, nombre, parentesco, *, ci=None, nacimiento=None,
+                     desde=None, hasta=None, usuario="sistema") -> dict:
+    cur = con.execute(
+        "INSERT INTO familiar_cargo (nombre, parentesco, ci, nacimiento, desde, hasta) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (nombre.strip(), parentesco.strip(), ci, nacimiento, desde, hasta))
+    auditar(con, "crear", "familiar_cargo", cur.lastrowid, nombre, usuario)
+    con.commit()
+    return dict(con.execute("SELECT * FROM familiar_cargo WHERE id=?", (cur.lastrowid,)).fetchone())
+
+
+def familiar_eliminar(con, familiar_id: int, usuario="sistema") -> None:
+    con.execute("DELETE FROM familiar_cargo WHERE id=?", (familiar_id,))
+    auditar(con, "eliminar", "familiar_cargo", familiar_id, None, usuario)
+    con.commit()
+
+
+def ddjj_irp(con: sqlite3.Connection, anio: int, **over) -> dict:
+    """DDJJ informativa del IRP (formulario 515): la liquidación + el detalle de
+    ingresos y egresos por cuenta + los familiares a cargo. Sirve de borrador
+    para cargar en Aranduka/Marangatú de la DNIT."""
+    from . import reportes
+    liq = liquidacion_irp_contribuyente(con, anio, **over)
+    d, h = f"{anio}-01-01", f"{anio}-12-31"
+    ingresos, egresos = [], []
+    for r in reportes._saldos_por_naturaleza(con, ("INGRESO", "GASTO"), d, h):
+        item = {"cuenta": r["cuenta"], "nombre": r["nombre"],
+                "importe": _g(con, abs(r["neto"]))}
+        (ingresos if r["naturaleza"] == "INGRESO" else egresos).append(item)
+    return {
+        **liq,
+        "detalle_ingresos": ingresos,
+        "detalle_egresos": egresos,
+        "familiares": familiares_cargo(con),
+    }

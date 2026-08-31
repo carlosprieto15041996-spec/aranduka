@@ -132,6 +132,17 @@ CREATE TABLE IF NOT EXISTS retencion (
 CREATE INDEX IF NOT EXISTS ix_retencion_fecha ON retencion(fecha);
 CREATE INDEX IF NOT EXISTS ix_retencion_tercero ON retencion(tercero_id);
 
+-- Familiares a cargo del contribuyente (para la DDJJ informativa del IRP).
+CREATE TABLE IF NOT EXISTS familiar_cargo (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    nombre      TEXT NOT NULL,
+    parentesco  TEXT NOT NULL,
+    ci          TEXT,
+    nacimiento  TEXT,
+    desde       TEXT,
+    hasta       TEXT
+);
+
 -- Anticipos del impuesto a la renta (IRE / IRP) a cuenta del ejercicio.
 CREATE TABLE IF NOT EXISTS anticipo (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,

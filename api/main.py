@@ -97,6 +97,8 @@ _PERMISOS_RUTA = [
     ("POST", r"/anticipos/\d+/plan$", "asiento.crear"),
     ("POST", r"/anticipos/\d+/pagar$", "asiento.crear"),
     ("POST", r"/ejercicios$", "asiento.crear"),
+    ("POST", r"/familiares$", "asiento.crear"),
+    ("DELETE", r"/familiares/\d+$", "asiento.crear"),
     ("POST", r"/empleados/\d+/liquidacion$", "nomina.contabilizar"),
     ("POST", r"/liquidaciones/\d+/contabilizar$", "nomina.contabilizar"),
     ("POST", r"/empleados", "empleado.gestionar"),
@@ -2266,6 +2268,54 @@ def irp_contribuyente(anio: int,
             con, anio, ingresos_trabajo=ingresos_trabajo, ingresos_capital=ingresos_capital,
             gastos_deducibles=gastos_deducibles, aporte_ips=aporte_ips,
             anticipos=anticipos, retenciones_sufridas=retenciones_sufridas)
+    finally:
+        con.close()
+
+
+@app.get("/irp/{anio}/ddjj")
+def irp_ddjj(anio: int, aporte_ips: float = 0.0):
+    """DDJJ informativa del IRP (form. 515): liquidación + detalle por cuenta + familiares."""
+    con = db()
+    try:
+        return liquidaciones.ddjj_irp(con, anio, aporte_ips=aporte_ips)
+    finally:
+        con.close()
+
+
+class FamiliarIn(BaseModel):
+    nombre: str
+    parentesco: str
+    ci: Optional[str] = None
+    nacimiento: Optional[str] = None
+    desde: Optional[str] = None
+    hasta: Optional[str] = None
+
+
+@app.get("/familiares")
+def familiares_listar():
+    con = db()
+    try:
+        return liquidaciones.familiares_cargo(con)
+    finally:
+        con.close()
+
+
+@app.post("/familiares", status_code=201)
+def familiares_crear(f: FamiliarIn):
+    con = db()
+    try:
+        return liquidaciones.familiar_agregar(con, f.nombre, f.parentesco, ci=f.ci,
+                                              nacimiento=f.nacimiento, desde=f.desde, hasta=f.hasta)
+    finally:
+        con.close()
+
+
+@app.delete("/familiares/{familiar_id}")
+def familiares_eliminar(familiar_id: int):
+    con = db()
+    try:
+        liquidaciones.familiar_eliminar(con, familiar_id)
+        return {"ok": True}
     finally:
         con.close()
 

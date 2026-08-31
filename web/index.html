@@ -1994,7 +1994,9 @@ async function renderIRP(anio, over){
         <label class="mut">Anticipos pagados</label><input id="irp-an" type="number" value="${over&&over.anticipos||''}">
         <button class="act" id="irp-calc" style="margin-top:8px;padding:6px 12px">Recalcular</button>
       </div>
-    </div>`;
+    </div>
+    <div style="margin-top:10px"><button class="gh" id="irp-ddjj">Ver DDJJ informativa completa (form. 515)</button></div>
+    <div id="irp-ddjj-box"></div>`;
   document.getElementById("irp-calc").onclick = ()=>renderIRP(anio, {
     ingresos_trabajo: document.getElementById("irp-it").value,
     ingresos_capital: document.getElementById("irp-ic").value,
@@ -2002,6 +2004,47 @@ async function renderIRP(anio, over){
     aporte_ips: document.getElementById("irp-ips").value,
     anticipos: document.getElementById("irp-an").value,
   });
+  document.getElementById("irp-ddjj").onclick = ()=>renderDDJJ(anio);
+}
+
+async function renderDDJJ(anio){
+  const box = document.getElementById("irp-ddjj-box"); if(!box) return;
+  box.innerHTML = '<p class="muted">Cargando…</p>';
+  let d, fam;
+  try{ [d, fam] = await Promise.all([api("/irp/"+anio+"/ddjj"), api("/familiares")]); }
+  catch(e){ box.innerHTML = `<p class="bad">${e.message||e}</p>`; return; }
+  const g = n => Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
+  box.innerHTML = `<div class="panel"><h2><span>DDJJ informativa IRP ${anio} — form. 515</span></h2>
+    <p class="muted" style="font-size:12px">Borrador. Sirve para cargar en Aranduka / Marangatú de la DNIT.</p>
+    <div class="grid2">
+      <div><h3 style="font-size:13px">Ingresos (${d.detalle_ingresos.length})</h3>` +
+      tbl([{t:"Cuenta",k:"cuenta"},{t:"Concepto",k:"nombre"},{t:"Importe",num:1,f:x=>g(x.importe)}], d.detalle_ingresos) + `</div>
+      <div><h3 style="font-size:13px">Egresos (${d.detalle_egresos.length})</h3>` +
+      tbl([{t:"Cuenta",k:"cuenta"},{t:"Concepto",k:"nombre"},{t:"Importe",num:1,f:x=>g(x.importe)}], d.detalle_egresos) + `</div>
+    </div>
+    <h3 style="font-size:13px;margin-top:12px">Familiares a cargo (${fam.length})</h3>` +
+    (fam.length ? tbl([{t:"Nombre",k:"nombre"},{t:"Parentesco",k:"parentesco"},{t:"CI",f:x=>x.ci||"—"},
+       {t:"",f:x=>`<button class="gh" data-delfam="${x.id}">quitar</button>`}], fam)
+      : '<p class="muted">Sin familiares cargados.</p>') + `
+    <form id="fam-new" class="row" style="margin-top:8px">
+      <input id="fm-n" placeholder="Nombre" required>
+      <select id="fm-p"><option>HIJO/A</option><option>CÓNYUGE</option><option>PADRE/MADRE</option><option>OTRO</option></select>
+      <input id="fm-ci" placeholder="CI" size="10">
+      <button class="act" type="submit">+ Agregar familiar</button>
+    </form>
+    <p class="num" style="margin-top:10px">Renta neta ${g(d.renta_neta_trabajo)} · Impuesto ${g(d.impuesto_total)} · <b>${d.resultado} ${g(d.saldo)}</b></p>
+    </div>`;
+  box.querySelectorAll("[data-delfam]").forEach(b=>b.onclick=async ()=>{
+    try{ await api("/familiares/"+b.dataset.delfam,{method:"DELETE"}); renderDDJJ(anio); }catch(e){ showErr(e); }
+  });
+  box.querySelector("#fam-new").onsubmit = async (e)=>{
+    e.preventDefault();
+    try{
+      await apiJson("/familiares", {nombre:box.querySelector("#fm-n").value.trim(),
+        parentesco:box.querySelector("#fm-p").value, ci:box.querySelector("#fm-ci").value.trim()||null});
+      renderDDJJ(anio);
+    }catch(err){ showErr(err); }
+  };
 }
 
 /* ---------------- Analítica y activos ---------------- */
