@@ -1429,12 +1429,66 @@ def exportar_xlsx(informe: str, desde: Optional[str] = None, hasta: Optional[str
         headers={"Content-Disposition": f'attachment; filename="{informe}.xlsx"'})
 
 
-# ---------- RUC / facturación electrónica ----------
+# ---------- RUC / padrón / facturación electrónica ----------
 @app.get("/ruc/{numero}")
-def validar_ruc(numero: str):
-    valido = ruc.es_valido(numero)
-    base = numero.split("-")[0]
-    return {"consulta": numero, "valido": valido, "ruc_completo": ruc.con_dv(base)}
+def validar_ruc(numero: str, online: bool = True):
+    """Valida el DV y trae la razón social del padrón (caché local + consulta online)."""
+    from contabilidad import padron as padron_mod
+    base = re.sub(r"\D", "", numero.split("-")[0])
+    valido = ruc.es_valido(numero) if "-" in numero else bool(base)
+    con = db_control()
+    try:
+        info = padron_mod.consultar(con, base, online=online)
+    finally:
+        con.close()
+    return {"consulta": numero, "valido": valido,
+            "ruc_completo": info["ruc_completo"], **info}
+
+
+@app.get("/padron/buscar")
+def padron_buscar(q: str):
+    from contabilidad import padron as padron_mod
+    con = db_control()
+    try:
+        if q.strip().isdigit():
+            r = padron_mod.consultar(con, q)
+            return {"por": "ruc", "resultados": [r] if r.get("nombre") else []}
+        return {"por": "nombre", "resultados": padron_mod.buscar_por_nombre(con, q)}
+    finally:
+        con.close()
+
+
+@app.post("/padron/importar")
+async def padron_importar(archivos: list[UploadFile] = File(...)):
+    """Carga uno o más rucN.zip del padrón oficial de la DNIT."""
+    from contabilidad import padron as padron_mod
+    datos = [await a.read() for a in archivos]
+    con = db_control()
+    try:
+        return padron_mod.importar_padron(con, datos)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"No se pudo importar: {e}")
+    finally:
+        con.close()
+
+
+@app.post("/padron/descargar")
+def padron_descargar(digitos: str = ""):
+    """Descarga el padrón desde la DNIT y lo importa. `digitos`='' = los 10 archivos."""
+    from contabilidad import padron as padron_mod
+    ds = [int(c) for c in re.sub(r"\D", "", digitos)] or list(range(10))
+    con = db_control()
+    try:
+        total = {"importados": 0, "total_padron": 0}
+        for d in ds:
+            r = padron_mod.importar_padron(con, [padron_mod.descargar_zip_dnit(d)])
+            total["importados"] += r["importados"]
+            total["total_padron"] = r["total_padron"]
+        return total
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"No se pudo descargar de la DNIT: {e}")
+    finally:
+        con.close()
 
 
 class ItemDE(BaseModel):

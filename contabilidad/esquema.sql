@@ -510,6 +510,18 @@ CREATE TABLE IF NOT EXISTS empresa (
 );
 
 -- ---------- Seguridad: usuarios, roles y sesiones ----------
+-- Padrón RUC (DNIT): caché local para autocompletar razón social al tipear un RUC.
+-- Vive en la base de CONTROL (lo comparte todo el estudio).
+CREATE TABLE IF NOT EXISTS padron_ruc (
+    ruc         TEXT PRIMARY KEY,          -- número sin DV
+    dv          INTEGER,
+    nombre      TEXT,
+    estado      TEXT,                      -- ACTIVO / SUSPENSION / CANCELADO / ...
+    fuente      TEXT,                      -- 'padron' | 'online' | 'manual'
+    actualizado TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_padron_nombre ON padron_ruc (nombre);
+
 -- En modo multiempresa, usuario/sesion viven en la base de CONTROL (un solo login
 -- para todo el estudio); la auditoría es por empresa.
 

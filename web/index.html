@@ -661,8 +661,9 @@ async function pantallaEmpresas(msg, editar){
     <form id="emp-new">
       <label for="en-nom">${ed?"Razón social":"Nueva empresa"}</label>
       <input id="en-nom" placeholder="Razón social del cliente" autocomplete="off" value="${v("nombre").replace(/"/g,'&quot;')}">
-      <label for="en-ruc">RUC <span class="muted">(con dígito verificador)</span></label>
-      <input id="en-ruc" placeholder="80012345-6" autocomplete="off" value="${v("ruc")}${ed&&ed.dv!=null?'-'+ed.dv:''}">
+      <label for="en-ruc">RUC <span class="muted">(el sistema completa el DV y la razón social)</span></label>
+      <input id="en-ruc" placeholder="80012345" autocomplete="off" value="${v("ruc")}${ed&&ed.dv!=null?'-'+ed.dv:''}">
+      <div class="muted" id="en-ruc-hint" style="font-size:12px;margin:-2px 0 6px"></div>
       <label>Tipo de contribuyente</label>${selPersona}
       <label>Régimen de renta</label>${selRenta}
       <label>Régimen de IVA</label>${selIva}
@@ -692,6 +693,23 @@ async function pantallaEmpresas(msg, editar){
   });
   const vt = document.getElementById("ver-tablero");
   if(vt) vt.onclick = tableroEstudio;
+  const rucInp = document.getElementById("en-ruc"), rucHint = document.getElementById("en-ruc-hint");
+  rucInp.onblur = async ()=>{
+    const raw = rucInp.value.trim().replace(/[^\d-]/g,"");
+    if(!raw){ rucHint.textContent=""; return; }
+    rucHint.textContent = "Consultando…";
+    try{
+      const r = await api("/ruc/"+encodeURIComponent(raw));
+      if(r.ruc_completo) rucInp.value = r.ruc_completo;
+      if(r.nombre){
+        const nom = document.getElementById("en-nom");
+        if(!nom.value.trim()) nom.value = r.nombre;
+        rucHint.innerHTML = `✓ <strong>${r.nombre}</strong>${r.estado?` · ${r.estado}`:""}${r.activo===false?' <span class="neg">(no activo)</span>':""}`;
+      }else{
+        rucHint.textContent = "DV "+r.dv+" · no se encontró la razón social";
+      }
+    }catch(e){ rucHint.textContent = ""; }
+  };
   const cx = document.getElementById("emp-cancel");
   if(cx) cx.onclick = (e)=>{ e.preventDefault(); ed ? pantallaEmpresas() : arrancar(); };
   document.getElementById("emp-new").onsubmit = async (e)=>{

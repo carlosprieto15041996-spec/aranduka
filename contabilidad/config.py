@@ -35,6 +35,10 @@ DEFAULTS: dict[str, str] = {
     "fe_ambiente": "test",               # test | produccion
     # --- seguridad ---
     "seguridad_activa": "0",             # 1 = la API exige sesión y permisos por rol
+    # --- consulta de padrón RUC (DNIT) ---
+    "ruc_lookup_online": "1",            # 1 = consultar un servicio online si el RUC no está en la caché
+    "ruc_lookup_url": "https://ruc.sun.com.py/api/ruc/",
+    "ruc_lookup_api_key": "",
 }
 
 
