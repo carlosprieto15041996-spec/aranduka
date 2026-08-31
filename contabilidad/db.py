@@ -17,6 +17,8 @@ import hashlib
 import os
 import re
 import sqlite3
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -161,10 +163,12 @@ class ConexionPG:
     """Imita la parte de `sqlite3.Connection` que usa el proyecto, sobre psycopg 3."""
     tipo = "postgresql"
 
-    def __init__(self, dsn: str):
+    def __init__(self, dsn: str, *, pooled: bool = False):
         import psycopg
         self._psycopg = psycopg
         self._dsn = dsn
+        self._pooled = pooled          # si True, close() devuelve la conexión al pool
+        self._usada = time.monotonic()
         self._con = psycopg.connect(dsn, autocommit=False, row_factory=_fila_factory)
 
     # `con.row_factory = ...` de db.py se ignora (ya lo fija psycopg)
@@ -211,7 +215,66 @@ class ConexionPG:
         self._con.rollback()
 
     def close(self):
+        if self._pooled and _pool_devolver(self):
+            return
         self._con.close()
+
+    def _cerrar_real(self):
+        try:
+            self._con.close()
+        except Exception:
+            pass
+
+    def _sano(self) -> bool:
+        """La conexión sigue viva y utilizable."""
+        if getattr(self._con, "closed", False):
+            return False
+        try:
+            self._con.rollback()                       # descarta estado de la request previa
+            if time.monotonic() - self._usada > 240:   # ociosa: Neon pudo cortarla
+                self._con.execute("SELECT 1")
+                self._con.rollback()
+            return True
+        except Exception:
+            return False
+
+
+# ---------------------------------------------------------------- pool PostgreSQL
+# Reusar conexiones evita repetir el handshake TLS+auth (caro con una base remota
+# como Neon). Pool chico por DSN; el resto se cierra de verdad.
+_POOL: dict[str, list["ConexionPG"]] = {}
+_POOL_LOCK = threading.Lock()
+_POOL_MAX = int(os.environ.get("ARANDUKA_POOL_MAX", "8"))
+
+
+def _pool_tomar(dsn: str) -> "ConexionPG | None":
+    while True:
+        with _POOL_LOCK:
+            libres = _POOL.get(dsn)
+            con = libres.pop() if libres else None
+        if con is None:
+            return None
+        if con._sano():
+            con._usada = time.monotonic()
+            return con
+        con._cerrar_real()          # estaba muerta: probar con la siguiente
+
+
+def _pool_devolver(con: "ConexionPG") -> bool:
+    if getattr(con._con, "closed", False):
+        return False
+    try:
+        con._con.rollback()          # cierra cualquier transacción abierta
+    except Exception:
+        con._cerrar_real()
+        return False
+    with _POOL_LOCK:
+        libres = _POOL.setdefault(con._dsn, [])
+        if len(libres) >= _POOL_MAX:
+            return False
+        con._usada = time.monotonic()
+        libres.append(con)
+    return True
 
 
 # ---------------------------------------------------------------- conexión
@@ -231,7 +294,7 @@ def conectar(ruta: str | os.PathLike | None = None):
     """
     dsn = url_postgres()
     if dsn and ruta is None:
-        return ConexionPG(dsn)
+        return _pool_tomar(dsn) or ConexionPG(dsn, pooled=True)
     return _conectar_sqlite(Path(ruta) if ruta is not None else ruta_db())
 
 
@@ -268,7 +331,7 @@ def dsn_empresa(slug: str) -> str | None:
 def conectar_empresa(slug: str):
     dsn = dsn_empresa(slug)
     if dsn:
-        return ConexionPG(dsn)
+        return _pool_tomar(dsn) or ConexionPG(dsn, pooled=True)
     return _conectar_sqlite(RAIZ / "data" / "empresas" / f"{slug}.db")
 
 

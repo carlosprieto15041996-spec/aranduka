@@ -223,6 +223,10 @@
   .topbar .pill.btn.danger{font-weight:600}
   .topbar .pill.btn.danger:hover{border-color:var(--bad);color:var(--bad);background:var(--bad-soft)}
   .emp-list{display:flex;flex-direction:column;gap:8px;margin:6px 0 18px}
+  .emp-item{display:flex;gap:6px;align-items:stretch}
+  .emp-item .emp-row{flex:1}
+  .emp-del{border:1px solid var(--line);background:var(--panel2);border-radius:12px;padding:0 12px;cursor:pointer;font-size:14px;color:var(--muted);transition:border-color .12s,color .12s}
+  .emp-del:hover{border-color:var(--bad);color:var(--bad)}
   .emp-row{text-align:left;border:1px solid var(--line);background:var(--panel2);border-radius:12px;padding:11px 14px;cursor:pointer;display:flex;flex-direction:column;gap:2px;font-family:inherit;transition:border-color .12s}
   .emp-row:hover{border-color:var(--accent)}
   .emp-row.on{border-color:var(--accent);background:var(--accent-soft,rgba(91,75,230,.08))}
@@ -610,18 +614,23 @@ function renderShell(){
   if(CFG.multiempresa && EMPRESA){
     eb.style.display = "";
     document.getElementById("emp-lbl").textContent = EMP_NOMBRE || EMPRESA;
-    eb.onclick = pantallaEmpresas;
+    eb.onclick = ()=>pantallaEmpresas();
   }
 }
 
 /* ---------------- multiempresa ---------------- */
 let EMP_NOMBRE = null;
 async function pantallaEmpresas(msg){
+  if(typeof msg !== "string") msg = "";
   let lista = [];
   try{ lista = await api("/empresas"); }catch(e){ lista = []; }
-  const filas = lista.map(e=>`<button class="emp-row${e.slug===EMPRESA?' on':''}" data-slug="${e.slug}" ${e.activa?'':'data-off'}>
-      <span class="emp-n">${e.nombre}</span>
-      <span class="emp-m">${e.ruc?('RUC '+e.ruc):'sin RUC'}${e.activa?'':' · archivada'}</span></button>`).join("");
+  const filas = lista.map(e=>`<div class="emp-item">
+      <button class="emp-row${e.slug===EMPRESA?' on':''}" data-slug="${e.slug}" ${e.activa?'':'data-off'}>
+        <span class="emp-n">${e.nombre}</span>
+        <span class="emp-m">${e.ruc?('RUC '+e.ruc):'sin RUC'}${e.activa?'':' · archivada'}</span>
+      </button>
+      <button class="emp-del" data-del="${e.slug}" title="Eliminar esta empresa y su base">🗑</button>
+    </div>`).join("");
   authShell(`
     <div class="mark">${MARK}</div>
     <h1>Elegí una empresa</h1>
@@ -640,6 +649,17 @@ async function pantallaEmpresas(msg){
     setEmpresa(b.dataset.slug);
     EMP_NOMBRE = b.querySelector(".emp-n").textContent;
     arrancar();
+  });
+  document.querySelectorAll(".emp-del").forEach(b=>b.onclick=()=>{
+    const slug = b.dataset.del;
+    confirmar(`¿Eliminar la empresa "${slug}" y TODA su contabilidad? No se puede deshacer.`,
+      "Sí, eliminar", async ()=>{
+        try{
+          await api("/empresas/"+encodeURIComponent(slug)+"?confirmar="+encodeURIComponent(slug), {method:"DELETE"});
+          if(EMPRESA===slug) setEmpresa(null);
+          pantallaEmpresas("Empresa eliminada.");
+        }catch(err){ pantallaEmpresas(String(err.message||err).replace(/^\d+\s*/,"")); }
+      });
   });
   const cx = document.getElementById("emp-cancel");
   if(cx) cx.onclick = (e)=>{ e.preventDefault(); arrancar(); };
