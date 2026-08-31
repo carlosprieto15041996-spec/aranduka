@@ -255,6 +255,17 @@
   .chk-tbl td[data-auto="0"]:hover .chk{background:var(--panel2)}
   .chk.auto{opacity:.45}
   .lk{background:none;border:0;color:var(--accent);cursor:pointer;font:inherit;font-weight:600;padding:0}
+  .avisos-list{display:flex;flex-direction:column;gap:6px;max-height:60vh;overflow:auto}
+  .aviso{text-align:left;border:1px solid var(--line);border-left-width:4px;border-radius:8px;padding:8px 11px;
+    background:var(--panel2);cursor:pointer;font:inherit;font-size:13px;transition:border-color .12s}
+  .aviso:hover{border-color:var(--accent)}
+  .aviso.a-crit{border-left-color:var(--bad)}
+  .aviso.a-warn{border-left-color:var(--warn,#c60)}
+  .aviso.a-mut{border-left-color:var(--line)}
+  #avisos-btn.danger{border-color:var(--bad);color:var(--bad);font-weight:600}
+  .aviso-banner{width:100%;text-align:left;border:1px solid var(--warn,#c60);border-radius:10px;padding:10px 13px;
+    background:var(--warn-soft,rgba(200,100,0,.08));color:inherit;cursor:pointer;font:inherit;font-size:13px;margin:2px 0 8px}
+  .aviso-banner.crit{border-color:var(--bad);background:var(--bad-soft,rgba(200,40,40,.08))}
   .emp-row{text-align:left;border:1px solid var(--line);background:var(--panel2);border-radius:12px;padding:11px 14px;cursor:pointer;display:flex;flex-direction:column;gap:2px;font-family:inherit;transition:border-color .12s}
   .emp-row:hover{border-color:var(--accent)}
   .emp-row.on{border-color:var(--accent);background:var(--accent-soft,rgba(91,75,230,.08))}
@@ -625,6 +636,7 @@ function renderShell(){
           <button class="pill btn" id="emp-btn" title="Cambiar de empresa" style="display:none">🏢 <span id="emp-lbl">—</span> ▾</button>
           <span class="sp"></span>
           <span class="pill btn" id="cmdk-btn" title="Buscar sección">🔎 Ir a… <kbd>Ctrl K</kbd></span>
+          <button class="pill btn" id="avisos-btn" title="Vencimientos" style="display:none">🔔 <span id="avisos-n">0</span></button>
           <span class="pill" id="pill-pais">—</span>
           <span class="pill" id="pill-fecha">—</span>
           <button class="pill btn danger" id="logout-btn" title="Cerrar sesión y volver al inicio">⏻ Salir</button>
@@ -653,6 +665,38 @@ function renderShell(){
     document.getElementById("emp-lbl").textContent = EMP_NOMBRE || EMPRESA;
     eb.onclick = ()=>pantallaEmpresas();
   }
+  if(CFG.multiempresa){
+    document.getElementById("avisos-btn").onclick = panelAvisos;
+    cargarAvisos();
+  }
+}
+
+let AVISOS = null;
+async function cargarAvisos(){
+  try{ AVISOS = await api("/estudio/avisos"); }catch(e){ return; }
+  const b = document.getElementById("avisos-btn"), n = document.getElementById("avisos-n");
+  if(!b) return;
+  b.style.display = AVISOS.total ? "" : "none";
+  n.textContent = AVISOS.total;
+  b.classList.toggle("danger", AVISOS.criticos > 0);
+}
+function panelAvisos(){
+  const a = AVISOS || {avisos:[], total:0};
+  const U = {3:"crit", 2:"warn", 1:"mut"};
+  const filas = a.avisos.map(x=>`<button class="aviso a-${U[x.urgencia]}" data-slug="${x.slug}">
+    <b>${x.cliente}</b> — ${x.texto}${x.fecha?` <span class="muted">· ${x.fecha}</span>`:""}</button>`).join("");
+  const m = el(`<div class="modal-bg"><div class="modal" style="max-width:520px">
+    <h3>Vencimientos y pendientes (${a.total})</h3>
+    <div class="avisos-list">${filas||'<p class="muted">Sin avisos. Todo al día. ✓</p>'}</div>
+    <div style="text-align:right;margin-top:10px"><button class="gh" id="av-cerrar">Cerrar</button></div>
+  </div></div>`);
+  document.body.appendChild(m);
+  m.querySelector("#av-cerrar").onclick = ()=>m.remove();
+  m.onclick = (e)=>{ if(e.target===m) m.remove(); };
+  m.querySelectorAll(".aviso").forEach(btn=>btn.onclick=()=>{
+    m.remove();
+    if(btn.dataset.slug && btn.dataset.slug!==EMPRESA){ setEmpresa(btn.dataset.slug); EMP_NOMBRE=null; arrancar(); }
+  });
 }
 
 /* ---------------- multiempresa ---------------- */
@@ -681,6 +725,7 @@ async function pantallaEmpresas(msg, editar){
     <h1>${ed?"Editar ficha":"Elegí una empresa"}</h1>
     <p>${ed?"Datos del cliente "+ed.nombre:"Cada cliente del estudio tiene su contabilidad separada."}</p>
     <div class="err" id="err" style="${msg?'display:block':''}">${msg||""}</div>
+    ${ed?"":'<div id="avisos-banner"></div>'}
     ${ed?"":`<div class="estudio-acc">
       ${lista.length?'<button class="gh" id="ver-tablero">📊 Tablero del estudio</button><button class="gh" id="ver-checklist">✅ Checklist mensual</button><button class="gh" id="ver-honorarios">💰 Honorarios</button>':""}
       <button class="gh" id="act-padron">🔄 Actualizar padrón RUC</button>
@@ -720,6 +765,15 @@ async function pantallaEmpresas(msg, editar){
         }catch(err){ pantallaEmpresas(String(err.message||err).replace(/^\d+\s*/,"")); }
       });
   });
+  const banner = document.getElementById("avisos-banner");
+  if(banner && lista.length) (async ()=>{
+    let a; try{ a = await api("/estudio/avisos"); }catch(e){ return; }
+    AVISOS = a;
+    if(!a.total) return;
+    banner.innerHTML = `<button class="aviso-banner ${a.criticos?'crit':'warn'}">
+      🔔 <b>${a.total}</b> vencimiento(s) o pendiente(s)${a.criticos?` · <b>${a.criticos} crítico(s)</b>`:""} — ver</button>`;
+    banner.querySelector("button").onclick = panelAvisos;
+  })();
   const vt = document.getElementById("ver-tablero");
   if(vt) vt.onclick = tableroEstudio;
   const vh = document.getElementById("ver-honorarios");
@@ -1576,6 +1630,8 @@ async function viewFE(view){
         ${inp("fe_ruc","RUC","(sin dígito verificador)")}
         ${inp("fe_dv","Dígito verificador")}
         ${inp("fe_timbrado","Timbrado")}
+        <div class="fe-field"><label for="fe-fe_timbrado_vence">Vencimiento del timbrado</label>
+          <input id="fe-fe_timbrado_vence" type="date" value="${par.fe_timbrado_vence||''}"></div>
         ${inp("fe_establecimiento","Establecimiento")}
         ${inp("fe_punto","Punto de expedición")}
         ${sel("fe_tipo_contribuyente","Tipo de contribuyente",[["1","1 · Persona física"],["2","2 · Persona jurídica"]])}
@@ -1597,8 +1653,8 @@ async function viewFE(view){
     : '<p class="muted">Sin documentos electrónicos. Se generan al facturar una venta o desde una integración.</p>') + "</div>";
 
   document.getElementById("fe-guardar").onclick = async ()=>{
-    const claves = ["fe_razon_social","fe_ruc","fe_dv","fe_timbrado","fe_establecimiento",
-      "fe_punto","fe_tipo_contribuyente","fe_ambiente","fe_csc","fe_id_csc"];
+    const claves = ["fe_razon_social","fe_ruc","fe_dv","fe_timbrado","fe_timbrado_vence",
+      "fe_establecimiento","fe_punto","fe_tipo_contribuyente","fe_ambiente","fe_csc","fe_id_csc"];
     try{
       for(const k of claves){
         const v = document.getElementById("fe-"+k).value.trim();

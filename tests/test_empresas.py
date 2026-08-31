@@ -146,6 +146,22 @@ def test_checklist_mensual(control):
     assert b["hecho"] is True and b["nota"] == "conciliado con extracto"
 
 
+def test_avisos_vencimientos(control):
+    from contabilidad import estudio, honorarios
+    e = empresas.crear(control, "Aurora SA", "80017726-6")   # RUC term. 6 -> IVA vence día 19
+    honorarios.plan_set(control, e["slug"], 1_000_000)
+
+    a = estudio.avisos(control, hoy="2026-09-25")   # IVA de agosto ya vencido
+    tipos = {x["tipo"] for x in a["avisos"]}
+    assert "iva_vencido" in tipos and a["criticos"] >= 1
+    assert "honorario_sin_generar" in tipos
+
+    # si se marca el IVA como presentado, deja de avisar
+    estudio.checklist_set(control, e["slug"], "2026-08", "iva", True)
+    a2 = estudio.avisos(control, hoy="2026-09-25")
+    assert not any(x["tipo"] == "iva_vencido" for x in a2["avisos"])
+
+
 def test_eliminar_borra_la_base(control):
     import contabilidad.db as _db
     e = empresas.crear(control, "Temporal")

@@ -41,6 +41,7 @@ DEFAULTS: dict[str, str] = {
     "fe_ambiente": "test",               # test | produccion
     "fe_csc": "",                        # Código de Seguridad del Contribuyente (lo entrega la SET)
     "fe_id_csc": "0001",                 # identificador del CSC
+    "fe_timbrado_vence": "",             # fecha de vencimiento del timbrado (AAAA-MM-DD)
     # --- seguridad ---
     "seguridad_activa": "0",             # 1 = la API exige sesión y permisos por rol
     # --- consulta de padrón RUC (DNIT) ---

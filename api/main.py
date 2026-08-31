@@ -930,6 +930,16 @@ def estudio_checklist(periodo: Optional[str] = None):
         con.close()
 
 
+@app.get("/estudio/avisos")
+def estudio_avisos(dias: int = 7):
+    from contabilidad import estudio as estudio_mod
+    con = db_control()
+    try:
+        return estudio_mod.avisos(con, dias_aviso=dias)
+    finally:
+        con.close()
+
+
 class TareaMesIn(BaseModel):
     periodo: str
     clave: str

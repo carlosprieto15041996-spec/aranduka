@@ -210,3 +210,103 @@ def checklist_set(con_control, slug, periodo, clave, hecho, nota=None, usuario="
     auditar(con_control, "checklist", "tarea_mes", f"{slug}/{periodo}/{clave}",
             "hecho" if hecho else "pendiente", usuario)
     con_control.commit()
+
+
+# --------------------------------------------------------------- avisos de vencimiento
+def _mes_anterior(periodo: str) -> str:
+    anio, mes = int(periodo[:4]), int(periodo[5:7])
+    mes -= 1
+    if mes < 1:
+        mes, anio = 12, anio - 1
+    return f"{anio:04d}-{mes:02d}"
+
+
+def avisos(con_control, hoy: str | None = None, dias_aviso: int = 7) -> dict:
+    """Recorre todos los clientes activos y arma la lista de avisos de vencimiento:
+    IVA (por vencer / vencido), honorarios pendientes, cierre del ejercicio, timbrado.
+    """
+    from . import empresas as _emp
+    hoy = hoy or date.today().isoformat()
+    hoy_d = date.fromisoformat(hoy)
+    per_actual = hoy[:7]
+    per_iva = _mes_anterior(per_actual)   # el IVA que se declara ahora es el del mes pasado
+
+    # tareas marcadas como hechas (para no avisar de lo ya presentado)
+    hechas = set()
+    for r in con_control.execute(
+            "SELECT empresa_slug, clave FROM tarea_mes WHERE hecho=1 AND periodo=?", (per_iva,)):
+        hechas.add((r["empresa_slug"], r["clave"]))
+
+    out = []
+    for emp in _emp.listar(con_control):
+        if not emp.get("activa"):
+            continue
+        slug, nombre = emp["slug"], emp["nombre"]
+
+        # --- IVA ---
+        if (emp.get("regimen_iva") or "general") != "ninguno":
+            v = vencimiento_set(emp.get("ruc"), per_iva)
+            if v:
+                dias = (date.fromisoformat(v) - hoy_d).days
+                presentado = (slug, "iva") in hechas
+                if not presentado and dias < 0:
+                    out.append({"slug": slug, "cliente": nombre, "tipo": "iva_vencido",
+                                "urgencia": 3, "fecha": v,
+                                "texto": f"IVA de {per_iva} VENCIDO ({-dias} día(s))"})
+                elif not presentado and 0 <= dias <= dias_aviso:
+                    out.append({"slug": slug, "cliente": nombre, "tipo": "iva_por_vencer",
+                                "urgencia": 2, "fecha": v,
+                                "texto": f"IVA de {per_iva} vence en {dias} día(s) ({v})"})
+
+        # --- honorarios del mes ---
+        h = con_control.execute(
+            "SELECT emitido, pagado FROM honorario WHERE empresa_slug=? AND periodo=?",
+            (slug, per_actual)).fetchone()
+        plan = con_control.execute(
+            "SELECT monto FROM honorario_plan WHERE empresa_slug=?", (slug,)).fetchone()
+        if plan and plan["monto"] > 0:
+            if not h:
+                out.append({"slug": slug, "cliente": nombre, "tipo": "honorario_sin_generar",
+                            "urgencia": 1, "fecha": None,
+                            "texto": f"Honorario de {per_actual} sin generar"})
+            elif not h["pagado"]:
+                out.append({"slug": slug, "cliente": nombre, "tipo": "honorario_impago",
+                            "urgencia": 1, "fecha": None,
+                            "texto": f"Honorario de {per_actual} sin cobrar"})
+
+        # --- cierre del ejercicio + timbrado (requieren abrir la base del cliente) ---
+        try:
+            c = conectar_empresa(slug)
+            try:
+                inicializar(c)
+                mc = int(emp.get("mes_cierre") or 12)
+                if hoy_d.month == (mc % 12) + 1:   # el mes siguiente al cierre
+                    anio_cierre = hoy_d.year if mc != 12 else hoy_d.year - 1
+                    r = c.execute("SELECT cerrado FROM ejercicio WHERE anio=?", (anio_cierre,)).fetchone()
+                    if r and not r["cerrado"]:
+                        out.append({"slug": slug, "cliente": nombre, "tipo": "cierre_pendiente",
+                                    "urgencia": 2, "fecha": None,
+                                    "texto": f"Cierre del ejercicio {anio_cierre} pendiente"})
+                vto = config.get(c, "fe_timbrado_vence", "")
+                if vto:
+                    try:
+                        d = (date.fromisoformat(vto) - hoy_d).days
+                        if d < 0:
+                            out.append({"slug": slug, "cliente": nombre, "tipo": "timbrado_vencido",
+                                        "urgencia": 3, "fecha": vto,
+                                        "texto": f"Timbrado VENCIDO el {vto}"})
+                        elif d <= 30:
+                            out.append({"slug": slug, "cliente": nombre, "tipo": "timbrado_por_vencer",
+                                        "urgencia": 2, "fecha": vto,
+                                        "texto": f"Timbrado vence en {d} día(s) ({vto})"})
+                    except ValueError:
+                        pass
+            finally:
+                c.close()
+        except Exception:
+            pass
+
+    out.sort(key=lambda a: (-a["urgencia"], a["fecha"] or "9999"))
+    return {"hoy": hoy, "total": len(out),
+            "criticos": sum(1 for a in out if a["urgencia"] == 3),
+            "avisos": out}
