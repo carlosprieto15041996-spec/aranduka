@@ -113,3 +113,19 @@ def test_irp_contribuyente_override(con):
         con, 2026, ingresos_trabajo=40_000_000, gastos_deducibles=0, aporte_ips=0)
     assert r["impuesto_trabajo"] == 3_200_000
     assert r["es_contribuyente"] is False        # 40M < umbral 80M
+
+
+def test_ire_anual(con):
+    asientos.registrar(con, "2026-05-10", "Ventas del ejercicio",
+                       [asientos.Linea("1000", debe=500_000_000),
+                        asientos.Linea("7000", haber=500_000_000)])
+    asientos.registrar(con, "2026-07-10", "Gastos operativos",
+                       [asientos.Linea("6400", debe=380_000_000),
+                        asientos.Linea("1000", haber=380_000_000)])
+    r = liquidaciones.liquidacion_ire(con, 2026, ajustes_no_deducibles=20_000_000,
+                                      anticipos=5_000_000)
+    assert r["resultado_contable"] == 120_000_000
+    assert r["renta_neta_imponible"] == 140_000_000       # 120 + 20 no deducibles
+    assert r["impuesto_liquidado"] == 14_000_000          # 10%
+    assert r["saldo"] == 9_000_000 and r["resultado"] == "A PAGAR"
+    assert r["formulario"] == "500"

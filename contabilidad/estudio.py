@@ -119,3 +119,94 @@ def tablero(con_control, periodo: str | None = None, hoy: str | None = None) -> 
             for c in clientes if (c.get("iva") or {}).get("resultado") == "A PAGAR"), 2),
     }
     return {"periodo": periodo, "hoy": hoy, "resumen": resumen, "clientes": clientes}
+
+
+# --------------------------------------------------------------- checklist mensual
+# (clave, etiqueta, auto): auto=True lo detecta el sistema, False es manual.
+CHECKLIST_ITEMS = [
+    ("ventas", "Cargó ventas", True),
+    ("compras", "Cargó compras", True),
+    ("banco", "Concilió banco", False),
+    ("iva", "Presentó IVA (Marangatú)", False),
+    ("nomina", "Cargó nómina", True),
+    ("honorario", "Facturó honorarios", True),
+    ("cierre", "Cerró el mes", True),
+]
+
+
+def _auto_estado(c, emp, periodo, clave, con_control):
+    """True/False si el item `clave` se puede detectar solo; None si es manual."""
+    d, h = _rango_periodo(periodo)
+    try:
+        if clave == "ventas":
+            return c.execute("SELECT 1 FROM factura WHERE tipo='VENTA' AND fecha BETWEEN ? AND ? LIMIT 1",
+                             (d, h)).fetchone() is not None
+        if clave == "compras":
+            return c.execute("SELECT 1 FROM factura WHERE tipo='COMPRA' AND fecha BETWEEN ? AND ? LIMIT 1",
+                             (d, h)).fetchone() is not None
+        if clave == "nomina":
+            return c.execute("SELECT 1 FROM nomina WHERE tipo='MENSUAL' AND estado!='ANULADA' "
+                             "AND periodo=? LIMIT 1", (periodo,)).fetchone() is not None
+        if clave == "cierre":
+            anio = int(periodo[:4])
+            r = c.execute("SELECT cerrado FROM ejercicio WHERE anio=?", (anio,)).fetchone()
+            return bool(r and r["cerrado"])
+        if clave == "honorario":
+            r = con_control.execute("SELECT emitido FROM honorario WHERE empresa_slug=? AND periodo=?",
+                                    (emp["slug"], periodo)).fetchone()
+            return bool(r and r["emitido"])
+    except Exception:
+        return None
+    return None
+
+
+def checklist(con_control, periodo: str | None = None) -> dict:
+    from . import empresas as _emp
+    periodo = periodo or date.today().isoformat()[:7]
+    manual = {}
+    for r in con_control.execute(
+            "SELECT empresa_slug, clave, hecho, nota FROM tarea_mes WHERE periodo=?", (periodo,)):
+        manual[(r["empresa_slug"], r["clave"])] = (bool(r["hecho"]), r["nota"])
+
+    clientes = []
+    for emp in _emp.listar(con_control):
+        if not emp.get("activa"):
+            continue
+        items = []
+        try:
+            c = conectar_empresa(emp["slug"])
+            try:
+                inicializar(c)
+                for clave, label, auto in CHECKLIST_ITEMS:
+                    a = _auto_estado(c, emp, periodo, clave, con_control) if auto else None
+                    m = manual.get((emp["slug"], clave))
+                    hecho = a if a is not None else (m[0] if m else False)
+                    items.append({"clave": clave, "label": label, "auto": auto,
+                                  "hecho": bool(hecho),
+                                  "nota": (m[1] if m else None)})
+            finally:
+                c.close()
+        except Exception:
+            for clave, label, auto in CHECKLIST_ITEMS:
+                items.append({"clave": clave, "label": label, "auto": auto, "hecho": False, "nota": None})
+        clientes.append({"slug": emp["slug"], "nombre": emp["nombre"],
+                         "items": items,
+                         "hechos": sum(1 for i in items if i["hecho"]),
+                         "total": len(items)})
+    return {"periodo": periodo, "items": [{"clave": k, "label": l, "auto": a}
+                                          for k, l, a in CHECKLIST_ITEMS],
+            "clientes": clientes}
+
+
+def checklist_set(con_control, slug, periodo, clave, hecho, nota=None, usuario="sistema"):
+    from .db import auditar
+    con_control.execute(
+        "INSERT INTO tarea_mes (empresa_slug, periodo, clave, hecho, hecho_en, nota) "
+        "VALUES (?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(empresa_slug, periodo, clave) DO UPDATE SET hecho=excluded.hecho, "
+        "hecho_en=excluded.hecho_en, nota=excluded.nota",
+        (slug, periodo, clave, int(bool(hecho)),
+         date.today().isoformat() if hecho else None, nota))
+    auditar(con_control, "checklist", "tarea_mes", f"{slug}/{periodo}/{clave}",
+            "hecho" if hecho else "pendiente", usuario)
+    con_control.commit()

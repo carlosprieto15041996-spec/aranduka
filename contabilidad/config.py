@@ -26,6 +26,9 @@ DEFAULTS: dict[str, str] = {
     # --- IRP (renta personal, Ley 6380) — para clientes persona física ---
     "py_irp_umbral": "80000000",         # ingreso bruto anual desde el que se es contribuyente
     "py_irp_capital_tasa": "0.08",       # tasa de las rentas y ganancias de capital
+    # --- IRE (renta empresarial, Ley 6380) — para clientes persona jurídica ---
+    "py_ire_tasa": "0.10",               # tasa del IRE general
+    "py_ire_simple_umbral": "2000000000",  # ingreso anual máx. para IRE SIMPLE
     # --- facturación electrónica (SIFEN) — completar con los datos reales del emisor ---
     "fe_ruc": "80000000",               # RUC del emisor sin DV
     "fe_dv": "0",

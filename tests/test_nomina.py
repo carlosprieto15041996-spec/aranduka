@@ -122,6 +122,21 @@ def test_aguinaldo_un_doceavo(con):
     assert movs["6410"][0] == 3_600_000 and movs["4650"][1] == 3_600_000
 
 
+def test_aguinaldo_masivo(con):
+    e1 = nomina.crear_empleado(con, "Ana", 3_000_000)
+    e2 = nomina.crear_empleado(con, "Beto", 4_800_000)
+    for m in range(1, 13):
+        nomina.calcular(con, e1, f"2026-{m:02d}", f"2026-{m:02d}-28")
+        nomina.calcular(con, e2, f"2026-{m:02d}", f"2026-{m:02d}-28")
+    pre = nomina.resumen_aguinaldo(con, 2026)
+    assert pre["pendientes"] == 2 and pre["total"] == 3_000_000 + 4_800_000
+    r = nomina.generar_aguinaldos(con, 2026, "2026-12-20")
+    assert r["creados"] == 2
+    assert nomina.generar_aguinaldos(con, 2026, "2026-12-20")["creados"] == 0   # idempotente
+    post = nomina.resumen_aguinaldo(con, 2026)
+    assert post["pendientes"] == 0 and all(x["generado"] for x in post["empleados"])
+
+
 def test_planilla_ips_y_libro_sueldos(con):
     e1 = nomina.crear_empleado(con, "Emp Uno", 3_000_000)
     e2 = nomina.crear_empleado(con, "Emp Dos", 4_000_000)

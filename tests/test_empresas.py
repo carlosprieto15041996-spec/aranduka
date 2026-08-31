@@ -126,6 +126,26 @@ def test_vencimiento_set():
     assert vencimiento_set(None, "2026-03") is None
 
 
+def test_checklist_mensual(control):
+    from contabilidad import estudio, asientos
+    e = empresas.crear(control, "Aurora SA")
+    ca = conectar_empresa(e["slug"])
+    asientos.registrar(ca, "2026-08-05", "venta", [asientos.Linea("1000", debe=100), asientos.Linea("7000", haber=100)])
+    ca.close()
+
+    d = estudio.checklist(control, "2026-08")
+    fila = next(c for c in d["clientes"] if c["slug"] == e["slug"])
+    items = {i["clave"]: i for i in fila["items"]}
+    assert items["ventas"]["auto"] is True
+    assert items["banco"]["hecho"] is False and items["banco"]["auto"] is False
+
+    estudio.checklist_set(control, e["slug"], "2026-08", "banco", True, "conciliado con extracto")
+    d2 = estudio.checklist(control, "2026-08")
+    fila2 = next(c for c in d2["clientes"] if c["slug"] == e["slug"])
+    b = next(i for i in fila2["items"] if i["clave"] == "banco")
+    assert b["hecho"] is True and b["nota"] == "conciliado con extracto"
+
+
 def test_eliminar_borra_la_base(control):
     import contabilidad.db as _db
     e = empresas.crear(control, "Temporal")

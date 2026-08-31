@@ -277,3 +277,68 @@ def liquidacion_irp_contribuyente(
         "resultado": "A PAGAR" if saldo > 0 else ("A FAVOR" if saldo < 0 else "SIN IMPUESTO"),
         "formulario": "515",
     }
+
+
+# ------------------------------------------------------------ IRE anual (empresas)
+def liquidacion_ire(con: sqlite3.Connection, anio: int, *,
+                    ajustes_no_deducibles: float = 0.0, ingresos_no_gravados: float = 0.0,
+                    anticipos: float = 0.0, retenciones_sufridas: float | None = None,
+                    regimen: str = "ire_general") -> dict:
+    """Liquidación anual del IRE para un cliente **persona jurídica** (formulario 500).
+
+    renta neta imponible = resultado contable antes de impuesto
+                           + gastos no deducibles  − ingresos no gravados
+    impuesto = renta neta imponible × tasa (10 % general)
+
+    Es una **estimación**. Los ajustes fiscales (no deducibles, límites, provisiones)
+    los define el contador; acá se cargan como un total.
+    """
+    from . import config, reportes
+    d, h = f"{anio}-01-01", f"{anio}-12-31"
+    er = reportes.estado_resultados(con, d, h)
+    resultado_contable = er["resultado"]
+
+    if retenciones_sufridas is None:
+        try:
+            from . import retenciones as _ret
+            filas = _ret.listar(con, sentido="SUFRIDA", desde=d, hasta=h)
+            retenciones_sufridas = sum(
+                f["importe"] for f in filas
+                if f["tipo"] == "RENTA" and f["estado"] == "REGISTRADA")
+        except Exception:
+            retenciones_sufridas = 0.0
+
+    renta_imponible = round(resultado_contable + (ajustes_no_deducibles or 0)
+                            - (ingresos_no_gravados or 0), 2)
+    base = max(0.0, renta_imponible)
+    tasa = config.get_float(con, "py_ire_tasa", 0.10)
+    impuesto = _g(con, base * tasa)
+
+    creditos = round((anticipos or 0) + (retenciones_sufridas or 0), 2)
+    saldo = round(impuesto - creditos)
+    umbral_simple = config.get_float(con, "py_ire_simple_umbral", 2_000_000_000)
+
+    return {
+        "anio": anio,
+        "contribuyente": config.get(con, "fe_razon_social", ""),
+        "ruc": config.get(con, "fe_ruc", ""),
+        "regimen": regimen,
+        "tasa": tasa,
+        "ingresos": _g(con, er["total_ingresos"]),
+        "gastos": _g(con, er["total_gastos"]),
+        "resultado_contable": _g(con, resultado_contable),
+        "ajustes_no_deducibles": _g(con, ajustes_no_deducibles or 0),
+        "ingresos_no_gravados": _g(con, ingresos_no_gravados or 0),
+        "renta_neta_imponible": _g(con, renta_imponible),
+        "impuesto_liquidado": impuesto,
+        "creditos": {
+            "anticipos": _g(con, anticipos or 0),
+            "retenciones_sufridas": _g(con, retenciones_sufridas or 0),
+            "total": _g(con, creditos),
+        },
+        "saldo": abs(saldo),
+        "resultado": "A PAGAR" if saldo > 0 else ("A FAVOR" if saldo < 0 else "SIN IMPUESTO"),
+        "supera_umbral_simple": er["total_ingresos"] > umbral_simple,
+        "umbral_simple": _g(con, umbral_simple),
+        "formulario": "500",
+    }

@@ -226,6 +226,40 @@ def calcular_aguinaldo(con: sqlite3.Connection, empleado_id: int, anio: int,
     return nomina_id
 
 
+def resumen_aguinaldo(con: sqlite3.Connection, anio: int) -> dict:
+    """Vista previa del aguinaldo del año: base devengada y 1/12 por empleado,
+    sin crear nada. Marca cuáles ya están generados."""
+    periodo = f"{anio}-AGUINALDO"
+    filas = []
+    total = 0
+    for e in listar_empleados(con, solo_activos=True):
+        base = con.execute(
+            "SELECT COALESCE(SUM(total_devengado), 0) AS s FROM nomina "
+            "WHERE empleado_id = ? AND tipo = 'MENSUAL' AND estado != 'ANULADA' "
+            "AND periodo LIKE ?", (e["id"], f"{anio}-%")).fetchone()["s"]
+        imp = int(round(base / 12))
+        ya = con.execute("SELECT 1 FROM nomina WHERE empleado_id = ? AND periodo = ?",
+                         (e["id"], periodo)).fetchone() is not None
+        total += imp
+        filas.append({"empleado_id": e["id"], "nombre": e["nombre"],
+                      "base_anual": int(base), "aguinaldo": imp, "generado": ya})
+    return {"anio": anio, "empleados": filas, "total": total,
+            "pendientes": sum(1 for f in filas if not f["generado"] and f["aguinaldo"] > 0)}
+
+
+def generar_aguinaldos(con: sqlite3.Connection, anio: int, fecha_pago: str,
+                       usuario: str = "sistema") -> dict:
+    """Genera el aguinaldo de todos los empleados activos que aún no lo tienen."""
+    creados, omitidos = 0, 0
+    for e in listar_empleados(con, solo_activos=True):
+        try:
+            calcular_aguinaldo(con, e["id"], anio, fecha_pago, usuario=usuario)
+            creados += 1
+        except ErrorNomina:
+            omitidos += 1
+    return {"anio": anio, "creados": creados, "omitidos": omitidos}
+
+
 # ------------------------------------------------------------- reportes
 def libro_sueldos(con: sqlite3.Connection, periodo: str) -> dict:
     filas = [dict(r) for r in con.execute(

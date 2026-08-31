@@ -91,6 +91,8 @@ _PERMISOS_RUTA = [
     ("POST", r"/bancos/\d+/importar$", "banco.conciliar"),
     ("POST", r"/productos", "inventario.entrada"),
     ("POST", r"/empleados/\d+/vacaciones$", "nomina.contabilizar"),
+    ("POST", r"/empleados/\d+/aguinaldo$", "nomina.calcular"),
+    ("POST", r"/aguinaldos/generar$", "nomina.calcular"),
     ("POST", r"/empleados/\d+/liquidacion$", "nomina.contabilizar"),
     ("POST", r"/liquidaciones/\d+/contabilizar$", "nomina.contabilizar"),
     ("POST", r"/empleados", "empleado.gestionar"),
@@ -918,6 +920,34 @@ def estudio_tablero(periodo: Optional[str] = None):
         con.close()
 
 
+@app.get("/estudio/checklist")
+def estudio_checklist(periodo: Optional[str] = None):
+    from contabilidad import estudio as estudio_mod
+    con = db_control()
+    try:
+        return estudio_mod.checklist(con, periodo)
+    finally:
+        con.close()
+
+
+class TareaMesIn(BaseModel):
+    periodo: str
+    clave: str
+    hecho: bool
+    nota: Optional[str] = None
+
+
+@app.put("/estudio/checklist/{slug}")
+def estudio_checklist_set(slug: str, t: TareaMesIn):
+    from contabilidad import estudio as estudio_mod
+    con = db_control()
+    try:
+        estudio_mod.checklist_set(con, slug, t.periodo, t.clave, t.hecho, t.nota)
+        return {"ok": True}
+    finally:
+        con.close()
+
+
 # ---------- honorarios del estudio ----------
 class HonorarioPlanIn(BaseModel):
     monto: float
@@ -1188,6 +1218,24 @@ def aguinaldo_ep(empleado_id: int, anio: int, fecha_pago: str):
         return nomina.recibo(con, nid)
     except ErrorNomina as ex:
         raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.get("/aguinaldos/{anio}")
+def aguinaldos_resumen(anio: int):
+    con = db()
+    try:
+        return nomina.resumen_aguinaldo(con, anio)
+    finally:
+        con.close()
+
+
+@app.post("/aguinaldos/generar")
+def aguinaldos_generar(anio: int, fecha_pago: str):
+    con = db()
+    try:
+        return nomina.generar_aguinaldos(con, anio, fecha_pago)
     finally:
         con.close()
 
@@ -1992,6 +2040,24 @@ def irp_anual(empleado_id: int, anio: int, gastos_deducibles: float = 0):
                                                    gastos_deducibles=gastos_deducibles)
     except ErrorLiquidacion as e:
         raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/ire/{anio}")
+def ire_contribuyente(anio: int,
+                      ajustes_no_deducibles: float = 0.0,
+                      ingresos_no_gravados: float = 0.0,
+                      anticipos: float = 0.0,
+                      retenciones_sufridas: Optional[float] = None,
+                      regimen: str = "ire_general"):
+    """Liquidación anual de IRE del cliente persona jurídica (formulario 500)."""
+    con = db()
+    try:
+        return liquidaciones.liquidacion_ire(
+            con, anio, ajustes_no_deducibles=ajustes_no_deducibles,
+            ingresos_no_gravados=ingresos_no_gravados, anticipos=anticipos,
+            retenciones_sufridas=retenciones_sufridas, regimen=regimen)
     finally:
         con.close()
 

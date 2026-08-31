@@ -530,6 +530,17 @@ CREATE TABLE IF NOT EXISTS honorario_plan (
     moneda       TEXT NOT NULL DEFAULT 'PYG',
     actualizado  TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- Checklist mensual del estudio: qué falta hacer de cada cliente cada mes.
+CREATE TABLE IF NOT EXISTS tarea_mes (
+    empresa_slug TEXT NOT NULL,
+    periodo      TEXT NOT NULL,             -- AAAA-MM
+    clave        TEXT NOT NULL,             -- ventas / compras / banco / iva / nomina / honorario / cierre
+    hecho        INTEGER NOT NULL DEFAULT 0,
+    hecho_en     TEXT,
+    nota         TEXT,
+    PRIMARY KEY (empresa_slug, periodo, clave)
+);
+
 CREATE TABLE IF NOT EXISTS honorario (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     empresa_slug  TEXT NOT NULL,

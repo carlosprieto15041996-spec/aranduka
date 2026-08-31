@@ -247,6 +247,14 @@
   .al-iva_a_pagar,.al-vence_pronto{border-color:var(--warn,#c60);color:var(--warn,#c60)}
   .al-vencido,.al-error{border-color:var(--bad);color:var(--bad)}
   .al-sin_movimientos{color:var(--muted)}
+  .chk-tbl td{text-align:center}
+  .chk-tbl td:first-child{text-align:left}
+  .chk{display:inline-block;width:22px;height:22px;line-height:22px;border-radius:6px;font-weight:700}
+  .chk.ok{background:var(--ok-soft,rgba(30,160,90,.14));color:var(--ok,#1a8)}
+  .chk-tbl td[data-auto="0"]{cursor:pointer}
+  .chk-tbl td[data-auto="0"]:hover .chk{background:var(--panel2)}
+  .chk.auto{opacity:.45}
+  .lk{background:none;border:0;color:var(--accent);cursor:pointer;font:inherit;font-weight:600;padding:0}
   .emp-row{text-align:left;border:1px solid var(--line);background:var(--panel2);border-radius:12px;padding:11px 14px;cursor:pointer;display:flex;flex-direction:column;gap:2px;font-family:inherit;transition:border-color .12s}
   .emp-row:hover{border-color:var(--accent)}
   .emp-row.on{border-color:var(--accent);background:var(--accent-soft,rgba(91,75,230,.08))}
@@ -674,7 +682,7 @@ async function pantallaEmpresas(msg, editar){
     <p>${ed?"Datos del cliente "+ed.nombre:"Cada cliente del estudio tiene su contabilidad separada."}</p>
     <div class="err" id="err" style="${msg?'display:block':''}">${msg||""}</div>
     ${ed?"":`<div class="estudio-acc">
-      ${lista.length?'<button class="gh" id="ver-tablero">📊 Tablero del estudio</button><button class="gh" id="ver-honorarios">💰 Honorarios</button>':""}
+      ${lista.length?'<button class="gh" id="ver-tablero">📊 Tablero del estudio</button><button class="gh" id="ver-checklist">✅ Checklist mensual</button><button class="gh" id="ver-honorarios">💰 Honorarios</button>':""}
       <button class="gh" id="act-padron">🔄 Actualizar padrón RUC</button>
     </div>
     <div class="muted" id="padron-estado" style="font-size:12px;margin:4px 0"></div>`}
@@ -716,6 +724,8 @@ async function pantallaEmpresas(msg, editar){
   if(vt) vt.onclick = tableroEstudio;
   const vh = document.getElementById("ver-honorarios");
   if(vh) vh.onclick = pantallaHonorarios;
+  const vc = document.getElementById("ver-checklist");
+  if(vc) vc.onclick = ()=>pantallaChecklist();
   const ap = document.getElementById("act-padron");
   if(ap) ap.onclick = ()=>confirmar(
     "Descargar el padrón de la DNIT (~2 millones de contribuyentes, unos minutos y ~300 MB en la base). ¿Seguir?",
@@ -817,6 +827,45 @@ async function pantallaHonorarios(){
 }
 function pantallaHonorarios2(periodo){ HON_PER = periodo; pantallaHonorarios(); }
 let HON_PER = null;
+
+let CHK_PER = null;
+async function pantallaChecklist(){
+  let d;
+  try{ d = await api("/estudio/checklist" + (CHK_PER?"?periodo="+CHK_PER:"")); }
+  catch(e){ return pantallaEmpresas(String(e.message||e).replace(/^\d+\s*/,"")); }
+  CHK_PER = d.periodo;
+  const cel = it => it.hecho
+    ? `<span class="chk ok" title="${it.auto?'detectado':'marcado'}">✓</span>`
+    : `<span class="chk${it.auto?' auto':''}" ${it.auto?'title="lo detecta el sistema"':'data-toggle="1"'}>○</span>`;
+  const head = d.items.map(i=>`<th title="${i.auto?'automático':'manual'}">${i.label}${i.auto?' ·':''}</th>`).join("");
+  const filas = d.clientes.map(c=>`<tr>
+    <td><button class="lk" data-slug="${c.slug}">${c.nombre}</button><br><span class="muted">${c.hechos}/${c.total}</span></td>
+    ${c.items.map(it=>`<td data-slug="${c.slug}" data-clave="${it.clave}" data-auto="${it.auto?1:0}" data-hecho="${it.hecho?1:0}">${cel(it)}</td>`).join("")}
+  </tr>`).join("");
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>Checklist mensual</h1>
+    <p>Período <input id="chk-per" value="${d.periodo}" size="8"> <button class="gh" id="chk-ver">Ver</button>
+      <span class="muted"> · las columnas con “·” se marcan solas</span></p>
+    <div class="err" id="err" style="display:none"></div>
+    <div style="overflow-x:auto"><table class="tbl-estudio chk-tbl">
+      <thead><tr><th>Cliente</th>${head}</tr></thead><tbody>${filas||'<tr><td>Sin clientes.</td></tr>'}</tbody>
+    </table></div>
+    <div class="login-foot"><a href="#" id="chk-volver">← Volver a empresas</a></div>`);
+  document.getElementById("chk-ver").onclick = ()=>{ CHK_PER = document.getElementById("chk-per").value; pantallaChecklist(); };
+  document.getElementById("chk-volver").onclick = (e)=>{ e.preventDefault(); pantallaEmpresas(); };
+  document.querySelectorAll(".chk-tbl .lk").forEach(b=>b.onclick=()=>{
+    setEmpresa(b.dataset.slug); EMP_NOMBRE = b.textContent; arrancar();
+  });
+  document.querySelectorAll('.chk-tbl td[data-auto="0"]').forEach(td=>td.onclick=async ()=>{
+    const nuevo = td.dataset.hecho === "1" ? false : true;
+    try{
+      await apiJson("/estudio/checklist/"+encodeURIComponent(td.dataset.slug),
+        {periodo: d.periodo, clave: td.dataset.clave, hecho: nuevo}, "PUT");
+      pantallaChecklist();
+    }catch(e){ showErr(e); }
+  });
+}
 
 async function tableroEstudio(){
   let t;
@@ -1433,10 +1482,12 @@ async function viewNomina(view){
       [{t:"CI",k:"ci"},{t:"Nombre",k:"nombre"},{t:"Cargo",k:"cargo"},
        {t:"Salario base",num:1,f:r=>num(r.salario_base)},
        {t:"IPS",f:r=>r.aporta_ips?"sí":"no"},{t:"IRP",f:r=>r.regimen_irp?"sí":"no"}], emp) + `</div>
+    <div id="agu"></div>
     <div class="row"><label>Período <input id="n-per" value="${per}" size="8"></label>
       <button class="gh" id="n-load">Ver</button>
       <button class="act" id="n-xls" style="margin-left:auto">⬇ Excel · Libro de sueldos + Planilla IPS</button></div>
     <div id="n-out"></div>`;
+  renderAguinaldo();
   document.getElementById("n-xls").onclick = ()=>{
     const p = document.getElementById("n-per").value;
     descargarUrl(`/export/libro-sueldos.xlsx?desde=${p}-01`, `libro-sueldos-${p}.xlsx`);
@@ -1460,6 +1511,33 @@ async function viewNomina(view){
   };
   document.getElementById("n-load").onclick = load;
   load();
+
+  async function renderAguinaldo(anio){
+    const box = document.getElementById("agu"); if(!box) return;
+    anio = anio || (PER.anio || new Date().getFullYear());
+    let r; try{ r = await api("/aguinaldos/"+anio); }catch(e){ box.innerHTML=""; return; }
+    if(!r.empleados.length){ box.innerHTML=""; return; }
+    box.innerHTML = `<div class="panel"><h2><span>Aguinaldo ${anio}</span>
+      <span class="tools"><label>Año <input id="agu-anio" value="${anio}" size="5"></label>
+        <button class="gh" id="agu-ver">Ver</button></span></h2>
+      <p class="muted" style="font-size:12px">1/12 de lo devengado en el año (art. 243 CT). No aporta IPS. Se paga hasta el 31/12.</p>` +
+      tbl([{t:"Empleado",k:"nombre"},{t:"Base anual",num:1,f:x=>num(x.base_anual)},
+           {t:"Aguinaldo",num:1,f:x=>num(x.aguinaldo)},
+           {t:"Estado",f:x=>x.generado?'<span class="ok">generado</span>':'<span class="muted">pendiente</span>'}], r.empleados) +
+      `<div class="row" style="margin-top:8px"><b>Total: ${fmt(r.total)}</b>
+        ${r.pendientes?`<label style="margin-left:auto">Fecha de pago <input type="date" id="agu-fp" value="${anio}-12-20"></label>
+        <button class="act" id="agu-gen">Generar aguinaldo de ${r.pendientes} empleado(s)</button>`:
+        '<span class="ok" style="margin-left:auto">✓ Todos generados</span>'}</div></div>`;
+    document.getElementById("agu-ver").onclick = ()=>renderAguinaldo(+document.getElementById("agu-anio").value);
+    const gb = document.getElementById("agu-gen");
+    if(gb) gb.onclick = async ()=>{
+      const fp = document.getElementById("agu-fp").value;
+      confirmar(`¿Generar el aguinaldo ${anio} (${fmt(r.total)}) para ${r.pendientes} empleado(s)?`, "Sí, generar", async ()=>{
+        try{ await apiJson(`/aguinaldos/generar?anio=${anio}&fecha_pago=${fp}`, {}); renderAguinaldo(anio); }
+        catch(e){ showErr(e); }
+      });
+    };
+  }
 
   view.appendChild(miniForm("Nuevo empleado", [
     {k:"nombre",label:"Nombre"}, {k:"ci",label:"CI"}, {k:"cargo",label:"Cargo"},
@@ -1618,8 +1696,53 @@ async function viewFiscal(view){
       barChart(fc.map(x=>({c:x.c, v:Math.abs(x.v), signo:x.v})), "c", "v") +
       `<p class="num">Flujo neto: <b>${fmt(flujo.flujo_neto)}</b> · Saldo final: <b>${fmt(flujo.saldo_final)}</b>
        ${flujo.cuadra?'<span class="ok">✓</span>':'<span class="bad">descuadre</span>'}</p></div>
-    ${CFG.regimen_renta==="irp"?'<div id="irp-panel" class="panel"><h2>IRP anual — formulario 515</h2><p class="muted">Cargando…</p></div>':""}`;
+    ${CFG.regimen_renta==="irp"?'<div id="irp-panel" class="panel"><h2>IRP anual — formulario 515</h2><p class="muted">Cargando…</p></div>':""}
+    ${/^ire_/.test(CFG.regimen_renta||"")?'<div id="ire-panel" class="panel"><h2>IRE anual — formulario 500</h2><p class="muted">Cargando…</p></div>':""}
+    ${CFG.regimen_renta==="resimple"?'<div class="panel"><h2>RESIMPLE</h2><p class="muted">Este cliente tributa por el régimen RESIMPLE (cuota fija mensual). No liquida IRE anual.</p></div>':""}`;
   if(CFG.regimen_renta==="irp") renderIRP(anio);
+  if(/^ire_/.test(CFG.regimen_renta||"")) renderIRE(anio);
+}
+
+async function renderIRE(anio, over){
+  const el = document.getElementById("ire-panel");
+  if(!el) return;
+  const qs = Object.entries(over||{}).filter(([,v])=>v!=="" && v!=null)
+    .map(([k,v])=>k+"="+encodeURIComponent(v)).join("&");
+  let r;
+  try{ r = await api("/ire/"+anio+(qs?"?"+qs:"")+(qs?"&":"?")+"regimen="+(CFG.regimen_renta||"ire_general")); }
+  catch(e){ el.innerHTML = `<h2>IRE anual</h2><p class="bad">${e.message||e}</p>`; return; }
+  const g = n => "Gs " + Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
+  const tag = CFG.regimen_renta==="ire_simple" ? "IRE SIMPLE" : "IRE general";
+  el.innerHTML = `<h2><span>IRE anual — formulario 500 · ${anio}</span></h2>
+    <p class="muted">${r.contribuyente}${r.ruc?" · RUC "+r.ruc:""} — <span class="badge">${tag}</span>
+      ${r.supera_umbral_simple && CFG.regimen_renta==="ire_simple"?`<span class="badge bad">supera el tope de IRE SIMPLE (${g(r.umbral_simple)})</span>`:""}</p>
+    <p class="muted" style="font-size:12px">Estimación. Los ajustes fiscales (gastos no deducibles, ingresos no gravados) los definís vos.</p>
+    <div class="grid2" style="align-items:start">
+      <div>` + tbl([{t:"Concepto",k:"c"},{t:"Importe",num:1,f:x=>x.v}],[
+        {c:"Ingresos del ejercicio", v:g(r.ingresos)},
+        {c:"(−) Gastos del ejercicio", v:g(r.gastos)},
+        {c:"Resultado contable", v:g(r.resultado_contable)},
+        {c:"(+) Gastos no deducibles", v:g(r.ajustes_no_deducibles)},
+        {c:"(−) Ingresos no gravados", v:g(r.ingresos_no_gravados)},
+        {c:"RENTA NETA IMPONIBLE", v:g(r.renta_neta_imponible)},
+        {c:`Impuesto (${(r.tasa*100).toFixed(0)}%)`, v:g(r.impuesto_liquidado)},
+        {c:"(−) Anticipos", v:g(r.creditos.anticipos)},
+        {c:"(−) Retenciones de renta sufridas", v:g(r.creditos.retenciones_sufridas)},
+        {c:r.resultado, v:g(r.saldo)},
+      ]) + `</div>
+      <div class="panel" style="background:var(--panel2)">
+        <h3 style="margin:0 0 8px;font-size:13px">Ajustar montos</h3>
+        <label class="mut">Gastos no deducibles</label><input id="ire-nd" type="number" value="${over&&over.ajustes_no_deducibles||''}">
+        <label class="mut">Ingresos no gravados</label><input id="ire-ng" type="number" value="${over&&over.ingresos_no_gravados||''}">
+        <label class="mut">Anticipos pagados</label><input id="ire-an" type="number" value="${over&&over.anticipos||''}">
+        <button class="act" id="ire-calc" style="margin-top:8px;padding:6px 12px">Recalcular</button>
+      </div>
+    </div>`;
+  document.getElementById("ire-calc").onclick = ()=>renderIRE(anio, {
+    ajustes_no_deducibles: document.getElementById("ire-nd").value,
+    ingresos_no_gravados: document.getElementById("ire-ng").value,
+    anticipos: document.getElementById("ire-an").value,
+  });
 }
 
 async function renderIRP(anio, over){
