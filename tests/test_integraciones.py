@@ -61,6 +61,33 @@ def test_transmitir_simulado_aprueba(con):
     assert k["cdc"] and k["numero"].startswith("001-001-")
 
 
+def test_qr_y_kude(con):
+    from contabilidad import config
+    config.set(con, "fe_csc", "ABCD1234EFGH5678")
+    de_id = fe.emitir(con, items=[{"descripcion": "Heladera", "cantidad": 2,
+                                   "precio_unitario": 3_300_000, "iva": 0.10}],
+                      ruc_receptor="80012345-6", nombre_receptor="Cliente SA")
+    k = fe.kude(con, de_id)
+    assert k["qr"].startswith("https://ekuatia.set.gov.py/consultas/qr?")
+    assert "cHashQR=" in k["qr"] and "IdCSC=0001" in k["qr"]
+    assert k["csc_configurado"] is True and k["qr_firmado"] is False
+    html_ = fe.kude_html(con, de_id)
+    assert "<svg" in html_ and k["cdc"] in html_ and "Heladera" in html_
+
+
+def test_eventos_xml():
+    x = fe.evento_cancelacion("0" * 44, "error de carga")
+    assert "<rGeVeCan>" in x and "error de carga" in x
+    y = fe.evento_inutilizacion("12345678", "1", "1", 5, 9, "01", "salto")
+    assert "<dNumIn>0000005</dNumIn>" in y and "<dNumFin>0000009</dNumFin>" in y
+
+
+def test_transmisor_sifen_sin_certificado(con):
+    de = con.execute("SELECT * FROM documento_electronico LIMIT 1").fetchone()
+    with pytest.raises(fe.ErrorFE):
+        fe.TransmisorSIFEN("test").enviar(de)
+
+
 def test_emitir_desde_documento_cartera(con):
     from contabilidad import terceros, cartera
     cli = terceros.crear(con, "CLIENTE", "Aurora SA", nif="80012345-6")

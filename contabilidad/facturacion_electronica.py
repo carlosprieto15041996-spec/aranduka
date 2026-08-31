@@ -12,15 +12,17 @@ certificado y credenciales, por lo que queda fuera de este módulo.
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import secrets
 import sqlite3
-from dataclasses import dataclass
 from datetime import date, datetime
 
 from . import config
 from .db import auditar
 from .ruc import digito_verificador
+
+QR_BASE = "https://ekuatia.set.gov.py/consultas/qr"
 
 TIPOS_DE = {
     "01": "Factura electrónica",
@@ -219,6 +221,59 @@ class TransmisorSimulado(Transmisor):
                 "mensaje": "Aprobado por transmisor simulado (sin envío real a la SET)"}
 
 
+# WSDL de los web services de SIFEN (síncronos).
+SIFEN_WS = {
+    "test": "https://sifen-test.set.gov.py/de/ws/sync/recibe.wsdl",
+    "produccion": "https://sifen.set.gov.py/de/ws/sync/recibe.wsdl",
+}
+
+
+def firmar_xades(xml: str, cert_pem: str, key_pem: str, key_pass: str | None = None) -> str:
+    """Firma el XML del DE con XAdES-BES (nodo <DE>).
+
+    Requiere el certificado cualificado del emisor. La firma se hace con
+    `signxml` (o `xmlsec`); acá queda el punto de integración: cuando el emisor
+    cargue su certificado, se implementa este método y se calcula el
+    DigestValue real para el `cHashQR`.
+    """
+    raise ErrorFE(
+        "La firma XAdES necesita el certificado digital del emisor. "
+        "Cargá el certificado (.p12) en la configuración para habilitarla.")
+
+
+class TransmisorSIFEN(Transmisor):
+    """Envío real al web service `siRecepDE` de SIFEN.
+
+    Necesita: certificado cualificado del emisor para (1) firmar el XML y
+    (2) el TLS mutuo contra el WS. Mientras no esté cargado, `enviar` explica
+    qué falta en vez de fallar en silencio.
+    """
+
+    def __init__(self, ambiente: str = "test", cert_p12: bytes | None = None,
+                 p12_pass: str | None = None):
+        self.wsdl = SIFEN_WS.get(ambiente, SIFEN_WS["test"])
+        self.cert_p12 = cert_p12
+        self.p12_pass = p12_pass
+
+    def _sobre(self, xml_firmado: str) -> str:
+        return (
+            '<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" '
+            'xmlns:ns="http://ekuatia.set.gov.py/sifen/xsd">\n'
+            '  <soap:Body><ns:rEnviDe><ns:dId>1</ns:dId>\n'
+            f'    <ns:xDE>{xml_firmado}</ns:xDE>\n'
+            '  </ns:rEnviDe></soap:Body>\n</soap:Envelope>')
+
+    def enviar(self, de: sqlite3.Row) -> dict:
+        if not self.cert_p12:
+            raise ErrorFE(
+                "Para transmitir a SIFEN falta el certificado digital del emisor. "
+                "Con el certificado: se firma el XML (XAdES-BES), se arma el sobre "
+                f"SOAP siRecepDE y se envía con TLS mutuo a {self.wsdl}.")
+        # firmado = firmar_xades(de["xml"], ...); sobre = self._sobre(firmado)
+        # resp = requests.post(self.wsdl.replace('?wsdl',''), data=sobre, cert=..., verify=True)
+        raise ErrorFE("Transmisión SIFEN aún no implementada (pendiente: firma + POST TLS mutuo).")
+
+
 def transmitir(con: sqlite3.Connection, de_id: int, transmisor: Transmisor | None = None,
                usuario: str = "sistema") -> dict:
     de = con.execute("SELECT * FROM documento_electronico WHERE id = ?", (de_id,)).fetchone()
@@ -248,13 +303,153 @@ def cancelar(con: sqlite3.Connection, de_id: int, motivo: str, usuario: str = "s
     con.commit()
 
 
+# --------------------------------------------------------------- QR (Manual Técnico SIFEN)
+def _hex(s) -> str:
+    return str(s).encode("utf-8").hex()
+
+
+def qr_data(con: sqlite3.Connection, de: sqlite3.Row, *, digest_value: str = "") -> dict:
+    """Arma la URL del QR para el KuDE según el Manual Técnico de SIFEN.
+
+    Sin la firma XAdES el `DigestValue` no existe todavía: se deja vacío y el
+    `cHashQR` se recalcula cuando el DE se firma. La estructura y el orden de los
+    parámetros ya son los definitivos.
+    """
+    id_csc = config.get(con, "fe_id_csc", "0001") or "0001"
+    csc = config.get(con, "fe_csc", "") or ""
+    total = f"{de['total']:.2f}"
+    # dTotIVA: IVA total del documento
+    iva = con.execute(
+        "SELECT xml FROM documento_electronico WHERE id = ?", (de["id"],)).fetchone()
+    tot_iva = "0"
+    try:
+        import re
+        m = re.search(r"<dTotIVA>([\d.]+)</dTotIVA>", iva["xml"]) if iva else None
+        tot_iva = m.group(1) if m else "0"
+    except Exception:
+        pass
+    n_items = de["xml"].count("<gCamItem>") if "xml" in de.keys() else 1
+
+    pares = [
+        ("nVersion", "150"),
+        ("Id", de["cdc"]),
+        ("dFeEmiDE", _hex(de["fecha_emision"])),
+    ]
+    if de["ruc_receptor"]:
+        pares.append(("dRucRec", str(de["ruc_receptor"]).split("-")[0]))
+    else:
+        pares.append(("dNumIDRec", "0"))
+    pares += [
+        ("dTotGralOpe", _hex(total)),
+        ("dTotIVA", _hex(tot_iva)),
+        ("cItems", str(n_items or 1)),
+        ("DigestValue", _hex(digest_value) if digest_value else ""),
+        ("IdCSC", id_csc),
+    ]
+    query = "&".join(f"{k}={v}" for k, v in pares)
+    hash_qr = hashlib.sha256((query + csc).encode("utf-8")).hexdigest()
+    url = f"{QR_BASE}?{query}&cHashQR={hash_qr}"
+    return {"url": url, "hash_qr": hash_qr, "firmado": bool(digest_value),
+            "csc_configurado": bool(csc)}
+
+
+def qr_svg(datos_url: str, escala: int = 4) -> str:
+    """SVG del código QR (usa `segno`, Python puro)."""
+    try:
+        import segno
+    except ImportError:  # pragma: no cover
+        return ""
+    import io
+    buf = io.BytesIO()
+    segno.make(datos_url, error="m").save(buf, kind="svg", scale=escala, border=2, xmldecl=False)
+    return buf.getvalue().decode("utf-8")
+
+
+# --------------------------------------------------------------- eventos (rGesEve)
+def _evento_xml(cuerpo: str) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<rGesEve xmlns="http://ekuatia.set.gov.py/sifen/xsd">\n'
+        f'  <rEve><dFecFirma>{datetime.now().isoformat(timespec="seconds")}</dFecFirma>\n'
+        f'{cuerpo}\n  </rEve>\n</rGesEve>\n'
+    )
+
+
+def evento_cancelacion(cdc: str, motivo: str) -> str:
+    m = html.escape(motivo, quote=True)[:500]
+    return _evento_xml(
+        f'    <gGroupTiEvt><rGeVeCan><Id>{cdc}</Id><mOtEve>{m}</mOtEve></rGeVeCan></gGroupTiEvt>')
+
+
+def evento_inutilizacion(timbrado: str, establecimiento: str, punto: str,
+                         desde: int, hasta: int, tipo_de: str, motivo: str) -> str:
+    m = html.escape(motivo, quote=True)[:500]
+    return _evento_xml(
+        '    <gGroupTiEvt><rGeVeInu>'
+        f'<dNumTim>{timbrado}</dNumTim><dEst>{int(establecimiento):03d}</dEst>'
+        f'<dPunExp>{int(punto):03d}</dPunExp>'
+        f'<dNumIn>{int(desde):07d}</dNumIn><dNumFin>{int(hasta):07d}</dNumFin>'
+        f'<iTiDE>{tipo_de}</iTiDE><mOtEve>{m}</mOtEve></rGeVeInu></gGroupTiEvt>')
+
+
+# --------------------------------------------------------------- KuDE imprimible
+def kude_html(con: sqlite3.Connection, de_id: int) -> str:
+    k = kude(con, de_id)
+    de = con.execute("SELECT * FROM documento_electronico WHERE id = ?", (de_id,)).fetchone()
+    qr = qr_data(con, de)
+    svg = qr_svg(qr["url"])
+    import re
+    items = re.findall(
+        r"<dDesProSer>(.*?)</dDesProSer>.*?<dCantProSer>(.*?)</dCantProSer>.*?"
+        r"<dPUniProSer>(.*?)</dPUniProSer>.*?<dTotBruOpeItem>(.*?)</dTotBruOpeItem>",
+        de["xml"], re.S)
+    filas = "".join(
+        f"<tr><td>{html.escape(d)}</td><td class='n'>{c}</td>"
+        f"<td class='n'>{float(p):,.0f}</td><td class='n'>{float(t):,.0f}</td></tr>"
+        for d, c, p, t in items)
+    aviso = "" if qr["csc_configurado"] else (
+        "<p class='warn'>QR provisional: falta cargar el Código de Seguridad del "
+        "Contribuyente (CSC) y firmar el documento con el certificado del emisor.</p>")
+    return f"""<!doctype html><html lang="es"><meta charset="utf-8">
+<title>KuDE {k['numero']}</title>
+<style>
+ body{{font:13px/1.5 system-ui,sans-serif;color:#111;max-width:720px;margin:20px auto;padding:0 16px}}
+ h1{{font-size:16px;margin:0}} .box{{border:1px solid #999;border-radius:6px;padding:10px 12px;margin:8px 0}}
+ .grid{{display:grid;grid-template-columns:1fr 180px;gap:12px;align-items:start}}
+ table{{width:100%;border-collapse:collapse;margin:8px 0}} th,td{{border:1px solid #bbb;padding:5px 7px;text-align:left}}
+ td.n,th.n{{text-align:right;font-variant-numeric:tabular-nums}} .muted{{color:#666}}
+ .warn{{color:#a00;font-size:12px}} .qr svg{{width:170px;height:170px}}
+ @media print{{body{{margin:0}}}}
+</style>
+<div class="grid">
+  <div>
+    <h1>KuDE — {k['tipo']}</h1>
+    <p class="muted">Representación gráfica del Documento Electrónico</p>
+    <div class="box"><b>{k['emisor']['razon_social']}</b><br>RUC {k['emisor']['ruc']}<br>
+      Timbrado {k['timbrado']} · {k['numero']}<br>Fecha de emisión: {k['fecha_emision']}</div>
+    <div class="box">Receptor: <b>{html.escape(k['receptor']['nombre'] or 'Consumidor final')}</b>
+      {(' · RUC ' + k['receptor']['ruc']) if k['receptor']['ruc'] else ''}</div>
+  </div>
+  <div class="qr">{svg}<div class="muted" style="font-size:11px">Consulta: ekuatia.set.gov.py</div></div>
+</div>
+<table><thead><tr><th>Descripción</th><th class="n">Cant.</th><th class="n">P. unit.</th><th class="n">Total</th></tr></thead>
+<tbody>{filas}</tbody></table>
+<div class="box"><b>Total del documento: {k['total']:,.0f} Gs</b><br>
+  Estado SIFEN: {k['estado']} · Ambiente: {k['ambiente']}</div>
+<div class="box muted" style="font-size:11px;word-break:break-all">CDC: {k['cdc']}</div>
+{aviso}
+</html>"""
+
+
 # --------------------------------------------------------------- consulta
 def kude(con: sqlite3.Connection, de_id: int) -> dict:
     de = con.execute("SELECT * FROM documento_electronico WHERE id = ?", (de_id,)).fetchone()
     if de is None:
         raise ErrorFE(f"DE {de_id} no existe")
     emisor = emisor_config(con)
+    qr = qr_data(con, de)
     return {
+        "id": de["id"],
         "cdc": de["cdc"],
         "tipo": TIPOS_DE.get(de["tipo_de"], de["tipo_de"]),
         "numero": f"{de['establecimiento']}-{de['punto']}-{de['numero']}",
@@ -266,7 +461,10 @@ def kude(con: sqlite3.Connection, de_id: int) -> dict:
         "total": de["total"],
         "estado": de["estado"],
         "ambiente": emisor["fe_ambiente"],
-        "consulta_publica": f"https://ekuatia.set.gov.py/consultas/qr?nVersion=150&Id={de['cdc']}",
+        "qr": qr["url"],
+        "qr_firmado": qr["firmado"],
+        "csc_configurado": qr["csc_configurado"],
+        "consulta_publica": f"{QR_BASE}?nVersion=150&Id={de['cdc']}",
     }
 
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aranduka"
-version = "1.8.1"
+version = "1.9.0"
 description = "Aranduka — sistema contable modular (localización Paraguay): partida doble, cartera, bancos, inventario, nómina, facturación electrónica SIFEN, integraciones y seguridad."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -15,6 +15,7 @@ dependencies = [
     "openpyxl>=3.1",
     "pillow>=10",              # logo en los Excel (openpyxl lo requiere para imágenes)
     "python-multipart>=0.0.9",
+    "segno>=1.6",              # código QR del KuDE (Python puro, sin dependencias)
 ]
 
 [project.optional-dependencies]

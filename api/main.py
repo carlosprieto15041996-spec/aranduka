@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import (HTMLResponse, JSONResponse, PlainTextResponse,
+                               RedirectResponse)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -812,7 +813,7 @@ def inventario_cuadre(cuenta_existencias: str = "3000", a_fecha: Optional[str] =
 _PARAMS_PUBLICOS = ("pais", "moneda", "moneda_simbolo", "moneda_decimales",
                     "moneda_sep_miles", "seguridad_activa", "fe_ambiente",
                     "fe_razon_social", "es_agente_retencion", "py_ret_iva_tasa",
-                    "py_ret_renta_tasa")
+                    "py_ret_renta_tasa", "fe_ruc", "fe_timbrado", "fe_csc")
 
 
 @app.get("/version")
@@ -1653,6 +1654,17 @@ def ver_de_xml(de_id: int):
         if row is None:
             raise HTTPException(404, "DE no encontrado")
         return PlainTextResponse(row["xml"], media_type="application/xml")
+    finally:
+        con.close()
+
+
+@app.get("/facturacion-electronica/{de_id}/kude", response_class=HTMLResponse)
+def ver_de_kude(de_id: int):
+    con = db()
+    try:
+        return HTMLResponse(fe.kude_html(con, de_id))
+    except ErrorFE as e:
+        raise HTTPException(404, str(e))
     finally:
         con.close()
 

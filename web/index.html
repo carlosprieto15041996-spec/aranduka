@@ -407,6 +407,15 @@ async function descargarUrl(path, filename){
     a.href = URL.createObjectURL(b); a.download = filename; a.click();
   }catch(e){ showErr(e); }
 }
+// abre un endpoint autenticado en otra pestaña (fetch con token -> blob)
+async function abrirConToken(path, tipo){
+  try{
+    const r = await fetch(API + path, {headers: hdrs()});
+    if(!r.ok) throw new Error(await r.text());
+    const b = new Blob([await r.blob()], {type: tipo || "text/html"});
+    window.open(URL.createObjectURL(b), "_blank");
+  }catch(e){ showErr(e); }
+}
 function el(html){ const t=document.createElement("template"); t.innerHTML=html.trim(); return t.content.firstChild; }
 
 /* ---------- período global ---------- */
@@ -1461,11 +1470,23 @@ async function viewNomina(view){
 /* ---------------- Factura electrónica ---------------- */
 async function viewFE(view){
   const des = await api("/facturacion-electronica");
-  view.innerHTML = `<div class="panel"><h2>Documentos electrónicos (${des.length})</h2>` + (des.length ? tbl(
+  const emisorOk = CFG.fe_ruc && CFG.fe_ruc!=="80000000" && CFG.fe_timbrado && CFG.fe_timbrado!=="12345678";
+  const cscOk = !!CFG.fe_csc;
+  view.innerHTML = `
+    <div class="panel"><h2>Estado de la facturación electrónica (SIFEN)</h2>
+      <ul style="margin:6px 0 0;padding-left:18px;line-height:1.9">
+        <li>${emisorOk?'✓':'○'} Datos del emisor (RUC, timbrado, establecimiento) — se cargan en <b>Parámetros</b></li>
+        <li>${cscOk?'✓':'○'} Código de Seguridad del Contribuyente (CSC) — lo entrega la SET al habilitar el ambiente</li>
+        <li>○ Certificado digital cualificado del emisor — necesario para <b>firmar</b> y <b>transmitir</b> a SIFEN</li>
+      </ul>
+      <p class="muted" style="font-size:12px;margin-top:8px">Con lo cargado ya se genera el DE (XML + CDC de 44 dígitos + QR y KuDE imprimible). Falta el certificado para la firma XAdES y el envío al web service.</p>
+    </div>
+    <div class="panel"><h2>Documentos electrónicos (${des.length})</h2>` + (des.length ? tbl(
     [{t:"Nº",f:r=>r.establecimiento+"-"+r.punto+"-"+r.numero},{t:"Tipo",k:"tipo_de"},
      {t:"Fecha",k:"fecha_emision"},{t:"Estado",f:r=>`<span class="${r.estado==='APROBADO'?'ok':r.estado==='RECHAZADO'?'bad':'muted'}">${r.estado}</span>`},
      {t:"Total",num:1,f:r=>num(r.total)},{t:"CDC",f:r=>`<code style="font-size:11px">${r.cdc}</code>`},
-     {t:"",f:r=>`<a href="${API}/facturacion-electronica/${r.id}/xml" target="_blank">XML</a>`}], des)
+     {t:"",f:r=>`<a href="#" onclick="abrirConToken('/facturacion-electronica/${r.id}/kude');return false">KuDE</a> ·
+        <a href="#" onclick="abrirConToken('/facturacion-electronica/${r.id}/xml','application/xml');return false">XML</a>`}], des)
     : '<p class="muted">Sin documentos electrónicos. Se generan al facturar una venta o desde una integración.</p>') + "</div>";
 }
 

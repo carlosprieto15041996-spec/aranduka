@@ -36,6 +36,8 @@ DEFAULTS: dict[str, str] = {
     "fe_tipo_contribuyente": "2",        # 1 persona física, 2 persona jurídica
     "fe_tipo_emision": "1",              # 1 normal, 2 contingencia
     "fe_ambiente": "test",               # test | produccion
+    "fe_csc": "",                        # Código de Seguridad del Contribuyente (lo entrega la SET)
+    "fe_id_csc": "0001",                 # identificador del CSC
     # --- seguridad ---
     "seguridad_activa": "0",             # 1 = la API exige sesión y permisos por rol
     # --- consulta de padrón RUC (DNIT) ---
