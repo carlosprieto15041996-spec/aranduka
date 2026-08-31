@@ -1181,19 +1181,39 @@ async function viewFacturas(view){
     {t:"Condición",k:"condicion"},
     {t:"IVA",num:1,f:r=>num(r.iva_10+r.iva_5)},{t:"Total",num:1,f:r=>num(r.total)},
     {t:"Estado",f:r=>r.estado==='ANULADA'?'<span class="badge bad">ANULADA</span>':(r.de_id?'<span class="badge ok">e-Factura</span>':'')},
+    {t:"",f:r=>r.estado==='ANULADA'?'':`<span class="tools">
+      <button class="gh" data-edit="${r.id}">Editar</button>
+      <button class="gh" data-del="${r.id}">Borrar</button></span>`},
   ], lista) : '<p class="muted">Sin facturas en el período.</p>';
 
   document.getElementById("fb-orden").onclick = ()=>{
     viewFacturas._orden = orden==='asc' ? 'desc' : 'asc'; route();
   };
   document.getElementById("fb-nc").onclick = ()=>formNota(lista, terceros);
+  document.querySelectorAll("#fb-lista [data-edit]").forEach(b=>b.onclick = async ()=>{
+    clrErr();
+    try{
+      const f = await api("/facturas/"+b.dataset.edit);
+      document.getElementById("fb-form").scrollIntoView({block:"nearest"});
+      form(f.tipo, null, f);
+    }catch(e){ showErr(e); }
+  });
+  document.querySelectorAll("#fb-lista [data-del]").forEach(b=>b.onclick = ()=>{
+    const r = lista.find(x=>String(x.id)===b.dataset.del);
+    confirmar(`Borrar la factura ${r.numero} de ${r.tercero} (${num(r.total)})? Se elimina junto con su asiento contable.`,
+      "Borrar", async ()=>{
+        clrErr();
+        try{ await api("/facturas/"+b.dataset.del, {method:"DELETE"}); route(); }
+        catch(e){ showErr(e); }
+      });
+  });
 
-  const form = (tipo, ocr)=>{
+  const form = (tipo, ocr, edit)=>{
     const box = document.getElementById("fb-form");
     const opts = terceros.filter(t=>t.tipo===(tipo==="VENTA"?"CLIENTE":"PROVEEDOR"));
     box.innerHTML = `
       <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:14px">
-        <h3>${tipo==="VENTA"?"Factura de venta (emitida)":"Factura de compra (recibida)"}</h3>
+        <h3>${edit?`Editar factura ${edit.numero}`:(tipo==="VENTA"?"Factura de venta (emitida)":"Factura de compra (recibida)")}</h3>
         ${ocr&&ocr.imagen?`<div class="row"><img src="${API}/facturas-imagen/${ocr.imagen}" style="max-height:120px;border-radius:8px;border:1px solid var(--line)">
           <span class="badge ${ocr.aviso?'warn':'ok'}">${ocr.aviso?'OCR no disponible — completá a mano':'Datos leídos · confianza '+Math.round((ocr.campos.confianza||0)*100)+'%'}</span>
           <span class="badge mut">Detectado: ${tipo}</span>
@@ -1201,21 +1221,21 @@ async function viewFacturas(view){
             (ocr.ruc_tercero?`<span class="badge warn">RUC ${ocr.ruc_tercero} — ${ocr.campos.nombre_tercero_sugerido?('crear «'+ocr.campos.nombre_tercero_sugerido+'»'):'no registrado'}</span>`:"")}</div>`:""}
         <div class="row">
           <label>${tipo==="VENTA"?"Cliente":"Proveedor"}
-            <select id="ff-t">${opts.map(o=>`<option value="${o.id}" ${ocr?.tercero&&ocr.tercero.id===o.id?'selected':''}>${o.nombre}${o.nif?" · "+o.nif:""}</option>`).join("")}</select></label>
+            <select id="ff-t">${opts.map(o=>`<option value="${o.id}" ${(ocr?.tercero&&ocr.tercero.id===o.id)||(edit&&edit.tercero_id===o.id)?'selected':''}>${o.nombre}${o.nif?" · "+o.nif:""}</option>`).join("")}</select></label>
           ${(!ocr?.tercero && ocr?.ruc_tercero)?`<button class="gh" id="ff-crear-t" type="button">+ Crear ${tipo==='VENTA'?'cliente':'proveedor'}${ocr.campos.nombre_tercero_sugerido?' «'+ocr.campos.nombre_tercero_sugerido+'»':''}</button>`:""}
-          <label>Nº factura <input id="ff-num" value="${ocr?.campos?.numero||''}" placeholder="001-001-0000001"></label>
-          <label>Timbrado <input id="ff-timb" value="${ocr?.campos?.timbrado||''}" size="10"></label>
-          <label>Fecha <input type="date" id="ff-fecha" value="${ocr?.campos?.fecha||new Date().toISOString().slice(0,10)}"></label>
+          <label>Nº factura <input id="ff-num" value="${edit?.numero||ocr?.campos?.numero||''}" placeholder="001-001-0000001"></label>
+          <label>Timbrado <input id="ff-timb" value="${edit?.timbrado||ocr?.campos?.timbrado||''}" size="10"></label>
+          <label>Fecha <input type="date" id="ff-fecha" value="${edit?.fecha||ocr?.campos?.fecha||new Date().toISOString().slice(0,10)}"></label>
           <label>Condición <select id="ff-cond">
-            <option value="CONTADO" ${ocr?.campos?.condicion==='CONTADO'?'selected':''}>Contado</option>
-            <option value="CREDITO" ${ocr?.campos?.condicion!=='CONTADO'?'selected':''}>Crédito</option></select></label>
+            <option value="CONTADO" ${(edit?edit.condicion:ocr?.campos?.condicion)==='CONTADO'?'selected':''}>Contado</option>
+            <option value="CREDITO" ${(edit?edit.condicion:ocr?.campos?.condicion)!=='CONTADO'?'selected':''}>Crédito</option></select></label>
         </div>
         <table><thead><tr><th>Descripción</th><th class="num">Cantidad</th><th class="num">Precio unit. (c/IVA)</th><th>IVA</th><th class="num">Importe</th></tr></thead>
           <tbody id="ff-items"></tbody></table>
         <div class="row" style="margin-top:8px">
           <button class="gh" id="ff-add">+ Ítem</button>
           <span id="ff-tot" class="muted"></span>
-          <button class="act" id="ff-save" style="margin-left:auto">Registrar factura</button>
+          <button class="act" id="ff-save" style="margin-left:auto">${edit?"Guardar cambios":"Registrar factura"}</button>
         </div>
       </div>`;
     const body = document.getElementById("ff-items");
@@ -1250,9 +1270,11 @@ async function viewFacturas(view){
         crearT.remove();
       }catch(e){ showErr(e); }
     };
-    // pre-cargar ítems desde OCR o una fila vacía
+    // pre-cargar ítems desde la factura a editar, el OCR, o una fila vacía
     const c = ocr?.campos;
-    if(c && Array.isArray(c.items) && c.items.length){
+    if(edit && edit.items && edit.items.length){
+      edit.items.forEach(it=>addRow(it.descripcion, it.cantidad||1, it.precio_unitario||0, String(it.iva_tasa)));
+    } else if(c && Array.isArray(c.items) && c.items.length){
       // el OCR reconoció el detalle línea por línea
       c.items.forEach(it=>addRow(it.descripcion, it.cantidad||1, Math.round(it.precio_unitario||0), "0.10"));
     } else if(c && c.total){
@@ -1274,13 +1296,15 @@ async function viewFacturas(view){
       if(!tid){ showErr("Elegí o creá el "+(tipo==="VENTA"?"cliente":"proveedor")+"."); return; }
       if(!items.length){ showErr("Cargá al menos un ítem con su importe (Precio unit.)."); return; }
       if(!document.getElementById("ff-num").value.trim()){ showErr("Falta el N° de factura."); return; }
+      const cuerpo = {tipo, tercero_id: tid,
+        numero:document.getElementById("ff-num").value, fecha:document.getElementById("ff-fecha").value,
+        timbrado:document.getElementById("ff-timb").value||null,
+        condicion:document.getElementById("ff-cond").value,
+        items, origen: ocr?"OCR":"MANUAL", imagen: ocr?.imagen||null,
+        emitir_de: tipo==="VENTA" && !edit};
       try{
-        await apiJson("/facturas", {tipo, tercero_id: tid,
-          numero:document.getElementById("ff-num").value, fecha:document.getElementById("ff-fecha").value,
-          timbrado:document.getElementById("ff-timb").value||null,
-          condicion:document.getElementById("ff-cond").value,
-          items, origen: ocr?"OCR":"MANUAL", imagen: ocr?.imagen||null,
-          emitir_de: tipo==="VENTA"});
+        if(edit) await apiJson("/facturas/"+edit.id, cuerpo, "PUT");
+        else await apiJson("/facturas", cuerpo);
         route();
       }catch(e){ showErr(e); }
     };

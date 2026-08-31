@@ -215,3 +215,44 @@ def anular(con: sqlite3.Connection, factura_id: int, fecha: str | None = None,
     con.execute("UPDATE factura SET estado = 'ANULADA' WHERE id = ?", (factura_id,))
     auditar(con, "anular", "factura", factura_id, f["numero"], usuario)
     con.commit()
+
+
+def _sin_movimientos(con, f) -> None:
+    if f["estado"] == "ANULADA":
+        raise ErrorFactura("La factura está anulada")
+    if f["de_id"]:
+        raise ErrorFactura("La factura ya tiene documento electrónico emitido; anulala y emití una nueva")
+    if con.execute("SELECT 1 FROM aplicacion WHERE documento_id = ?", (f["documento_id"],)).fetchone():
+        raise ErrorFactura("La factura tiene cobros/pagos aplicados; quitalos antes de editar o borrar")
+
+
+def eliminar(con: sqlite3.Connection, factura_id: int, usuario: str = "sistema") -> None:
+    """Borra una factura sin movimientos (sin cobros/pagos ni e-factura) y su asiento."""
+    f = con.execute("SELECT * FROM factura WHERE id = ?", (factura_id,)).fetchone()
+    if f is None:
+        raise ErrorFactura(f"Factura {factura_id} no existe")
+    _sin_movimientos(con, f)
+    con.execute("DELETE FROM factura_item WHERE factura_id = ?", (factura_id,))
+    con.execute("DELETE FROM factura WHERE id = ?", (factura_id,))
+    con.execute("DELETE FROM documento WHERE id = ?", (f["documento_id"],))
+    if f["asiento_id"]:
+        con.execute("DELETE FROM movimiento WHERE asiento_id = ?", (f["asiento_id"],))
+        con.execute("DELETE FROM asiento WHERE id = ?", (f["asiento_id"],))
+    auditar(con, "eliminar", "factura", factura_id, f"{f['tipo']} {f['numero']}", usuario)
+    con.commit()
+
+
+def editar(con: sqlite3.Connection, factura_id: int, *, tercero_id: int, numero: str,
+           fecha: str, items: list[Item | dict], timbrado: str | None = None,
+           condicion: str = "CONTADO", cuenta: str | None = None,
+           emitir_de: bool = False, usuario: str = "sistema") -> int:
+    """Reemplaza una factura sin movimientos: la borra y la vuelve a registrar."""
+    f = con.execute("SELECT * FROM factura WHERE id = ?", (factura_id,)).fetchone()
+    if f is None:
+        raise ErrorFactura(f"Factura {factura_id} no existe")
+    _sin_movimientos(con, f)
+    tipo, origen, imagen = f["tipo"], f["origen"], f["imagen"]
+    eliminar(con, factura_id, usuario=usuario)
+    return registrar(con, tipo, tercero_id, numero, fecha, items, timbrado=timbrado,
+                     condicion=condicion, cuenta=cuenta, emitir_de=emitir_de,
+                     origen=origen, imagen=imagen, usuario=usuario)

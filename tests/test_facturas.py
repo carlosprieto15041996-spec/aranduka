@@ -87,6 +87,38 @@ def test_anular_factura_revierte(con):
     assert asientos.obtener(con, aid)["anulado"] == 1
 
 
+def test_editar_factura_sin_movimientos(con):
+    prov = terceros.crear(con, "PROVEEDOR", "Prov B", nif="80098765-4")
+    fid = facturas.registrar(con, "COMPRA", prov, "C1", "2026-02-10",
+                             [Item("Insumo mal", 1_100_000, 1, 0.10)], condicion="CREDITO",
+                             cuenta="6000")
+    aid_viejo = facturas.obtener(con, fid)["asiento_id"]
+    nid = facturas.editar(con, fid, tercero_id=prov, numero="C1", fecha="2026-02-10",
+                          items=[Item("Insumo correcto", 2_200_000, 1, 0.10)],
+                          condicion="CREDITO", cuenta="6000")
+    f = facturas.obtener(con, nid)
+    assert f["total"] == 2_200_000 and f["items"][0]["descripcion"] == "Insumo correcto"
+    assert con.execute("SELECT COUNT(*) c FROM asiento WHERE id=?", (aid_viejo,)).fetchone()["c"] == 0
+    assert con.execute("SELECT COUNT(*) c FROM factura WHERE id=?", (fid,)).fetchone()["c"] == 0
+
+
+def test_eliminar_factura(con):
+    cli = terceros.crear(con, "CLIENTE", "Cliente A")
+    fid = facturas.registrar(con, "VENTA", cli, "V9", "2026-02-01",
+                             [Item("x", 1_100_000, 1, 0.10)], condicion="CREDITO")
+    facturas.eliminar(con, fid)
+    with pytest.raises(ErrorFactura):
+        facturas.obtener(con, fid)
+
+
+def test_no_editar_factura_con_pago(con):
+    cli = terceros.crear(con, "CLIENTE", "Cliente A")
+    fid = facturas.registrar(con, "VENTA", cli, "V1", "2026-01-15",
+                             [Item("x", 1_100_000, 1, 0.10)], condicion="CONTADO")
+    with pytest.raises(ErrorFactura):
+        facturas.eliminar(con, fid)
+
+
 # ---------------- libro IVA desde facturas ----------------
 def test_libro_iva_y_formulario_120(con):
     cli = terceros.crear(con, "CLIENTE", "Cliente A", nif="80012345-6")

@@ -76,6 +76,8 @@ _PERMISOS_RUTA = [
     ("POST", r"/facturas$", "cartera.documento"),
     ("POST", r"/facturas/ocr$", "cartera.documento"),
     ("POST", r"/facturas/\d+/anular$", "cartera.documento"),
+    ("PUT", r"/facturas/\d+$", "cartera.documento"),
+    ("DELETE", r"/facturas/\d+$", "cartera.documento"),
     ("POST", r"/notas$", "cartera.documento"),
     ("POST", r"/notas/\d+/anular$", "cartera.documento"),
     ("POST", r"/importar/", "*"),
@@ -1506,6 +1508,33 @@ def anular_factura(factura_id: int, fecha: Optional[str] = None):
     con = db()
     try:
         facturas_mod.anular(con, factura_id, fecha)
+        return {"ok": True}
+    except ErrorFactura as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.put("/facturas/{factura_id}")
+def editar_factura(factura_id: int, f: FacturaIn):
+    con = db()
+    try:
+        fid = facturas_mod.editar(
+            con, factura_id, tercero_id=f.tercero_id, numero=f.numero, fecha=f.fecha,
+            items=[Item(**i.model_dump()) for i in f.items], timbrado=f.timbrado,
+            condicion=f.condicion, cuenta=f.cuenta, emitir_de=f.emitir_de)
+        return facturas_mod.obtener(con, fid)
+    except ErrorFactura as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.delete("/facturas/{factura_id}")
+def eliminar_factura(factura_id: int):
+    con = db()
+    try:
+        facturas_mod.eliminar(con, factura_id)
         return {"ok": True}
     except ErrorFactura as e:
         raise HTTPException(400, str(e))
