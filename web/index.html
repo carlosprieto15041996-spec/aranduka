@@ -1254,7 +1254,7 @@ async function viewFacturas(view){
     </div>
     <div class="panel"><h2><span>Facturas registradas (${lista.length})</span>
       <span class="tools"><button class="gh" id="fb-orden">${orden==='asc'?'↑ Fecha (más antiguas primero)':'↓ Fecha (más recientes primero)'}</button></span></h2>
-      <div id="fb-lista"></div></div>
+      <div id="fb-lista" style="overflow-x:auto"></div></div>
     ${notas.length?`<div class="panel"><h2><span>Notas de crédito / débito (${notas.length})</span></h2>`+tbl([
       {t:"Fecha",k:"fecha"},{t:"Clase",f:r=>`<span class="badge ${r.clase==='NC'?'bad':'warn'}">${r.clase}</span>`},
       {t:"Tipo",k:"tipo"},{t:"Número",k:"numero"},{t:"Tercero",k:"tercero"},
@@ -1270,7 +1270,7 @@ async function viewFacturas(view){
     {t:"Condición",k:"condicion"},
     {t:"IVA",num:1,f:r=>num(r.iva_10+r.iva_5)},{t:"Total",num:1,f:r=>num(r.total)},
     {t:"Cuenta",f:r=>r.estado==='ANULADA'?cuentaNombre(r.cuenta)
-      :`<select class="fac-cta" data-id="${r.id}" data-actual="${r.cuenta||''}">${cuentaOptions(r.cuenta, r.tipo)}</select>`},
+      :`<select class="fac-cta" data-id="${r.id}" data-actual="${r.cuenta||''}" style="max-width:150px;font-size:12px;padding:3px 4px">${cuentaOptions(r.cuenta, r.tipo)}</select>`},
     {t:"Estado",f:r=>r.estado==='ANULADA'?'<span class="badge bad">ANULADA</span>':(r.de_id?'<span class="badge ok">e-Factura</span>':'')},
     {t:"",f:r=>r.estado==='ANULADA'?'':`<span class="tools">
       <button class="gh" data-edit="${r.id}">Editar</button>
