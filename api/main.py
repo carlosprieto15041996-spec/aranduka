@@ -140,7 +140,7 @@ _PERMISOS_RUTA = [
     ("GET", r"/auditoria", "*"),
 ]
 _ABIERTAS = ("/ui", "/docs", "/openapi.json", "/redoc", "/auth/login", "/",
-             "/favicon.ico", "/config/publico", "/version",
+             "/favicon.ico", "/config/publico", "/version", "/salud",
              "/auth/necesita-setup", "/auth/setup", "/cron/avisos")
 
 
@@ -186,6 +186,9 @@ async def guardia_seguridad(request: Request, call_next):
 
         auth = request.headers.get("authorization", "")
         token = auth[7:] if auth.lower().startswith("bearer ") else ""
+        # <img>, descargas y enlaces no pueden mandar cabecera: aceptar ?token=
+        if not token and request.method == "GET":
+            token = request.query_params.get("token", "")
         try:
             usr = seguridad.usuario_de_token(con, token)
         except seguridad.ErrorSeguridad as e:
@@ -900,6 +903,34 @@ _PARAMS_PUBLICOS = ("pais", "moneda", "moneda_simbolo", "moneda_decimales",
 def version():
     """Versión y 'build' actuales. La interfaz web lo consulta para avisar de una actualización."""
     return {"version": VERSION, "build": _BUILD}
+
+
+@app.get("/salud/ocr")
+def salud_ocr():
+    """Diagnóstico: qué motores de lectura de facturas están disponibles."""
+    out = {}
+    try:
+        import pytesseract
+        out["tesseract"] = str(pytesseract.get_tesseract_version())
+    except Exception as e:
+        out["tesseract"] = f"NO — {e}"
+    try:
+        import pypdf  # noqa: F401
+        out["pypdf"] = "ok"
+    except Exception as e:
+        out["pypdf"] = f"NO — {e}"
+    try:
+        import pdf2image
+        out["pdf2image"] = "ok" if pdf2image else "?"
+    except Exception as e:
+        out["pdf2image"] = f"NO — {e}"
+    try:
+        import anthropic  # noqa: F401
+        out["anthropic_sdk"] = "ok"
+    except Exception as e:
+        out["anthropic_sdk"] = f"NO — {e}"
+    out["api_key_vision"] = bool(os.environ.get("ARANDUKA_OCR_API_KEY") or os.environ.get("ANTHROPIC_API_KEY"))
+    return out
 
 
 @app.get("/config/publico")
