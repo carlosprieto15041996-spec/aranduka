@@ -178,7 +178,13 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
         lineas.append(Linea(CUENTA_PROVEEDOR, haber=tot["total"], detalle=t["nombre"]))
         sentido = "PAGAR"
 
-    aid = asientos.registrar(con, fecha, concepto, lineas, referencia=numero, usuario=usuario)
+    try:
+        # una factura fechada en un año sin ejercicio abierto lo abre sola
+        # (carga habitual de comprobantes históricos al dar de alta un cliente)
+        aid = asientos.registrar(con, fecha, concepto, lineas, referencia=numero,
+                                 usuario=usuario, abrir_ejercicio=True)
+    except asientos.ErrorAsiento as e:
+        raise ErrorFactura(str(e)) from e
 
     try:
         doc_id = cartera.registrar_documento(

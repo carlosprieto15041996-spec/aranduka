@@ -116,7 +116,11 @@ def registrar(con: sqlite3.Connection, clase: str, tipo: str, tercero_id: int,
                 lineas.append(Linea(cta_iva, debe=iva))
             lineas.append(Linea(cta_tercero, haber=tot["total"], detalle=t["nombre"]))
 
-    aid = asientos.registrar(con, fecha, concepto, lineas, referencia=numero, usuario=usuario)
+    try:
+        aid = asientos.registrar(con, fecha, concepto, lineas, referencia=numero,
+                                 usuario=usuario, abrir_ejercicio=True)
+    except asientos.ErrorAsiento as e:
+        raise ErrorNota(str(e)) from e
 
     doc_id = None
     if aplicar_a_documento and fac and fac["documento_id"]:

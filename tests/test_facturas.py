@@ -156,6 +156,17 @@ def test_factura_recuerda_cuenta_del_tercero(con):
     assert facturas.sugerir_cuenta(con, "COMPRA", prov) == "6210"
 
 
+def test_factura_de_año_pasado_abre_el_ejercicio(con):
+    # el fixture solo abre 2024-2028; una factura de 2023 debe abrir ese ejercicio sola
+    assert con.execute("SELECT 1 FROM ejercicio WHERE anio = 2023").fetchone() is None
+    prov = terceros.crear(con, "PROVEEDOR", "Ñemby SA")
+    fid = facturas.registrar(con, "COMPRA", prov, "001-001-0039163", "2023-05-16",
+                             [Item("Insumos", 15_579_150, 1, 0.10)], condicion="CREDITO", cuenta="6000")
+    assert con.execute("SELECT 1 FROM ejercicio WHERE anio = 2023").fetchone() is not None
+    a = asientos.obtener(con, facturas.obtener(con, fid)["asiento_id"])
+    assert a["fecha"] == "2023-05-16"
+
+
 def test_reimputar_factura_desde_la_lista(con):
     prov = terceros.crear(con, "PROVEEDOR", "Cartones Yaguareté SA")
     fid = facturas.registrar(con, "COMPRA", prov, "006-017-0021456", "2026-02-20",

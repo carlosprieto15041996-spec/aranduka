@@ -46,7 +46,7 @@ def asegurar_ejercicio(con: sqlite3.Connection, anio: int) -> int:
 
 def registrar(con: sqlite3.Connection, fecha: str, concepto: str,
               lineas: list[Linea | dict], referencia: str | None = None,
-              usuario: str = "sistema") -> int:
+              usuario: str = "sistema", abrir_ejercicio: bool = False) -> int:
     lineas = [Linea(**l) if isinstance(l, dict) else l for l in lineas]
     if len(lineas) < 2:
         raise ErrorAsiento("Un asiento necesita al menos dos líneas")
@@ -77,6 +77,12 @@ def registrar(con: sqlite3.Connection, fecha: str, concepto: str,
         if not c["imputable"]:
             raise ErrorAsiento(f"La cuenta {l.cuenta} es de agrupación, no admite asientos")
 
+    if abrir_ejercicio:
+        try:
+            date.fromisoformat(fecha)
+            asegurar_ejercicio(con, int(fecha[:4]))
+        except (ValueError, TypeError):
+            pass
     ejercicio_id = _ejercicio_de(con, fecha)
     if con.execute("SELECT cerrado FROM ejercicio WHERE id = ?", (ejercicio_id,)).fetchone()["cerrado"]:
         raise ErrorAsiento("El ejercicio está cerrado")
