@@ -60,3 +60,20 @@ def test_esquema_postgres():
     assert "DOUBLE PRECISION" in pg and "REAL" not in pg.replace("DOUBLE PRECISION", "")
     assert "ADD FOREIGN KEY" in pg          # las FK se generan diferidas
     assert "REFERENCES cuenta(codigo)" not in pg.split("ADD FOREIGN KEY")[0]  # no inline
+
+
+def test_migrar_antes_del_ddl(tmp_path, monkeypatch):
+    """Una base vieja sin `cuenta_resultado` debe migrar sin romper al reinicializar."""
+    from contabilidad import conectar, inicializar
+    from contabilidad import db as _db
+    p = tmp_path / "vieja.db"
+    monkeypatch.setenv("CONTABILIDAD_DB", str(p))
+    _db._INICIALIZADAS.clear()
+    con = conectar()
+    inicializar(con)
+    con.execute("ALTER TABLE tercero DROP COLUMN cuenta_resultado")   # simular base pre-1.21
+    con.commit()
+    inicializar(con)   # no debe lanzar
+    cols = {r["name"] for r in con.execute("PRAGMA table_info(tercero)")}
+    assert "cuenta_resultado" in cols
+    con.close()

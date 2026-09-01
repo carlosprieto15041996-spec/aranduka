@@ -422,6 +422,9 @@ def inicializar(con) -> None:
     if es_pg and clave in _INICIALIZADAS:
         return  # en PostgreSQL no repetimos el DDL en cada request
     esquema = ESQUEMA.read_text(encoding="utf-8")
+    # migrar ANTES del DDL: agrega columnas nuevas a tablas existentes para que
+    # las claves foráneas diferidas (PostgreSQL) no fallen al referenciarlas.
+    _migrar(con)
     con.executescript(_a_postgres(esquema) if es_pg else esquema)
     _migrar(con)
     con.commit()

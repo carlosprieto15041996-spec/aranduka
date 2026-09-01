@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS tercero (
     nif         TEXT,
     email       TEXT,
     cuenta      TEXT REFERENCES cuenta(codigo),   -- cuenta de control (4300 / 4000)
-    cuenta_resultado TEXT REFERENCES cuenta(codigo),  -- cuenta de ingreso/gasto habitual
+    cuenta_resultado TEXT,   -- cuenta de ingreso/gasto habitual (sin FK: se agrega por migración)
     dias_pago   INTEGER NOT NULL DEFAULT 30,
     activo      INTEGER NOT NULL DEFAULT 1,
     creado_en   TEXT NOT NULL DEFAULT (datetime('now'))

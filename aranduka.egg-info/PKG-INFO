@@ -1,6 +1,6 @@
 Metadata-Version: 2.4
 Name: aranduka
-Version: 1.23.0
+Version: 1.24.0
 Summary: Aranduka — sistema contable modular (localización Paraguay): partida doble, cartera, bancos, inventario, nómina, facturación electrónica SIFEN, integraciones y seguridad.
 License: Propietario
 Requires-Python: >=3.11

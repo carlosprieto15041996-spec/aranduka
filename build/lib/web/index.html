@@ -1,0 +1,2692 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aranduka · Sistema Contable</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#eef1f7; --panel:#ffffff; --panel2:#f5f7fb; --line:#e4e8f0;
+    --txt:#1b2333; --muted:#67718a; --soft:#98a3b8;
+    --accent:#5b4be6; --accent-soft:#eceafe; --accent-2:#7c5cff;
+    --ok:#12a150; --ok-soft:#e3f7ec; --bad:#e0332f; --bad-soft:#fdeae9; --warn:#c2680a; --warn-soft:#fdf1e1;
+    --side:#101a30; --side-2:#1c2942; --side-txt:#d3dbec; --side-muted:#8794ad;
+    --shadow:0 1px 2px rgba(20,28,50,.05), 0 6px 22px rgba(20,28,50,.07);
+    --shadow-lg:0 12px 40px rgba(20,28,50,.14);
+    --radius:14px;
+    /* paleta de secciones — cambia con la pestaña activa (--sec-now) */
+    --sec-now:#5b4be6; --sec-now-soft:#eceafe;
+    --c-blue:#2563eb; --c-cyan:#0891b2; --c-violet:#7c3aed; --c-amber:#d97706;
+    --c-emerald:#059669; --c-rose:#e11d48; --c-slate:#475569;
+    --grad-hero:linear-gradient(115deg,#4f46e5 0%,#7c3aed 42%,#a855f7 66%,#2563eb 100%);
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;font:14px/1.55 "Inter",-apple-system,"Segoe UI",Roboto,system-ui,sans-serif;color:var(--txt);
+    -webkit-font-smoothing:antialiased;
+    background:
+      radial-gradient(680px 480px at 8% -6%, rgba(124,92,255,.14), transparent 60%),
+      radial-gradient(720px 520px at 104% 4%, rgba(37,99,235,.12), transparent 58%),
+      radial-gradient(600px 600px at 50% 118%, rgba(168,85,247,.08), transparent 60%),
+      var(--bg);
+    background-attachment:fixed}
+  a{color:var(--accent);text-decoration:none}
+  h2{font-size:16px;margin:0 0 14px;font-weight:700;letter-spacing:-.01em;display:flex;align-items:center;gap:9px;
+    font-family:"Space Grotesk","Inter",sans-serif}
+  h2 .tools{margin-left:auto}
+  /* aviso de nueva versión */
+  #upd{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:80;display:none;
+    background:var(--txt);color:#fff;border-radius:12px;padding:11px 16px;font-size:13px;
+    box-shadow:0 12px 40px rgba(0,0,0,.3);align-items:center;gap:12px}
+  #upd.show{display:flex}
+  #upd button{background:#fff;color:var(--txt);border:0;border-radius:8px;padding:6px 12px;font-weight:700;cursor:pointer;font-family:inherit}
+  .panel > h2::before,.cta h2 > span:first-child::before{content:"";width:4px;height:17px;border-radius:3px;
+    background:linear-gradient(var(--sec-now),var(--accent-2));display:inline-block;margin-right:2px}
+  h3{font-size:11px;margin:20px 0 8px;color:var(--soft);text-transform:uppercase;letter-spacing:.08em;font-weight:700}
+  .mark svg{width:62%;height:62%;display:block}
+  @keyframes viewIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+  #view{animation:viewIn .28s cubic-bezier(.2,.7,.3,1)}
+  @media (prefers-reduced-motion:reduce){#view{animation:none}}
+
+  /* ---------- layout shell ---------- */
+  .shell{display:grid;grid-template-columns:242px 1fr;min-height:100vh}
+  .sidebar{color:var(--side-txt);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow-y:auto;
+    background:linear-gradient(190deg,#16223e 0%,#101a30 45%,#0c1428 100%);border-right:1px solid rgba(255,255,255,.06)}
+  .brand{display:flex;align-items:center;gap:11px;padding:20px 18px 16px;font-weight:700;font-size:15.5px;color:#fff;
+    letter-spacing:-.01em;font-family:"Space Grotesk","Inter",sans-serif}
+  .brand .mark{width:32px;height:32px;border-radius:10px;background:var(--grad-hero);background-size:200% 200%;
+    animation:markShift 8s ease infinite;display:grid;place-items:center;font-size:16px;
+    box-shadow:0 6px 18px rgba(124,92,255,.5)}
+  @keyframes markShift{0%,100%{background-position:0% 50%}50%{background-position:100% 50%}}
+  .navgrp{padding:6px 10px}
+  .navgrp{border-top:1px solid rgba(255,255,255,.04)}
+  .navgrp:first-child{border-top:0}
+  .navgrp .gh{padding:10px 12px 4px;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--sec,var(--side-muted));font-weight:700;display:flex;align-items:center;gap:7px}
+  .navgrp .gh::before{content:"";width:6px;height:6px;border-radius:2px;background:var(--sec,var(--side-muted))}
+  .navgrp button{width:100%;display:flex;align-items:center;gap:10px;background:none;border:0;color:var(--side-txt);
+    padding:9px 12px;border-radius:9px;cursor:pointer;font-size:13.5px;text-align:left;position:relative;
+    transition:background .14s,color .14s,transform .14s}
+  .navgrp button .ic{width:18px;text-align:center;opacity:.8;font-size:14px;transition:transform .14s}
+  .navgrp button:hover{background:rgba(255,255,255,.06);color:#fff}
+  .navgrp button:hover .ic{transform:scale(1.15)}
+  .navgrp button.active{color:#fff;background:linear-gradient(120deg,var(--accent),#8b5cf6);
+    box-shadow:inset 3px 0 0 var(--sec,#fff), 0 8px 20px rgba(91,75,230,.45)}
+  .navgrp button.active .ic{opacity:1;transform:scale(1.1)}
+  .sideuser{margin-top:auto;padding:12px;border-top:1px solid var(--side-2);font-size:12.5px}
+  .sideuser .who{display:flex;align-items:center;gap:9px;padding:6px 4px}
+  .sideuser .av{width:28px;height:28px;border-radius:50%;background:var(--accent-2);display:grid;place-items:center;color:#fff;font-weight:700;font-size:12px}
+  .sideuser button{margin-top:6px;width:100%;background:var(--side-2);border:0;color:var(--side-txt);border-radius:8px;padding:7px;cursor:pointer;font-size:12.5px}
+  .sideuser button:hover{color:#fff}
+
+  .content{display:flex;flex-direction:column;min-width:0}
+  .topbar{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.78);backdrop-filter:blur(12px) saturate(1.4);
+    border-bottom:1px solid var(--line);padding:14px 28px;display:flex;align-items:center;gap:14px}
+  .topbar::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;
+    background:linear-gradient(90deg,var(--sec-now),var(--accent-2) 60%,transparent)}
+  .topbar .pt{font-size:17.5px;font-weight:700;letter-spacing:-.015em;font-family:"Space Grotesk","Inter",sans-serif;
+    display:flex;align-items:center;gap:9px}
+  .topbar .pt::before{content:"";width:9px;height:9px;border-radius:3px;background:var(--sec-now);
+    box-shadow:0 0 0 4px var(--sec-now-soft)}
+  .topbar .sp{flex:1}
+  .topbar .pill{background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:5px 12px;font-size:12px;color:var(--muted);white-space:nowrap;transition:border-color .12s,color .12s}
+  .burger{display:none;background:none;border:0;font-size:20px;cursor:pointer;color:var(--txt)}
+  main{padding:26px 28px 60px;max-width:1180px;width:100%}
+
+  /* ---------- período ---------- */
+  .periodo{display:flex;gap:10px;align-items:center;padding:10px 28px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap;font-size:13px}
+  .periodo label{color:var(--muted);font-size:12px}
+  .periodo #pe-lbl{color:var(--soft);font-size:12px}
+
+  /* ---------- hero de inicio ---------- */
+  .hero{border-radius:20px;padding:28px 30px;margin-bottom:24px;color:#fff;position:relative;overflow:hidden;
+    background:var(--grad-hero);background-size:220% 220%;animation:heroFlow 16s ease infinite;
+    box-shadow:0 18px 48px rgba(91,75,230,.32)}
+  @keyframes heroFlow{0%,100%{background-position:0% 50%}50%{background-position:100% 50%}}
+  .hero::after{content:"";position:absolute;right:-70px;top:-90px;width:300px;height:300px;border-radius:50%;
+    background:radial-gradient(circle,rgba(255,255,255,.22),transparent 70%)}
+  .hero::before{content:"";position:absolute;right:110px;bottom:-140px;width:240px;height:240px;border-radius:50%;
+    background:radial-gradient(circle,rgba(255,255,255,.13),transparent 70%)}
+  .hero .greet{font-size:13px;opacity:.9;font-weight:500;letter-spacing:.02em}
+  .hero h1{font-size:28px;margin:5px 0 2px;font-weight:800;letter-spacing:-.02em;font-family:"Space Grotesk","Inter",sans-serif;position:relative;z-index:1;display:flex;align-items:center;gap:12px}
+  .hero h1 .hmark{width:36px;height:36px;border-radius:11px;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.3);display:grid;place-items:center;flex:none}
+  .hero h1 .hmark svg{width:64%;height:64%;display:block}
+  .hero .meta{font-size:12.5px;opacity:.82;display:flex;gap:16px;flex-wrap:wrap;margin-top:9px;position:relative;z-index:1}
+  .hero .metric{position:relative;z-index:1;display:flex;gap:14px;flex-wrap:wrap;margin-top:20px}
+  .hero .metric > div{min-width:150px;flex:1;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.18);
+    border-radius:13px;padding:12px 14px;backdrop-filter:blur(4px)}
+  .hero .metric .k{font-size:11px;opacity:.85;text-transform:uppercase;letter-spacing:.06em}
+  .hero .metric .v{font-size:21px;font-weight:750;margin-top:4px;font-variant-numeric:tabular-nums;font-family:"Space Grotesk","Inter",sans-serif}
+
+  /* ---------- accesos rápidos ---------- */
+  .quick{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:13px;margin-bottom:24px}
+  .qtile{background:var(--panel);border:1px solid var(--line);border-radius:15px;padding:16px;cursor:pointer;
+    box-shadow:var(--shadow);transition:transform .16s cubic-bezier(.2,.7,.3,1),box-shadow .16s,border-color .16s;text-align:left;position:relative;overflow:hidden}
+  .qtile::after{content:"";position:absolute;inset:0;background:linear-gradient(135deg,var(--qc,var(--accent)),transparent 55%);opacity:0;transition:opacity .16s}
+  .qtile:hover{transform:translateY(-3px) scale(1.01);box-shadow:var(--shadow-lg);border-color:var(--qc,var(--accent))}
+  .qtile:hover::after{opacity:.06}
+  .qtile .qi{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:18px;margin-bottom:11px;
+    background:color-mix(in srgb,var(--qc,var(--accent)) 15%,#fff);color:var(--qc,var(--accent))}
+  .qtile .qt{font-weight:700;font-size:13.5px}
+  .qtile .qd{font-size:11.5px;color:var(--soft);margin-top:2px}
+
+  /* ---------- cards ---------- */
+  .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(224px,1fr));gap:15px;margin-bottom:24px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:17px;box-shadow:var(--shadow);
+    position:relative;overflow:hidden;transition:transform .16s cubic-bezier(.2,.7,.3,1),box-shadow .16s}
+  .card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--cc,var(--accent))}
+  .card:hover{transform:translateY(-3px);box-shadow:var(--shadow-lg)}
+  .card .chip{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;font-size:17px;
+    background:color-mix(in srgb,var(--cc,var(--accent)) 14%,#fff);color:var(--cc,var(--accent));margin-bottom:11px}
+  .card.c-ok{--cc:var(--ok)} .card.c-bad{--cc:var(--bad)} .card.c-warn{--cc:var(--warn)}
+  .card .label{color:var(--muted);font-size:12px;font-weight:500}
+  .card .value{font-size:24px;font-weight:800;margin-top:4px;letter-spacing:-.02em;font-variant-numeric:tabular-nums;font-family:"Space Grotesk","Inter",sans-serif}
+  .card .sub{font-size:11.5px;color:var(--soft);margin-top:5px;line-height:1.5}
+
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  @media(max-width:900px){.grid2{grid-template-columns:1fr}}
+
+  /* ---------- panel / tables ---------- */
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:19px;margin-bottom:16px;box-shadow:var(--shadow)}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
+  thead th{color:var(--muted);font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.05em;background:var(--panel2)}
+  tbody tr{transition:background .1s}
+  tbody tr:nth-child(even) td{background:color-mix(in srgb,var(--panel2) 45%,transparent)}
+  tbody tr:last-child td{border-bottom:0}
+  td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .neg{color:var(--bad)}
+  .z{color:var(--soft)}
+  tr.subtot td{border-top:1px solid var(--line);font-weight:700;background:var(--panel2)}
+  tr.total td{border-top:2px solid var(--sec-now);font-weight:800;font-size:13.5px;background:var(--sec-now-soft)}
+  tr.click{cursor:pointer}
+  tr.click:hover td{background:var(--sec-now-soft)}
+
+  .bar{height:10px;background:linear-gradient(90deg,var(--sec-now),var(--accent-2));border-radius:99px;
+    box-shadow:0 1px 4px color-mix(in srgb,var(--sec-now) 35%,transparent)}
+  .bars td{border:0;padding:6px 10px}
+
+  /* ---------- controls ---------- */
+  button.act{background:linear-gradient(120deg,var(--accent),var(--accent-2));color:#fff;border:0;border-radius:10px;
+    padding:10px 17px;font-weight:600;cursor:pointer;font-size:13px;font-family:inherit;
+    box-shadow:0 4px 14px color-mix(in srgb,var(--accent) 40%,transparent);transition:transform .12s,box-shadow .12s,filter .12s}
+  button.act:hover{filter:brightness(1.06);transform:translateY(-1px);box-shadow:0 8px 22px color-mix(in srgb,var(--accent) 45%,transparent)}
+  button.act:active{transform:translateY(0)}
+  button.gh{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:9px;padding:8px 13px;cursor:pointer;font-size:12.5px;font-family:inherit;margin-right:6px;transition:border-color .12s,background .12s,color .12s}
+  button.gh:hover{border-color:var(--sec-now);background:var(--sec-now-soft);color:var(--sec-now)}
+  button.gh.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+  input,select{background:var(--panel);border:1px solid var(--line);color:var(--txt);border-radius:9px;padding:8px 11px;font:inherit;outline:none;transition:border-color .12s,box-shadow .12s}
+  input:focus,select:focus{border-color:var(--sec-now);box-shadow:0 0 0 3px var(--sec-now-soft)}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+  .ok{color:var(--ok)} .bad{color:var(--bad)} .warn{color:var(--warn)}
+  .muted{color:var(--muted)}
+  .badge{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:99px;font-size:11.5px;font-weight:700;
+    border:1px solid transparent}
+  .badge.ok{background:var(--ok-soft);color:var(--ok);border-color:color-mix(in srgb,var(--ok) 25%,transparent)}
+  .badge.bad{background:var(--bad-soft);color:var(--bad);border-color:color-mix(in srgb,var(--bad) 25%,transparent)}
+  .badge.warn{background:var(--warn-soft);color:var(--warn);border-color:color-mix(in srgb,var(--warn) 25%,transparent)}
+  .badge.mut{background:var(--panel2);color:var(--muted);border-color:var(--line)}
+  .lines input{width:100%}
+  .err{background:var(--bad-soft);border:1px solid color-mix(in srgb,var(--bad) 30%,transparent);color:var(--bad);padding:11px 14px;border-radius:11px;margin-bottom:14px;display:none;font-size:13px}
+  details summary{cursor:pointer}
+
+  .cta{background:linear-gradient(180deg,var(--sec-now-soft),var(--panel) 42%);border:1px solid var(--line);
+    border-radius:var(--radius);padding:17px 19px;margin-bottom:16px;box-shadow:var(--shadow)}
+  .cta h2{display:flex;justify-content:space-between;align-items:center;margin:0;gap:12px;flex-wrap:wrap}
+  .tools{display:flex;gap:6px}
+  .tools button{font-size:12px;padding:5px 11px}
+
+  /* ---------- modal comprobante ---------- */
+  .modal-bg{position:fixed;inset:0;background:rgba(15,21,38,.5);display:flex;align-items:flex-start;justify-content:center;padding:48px 16px;z-index:50;overflow:auto}
+  .modal{background:var(--panel);border-radius:14px;max-width:740px;width:100%;padding:22px;box-shadow:0 24px 64px rgba(16,24,40,.24)}
+  .modal .hdr{display:flex;justify-content:space-between;gap:12px;margin-bottom:14px}
+  .modal .cierra{background:none;border:0;color:var(--muted);font-size:22px;cursor:pointer;line-height:1}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;font-size:13px;margin-bottom:14px;color:var(--txt)}
+  .kv b{color:var(--muted);font-weight:500}
+
+  /* ---------- paleta de comandos (Ctrl/⌘ K) ---------- */
+  kbd{background:var(--panel2);border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:1px 5px;font:600 11px/1 ui-monospace,monospace;color:var(--muted)}
+  .cmdk-bg{position:fixed;inset:0;background:rgba(15,21,38,.45);z-index:70;display:flex;align-items:flex-start;justify-content:center;padding:12vh 16px}
+  .cmdk{background:var(--panel);border-radius:14px;width:100%;max-width:520px;box-shadow:0 24px 64px rgba(16,24,40,.28);overflow:hidden}
+  .cmdk > input{width:100%;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:14px 16px;font-size:15px}
+  .cmdk > input:focus{box-shadow:none;border-color:var(--line)}
+  .cmdk .list{max-height:44vh;overflow:auto;padding:6px}
+  .cmdk .it{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:8px;cursor:pointer;font-size:13.5px}
+  .cmdk .it .ic{width:18px;text-align:center}
+  .cmdk .it small{color:var(--soft);margin-left:auto;font-size:11px}
+  .cmdk .it.sel{background:var(--accent-soft);color:var(--accent);font-weight:600}
+  .topbar .pill.btn{cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+  .topbar button.pill{font-family:inherit;font-size:12px;line-height:1.5}
+  .topbar .pill.btn:hover{border-color:var(--accent);color:var(--accent)}
+  .topbar .pill.btn.danger{font-weight:600}
+  .topbar .pill.btn.danger:hover{border-color:var(--bad);color:var(--bad);background:var(--bad-soft)}
+  .estudio-acc{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 4px}
+  .emp-list{display:flex;flex-direction:column;gap:8px;margin:6px 0 18px}
+  .emp-item{display:flex;gap:6px;align-items:stretch}
+  .emp-item .emp-row{flex:1}
+  .emp-del,.emp-ed{border:1px solid var(--line);background:var(--panel2);border-radius:12px;padding:0 12px;cursor:pointer;font-size:14px;color:var(--muted);transition:border-color .12s,color .12s}
+  .emp-del:hover{border-color:var(--bad);color:var(--bad)}
+  .emp-ed:hover{border-color:var(--accent);color:var(--accent)}
+  #emp-new select{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--text,inherit);font-family:inherit;font-size:13px;margin-bottom:4px}
+  .fe-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px 16px;margin-top:8px}
+  .fe-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+  .fe-field label{font-size:12px;font-weight:600;color:var(--muted)}
+  .fe-field input,.fe-field select{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;
+    background:var(--panel);color:var(--text,inherit);font-family:inherit;font-size:13px}
+  .fe-field input:focus,.fe-field select:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:var(--accent)}
+  .fe-field .mut{font-weight:400}
+  .tbl-estudio{width:100%;border-collapse:collapse;font-size:12.5px;margin:6px 0 14px}
+  .tbl-estudio th{text-align:left;padding:7px 8px;border-bottom:2px solid var(--line);font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
+  .tbl-estudio td{padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
+  .tbl-estudio td.r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .tbl-estudio tbody tr{cursor:pointer}
+  .tbl-estudio tbody tr:hover{background:var(--panel2)}
+  .al{display:inline-block;font-size:11px;padding:2px 7px;border-radius:999px;margin:1px 0;background:var(--panel2);border:1px solid var(--line)}
+  .al-iva_a_pagar,.al-vence_pronto{border-color:var(--warn,#c60);color:var(--warn,#c60)}
+  .al-vencido,.al-error{border-color:var(--bad);color:var(--bad)}
+  .al-sin_movimientos{color:var(--muted)}
+  .chk-tbl td{text-align:center}
+  .chk-tbl td:first-child{text-align:left}
+  .chk{display:inline-block;width:22px;height:22px;line-height:22px;border-radius:6px;font-weight:700}
+  .chk.ok{background:var(--ok-soft,rgba(30,160,90,.14));color:var(--ok,#1a8)}
+  .chk-tbl td[data-auto="0"]{cursor:pointer}
+  .chk-tbl td[data-auto="0"]:hover .chk{background:var(--panel2)}
+  .chk.auto{opacity:.45}
+  .lk{background:none;border:0;color:var(--accent);cursor:pointer;font:inherit;font-weight:600;padding:0}
+  .avisos-list{display:flex;flex-direction:column;gap:6px;max-height:60vh;overflow:auto}
+  .aviso{text-align:left;border:1px solid var(--line);border-left-width:4px;border-radius:8px;padding:8px 11px;
+    background:var(--panel2);cursor:pointer;font:inherit;font-size:13px;transition:border-color .12s}
+  .aviso:hover{border-color:var(--accent)}
+  .aviso.a-crit{border-left-color:var(--bad)}
+  .aviso.a-warn{border-left-color:var(--warn,#c60)}
+  .aviso.a-mut{border-left-color:var(--line)}
+  #avisos-btn.danger{border-color:var(--bad);color:var(--bad);font-weight:600}
+  .aviso-banner{width:100%;text-align:left;border:1px solid var(--warn,#c60);border-radius:10px;padding:10px 13px;
+    background:var(--warn-soft,rgba(200,100,0,.08));color:inherit;cursor:pointer;font:inherit;font-size:13px;margin:2px 0 8px}
+  .aviso-banner.crit{border-color:var(--bad);background:var(--bad-soft,rgba(200,40,40,.08))}
+  .emp-row{text-align:left;border:1px solid var(--line);background:var(--panel2);border-radius:12px;padding:11px 14px;cursor:pointer;display:flex;flex-direction:column;gap:2px;font-family:inherit;transition:border-color .12s}
+  .emp-row:hover{border-color:var(--accent)}
+  .emp-row.on{border-color:var(--accent);background:var(--accent-soft,rgba(91,75,230,.08))}
+  .emp-row .emp-n{font-weight:600;font-size:14px}
+  .emp-row .emp-m{font-size:12px;color:var(--muted)}
+  .emp-row[data-off] .emp-n{color:var(--muted)}
+
+  /* ---------- inicio de sesión / bienvenida ---------- */
+  .auth{min-height:100vh;display:grid;grid-template-columns:1.05fr .95fr}
+  .auth .brandside{position:relative;overflow:hidden;color:#fff;padding:52px 50px;display:flex;flex-direction:column;
+    gap:22px;background:var(--grad-hero);background-size:220% 220%;animation:heroFlow 16s ease infinite}
+  .auth .brandside::after{content:"";position:absolute;right:-120px;top:-120px;width:360px;height:360px;border-radius:50%;
+    background:radial-gradient(circle,rgba(255,255,255,.16),transparent 70%)}
+  .auth .brandside .logo{display:flex;align-items:center;gap:12px;font:700 22px/1 "Space Grotesk","Inter",sans-serif;position:relative;z-index:1}
+  .auth .brandside .logo .mark{width:40px;height:40px;border-radius:12px;background:rgba(255,255,255,.18);
+    border:1px solid rgba(255,255,255,.3);display:grid;place-items:center;font-size:20px}
+  .auth .brandside h2{font-size:32px;line-height:1.18;margin:0;max-width:15ch;font-family:"Space Grotesk","Inter",sans-serif;position:relative;z-index:1}
+  .auth .brandside .lead{opacity:.9;max-width:40ch;font-size:14px;position:relative;z-index:1}
+  .auth .brandside .chips{display:flex;flex-wrap:wrap;gap:8px;position:relative;z-index:1}
+  .auth .brandside .chips span{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.22);
+    border-radius:99px;padding:5px 12px;font-size:12px}
+  .auth .brandside .art{margin-top:auto;position:relative;z-index:1}
+  .auth .brandside .art svg{width:100%;max-width:460px;height:auto;filter:drop-shadow(0 20px 40px rgba(0,0,0,.25))}
+  .auth .brandside .foot{opacity:.75;font-size:12px;position:relative;z-index:1}
+  .auth .formside{display:grid;place-items:center;padding:32px;background:var(--panel)}
+  .login-card{position:relative;background:var(--panel);border-radius:18px;width:100%;max-width:360px;padding:8px 4px}
+  .login-card .mark{width:46px;height:46px;border-radius:13px;background:var(--grad-hero);display:grid;place-items:center;
+    font-size:23px;color:#fff;margin-bottom:18px;box-shadow:0 10px 26px rgba(124,92,255,.4)}
+  .login-card h1{font-size:22px;margin:0 0 4px;letter-spacing:-.02em;font-family:"Space Grotesk","Inter",sans-serif}
+  .login-card p{margin:0 0 20px;color:var(--muted);font-size:13px}
+  .login-card label{display:block;font-size:12px;color:var(--muted);margin:12px 0 5px}
+  .login-card input{width:100%}
+  .login-card button{width:100%;margin-top:20px}
+  .login-foot{text-align:center;margin-top:16px;font-size:11.5px;color:var(--soft)}
+  @media(max-width:860px){
+    .auth{grid-template-columns:1fr}
+    .auth .brandside{padding:32px 28px;gap:16px}
+    .auth .brandside .art,.auth .brandside .foot{display:none}
+    .auth .brandside h2{font-size:24px}
+  }
+
+  @media(max-width:900px){
+    .shell{grid-template-columns:1fr}
+    .sidebar{position:fixed;left:0;top:0;width:236px;z-index:60;transform:translateX(-100%);transition:transform .2s}
+    .sidebar.open{transform:none}
+    .burger{display:block}
+    .scrim{position:fixed;inset:0;background:rgba(15,21,38,.4);z-index:55;display:none}
+    .scrim.on{display:block}
+  }
+  @media print{
+    .sidebar,.topbar,.periodo,.err,.tools,.cierra,.burger{display:none!important}
+    .content{display:block}
+    body,.shell{background:#fff}
+    .panel,.cta,.modal,.modal-bg{border:0;background:#fff;box-shadow:none;padding:0;margin:0 0 12px}
+    .modal-bg{position:static;padding:0}
+    main{padding:0;max-width:none}
+    table{font-size:11px}
+    thead th{background:#fff}
+    tbody tr td,tbody tr:nth-child(even) td{background:#fff!important}
+    tr.total td{background:#fff!important;border-top:2px solid #000}
+    .hero{background:#fff!important;color:#000;box-shadow:none;animation:none}
+    .hero .metric > div{border:1px solid #ccc}
+    #view{animation:none}
+    .card::before,.qtile{display:none}
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script>
+const API = location.origin;
+// marca: libro contable (Aranduka = "libro" en guaraní)
+const MARK = `<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <path d="M5 4.4A1.5 1.5 0 0 1 6.5 2.9H18.2c.5 0 .8.4.8.8v15.1c0 .4-.3.8-.8.8H6.5A1.5 1.5 0 0 0 5 21.1V4.4Z" fill="#fff"/>
+  <path d="M9.2 3v17.6" stroke="#5b4be6" stroke-width="1.4"/>
+  <path d="M12 7.6h4.2M12 10.6h4.2M12 13.6h2.6" stroke="#5b4be6" stroke-width="1.4" stroke-linecap="round"/>
+</svg>`;
+let CFG = {moneda_decimales:0, moneda_simbolo:"", moneda:"PYG"};
+let TOKEN = null;
+try { TOKEN = localStorage.getItem("contable_token"); } catch(e){}
+let EMPRESA = null;
+try { EMPRESA = localStorage.getItem("aranduka_empresa"); } catch(e){}
+function setEmpresa(slug){
+  EMPRESA = slug || null;
+  try { slug ? localStorage.setItem("aranduka_empresa", slug) : localStorage.removeItem("aranduka_empresa"); } catch(e){}
+  bustCache();
+}
+function hdrs(base){
+  const h = Object.assign({}, base||{});
+  if(TOKEN) h.Authorization = "Bearer " + TOKEN;
+  if(EMPRESA) h["X-Empresa"] = EMPRESA;
+  return h;
+}
+
+// caché en memoria de las lecturas (GET) para que navegar entre secciones sea instantáneo
+const _cache = new Map();
+function bustCache(){ _cache.clear(); }
+async function api(path, opts){
+  opts = opts || {};
+  const isGet = !opts.method || opts.method === "GET";
+  if(isGet){
+    const hit = _cache.get(path);
+    if(hit && Date.now() - hit.t < 12000) return hit.v;
+  }
+  opts.headers = hdrs(opts.headers);
+  const r = await fetch(API + path, opts);
+  if(r.status === 401 && CFG.seguridad_activa === "1"){ TOKEN = null; try{localStorage.removeItem("contable_token");}catch(e){} renderLogin(); throw new Error("Sesión expirada"); }
+  if(!r.ok){ const t = await r.text(); throw new Error(r.status + " " + t); }
+  const v = r.status === 204 ? null : await r.json();
+  if(isGet) _cache.set(path, {t: Date.now(), v});
+  else bustCache();   // cualquier alta/cambio invalida la caché
+  return v;
+}
+// POST/PUT JSON helper
+async function apiJson(path, body, method){
+  return api(path, {method: method||"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+}
+function showErr(e){ const el=document.getElementById("err"); if(!el){ console.error(e); return; }
+  el.textContent=String(e.message||e); el.style.display="block"; el.scrollIntoView({block:"nearest"}); }
+function clrErr(){ const el=document.getElementById("err"); if(el) el.style.display="none"; }
+
+function fmt(x){
+  if(x==null) return "";
+  const d = +CFG.moneda_decimales;
+  let s = Number(x).toLocaleString("es-PY",{minimumFractionDigits:d,maximumFractionDigits:d});
+  return (CFG.moneda_simbolo? CFG.moneda_simbolo+" ":"") + s;
+}
+function num(x,d){ if(x==null) return ""; if(d==null) d=+CFG.moneda_decimales;
+  return Number(x).toLocaleString("es-PY",{minimumFractionDigits:d,maximumFractionDigits:d}); }
+// formato contable: 0 -> "–", negativo -> "(1.234)" en rojo
+function fmtc(x){
+  const n = Number(x||0);
+  if(Math.abs(n) < 0.005) return '<span class="z">–</span>';
+  if(n < 0) return '<span class="neg">('+num(-n)+')</span>';
+  return num(n);
+}
+function exportCSV(nombre, cols, rows){
+  const esc = v => '"'+String(v==null?"":v).replace(/"/g,'""')+'"';
+  const lines = [cols.map(c=>esc(c.t)).join(";")];
+  rows.forEach(r=>lines.push(cols.map(c=>esc(c.raw?c.raw(r):(r[c.k]??""))).join(";")));
+  const blob = new Blob(["﻿"+lines.join("\r\n")], {type:"text/csv;charset=utf-8"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = nombre+".csv"; a.click();
+}
+// encabezado de reporte con herramientas (imprimir / exportar)
+function repHead(titulo, subt, onCSV, xlsKey){
+  const xls = xlsKey ? `<button class="act" data-xls>⬇ Excel</button>` : "";
+  const h = el(`<div class="cta"><h2><span>${titulo}${subt?` <span class="muted" style="font-weight:400">· ${subt}</span>`:""}</span>
+    <span class="tools">${xls}<button class="gh" data-print>Imprimir</button>${onCSV?'<button class="gh" data-csv>CSV</button>':""}</span></h2></div>`);
+  h.querySelector("[data-print]").onclick = ()=>window.print();
+  if(onCSV) h.querySelector("[data-csv]").onclick = onCSV;
+  if(xlsKey) h.querySelector("[data-xls]").onclick = ()=>descargarXlsx(xlsKey);
+  return h;
+}
+async function descargarXlsx(key){
+  return descargarUrl("/export/"+key+".xlsx"+qsPer(), key+".xlsx");
+}
+async function descargarUrl(path, filename){
+  try{
+    const r = await fetch(API + path, {headers: hdrs()});
+    if(!r.ok) throw new Error(await r.text());
+    const b = await r.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(b); a.download = filename; a.click();
+  }catch(e){ showErr(e); }
+}
+// abre un endpoint autenticado en otra pestaña (fetch con token -> blob)
+async function abrirConToken(path, tipo){
+  try{
+    const r = await fetch(API + path, {headers: hdrs()});
+    if(!r.ok) throw new Error(await r.text());
+    const b = new Blob([await r.blob()], {type: tipo || "text/html"});
+    window.open(URL.createObjectURL(b), "_blank");
+  }catch(e){ showErr(e); }
+}
+function el(html){ const t=document.createElement("template"); t.innerHTML=html.trim(); return t.content.firstChild; }
+
+/* ---------- período global ---------- */
+let PER = { desde:null, hasta:null, anio:null };
+function qsPer(extra){
+  const p = [];
+  if(PER.desde) p.push("desde="+PER.desde);
+  if(PER.hasta) p.push("hasta="+PER.hasta);
+  if(extra) p.push(extra);
+  return p.length ? "?"+p.join("&") : "";
+}
+async function initPeriodo(){
+  let ejs = [];
+  try{ ejs = await api("/ejercicios"); }catch(e){}
+  const hoy = new Date().toISOString().slice(0,10);
+  const anio = ejs.length ? ejs[0].anio : +hoy.slice(0,4);
+  PER = { anio, desde: anio+"-01-01", hasta: hoy };
+  const sel = document.getElementById("pe-ej");
+  sel.innerHTML = ejs.map(e=>`<option value="${e.anio}">${e.anio}${e.cerrado?" (cerrado)":""}</option>`).join("")
+    || `<option value="${anio}">${anio}</option>`;
+  sel.innerHTML += '<option value="__nuevo">+ abrir otro año…</option>';
+  sel.value = anio;
+  sel.addEventListener("change", async ()=>{
+    if(sel.value!=="__nuevo") return;
+    const y = prompt("Año del ejercicio a abrir (ej. "+(anio-1)+"):", String(anio-1));
+    sel.value = anio;
+    if(!y || !/^\d{4}$/.test(y)) return;
+    try{ await api("/ejercicios?anio="+y, {method:"POST"}); initPeriodo(); }
+    catch(e){ showErr(e); }
+  });
+  const sync = ()=>{ document.getElementById("pe-d").value = PER.desde; document.getElementById("pe-h").value = PER.hasta;
+    document.getElementById("pe-lbl").textContent = `${PER.desde} → ${PER.hasta}`; };
+  sync();
+  sel.onchange = ()=>{ if(sel.value==="__nuevo") return;
+    PER.anio = +sel.value; PER.desde = sel.value+"-01-01";
+    PER.hasta = (sel.value===String(new Date().getFullYear())) ? hoy : sel.value+"-12-31"; sync(); route(); };
+  document.getElementById("pe-ap").onclick = ()=>{
+    PER.desde = document.getElementById("pe-d").value || null;
+    PER.hasta = document.getElementById("pe-h").value || null;
+    document.getElementById("pe-lbl").textContent = `${PER.desde} → ${PER.hasta}`; route();
+  };
+}
+// pestañas que muestran la barra de período
+const TABS_PERIODO = new Set(["diario","mayor","cuentas","efin","fiscal","analitica","facturas"]);
+
+/* ---------- comprobante (voucher) ---------- */
+async function verComprobante(id){
+  let a;
+  try{ a = await api("/asientos/"+id); }catch(e){ showErr(e); return; }
+  const td = a.movimientos.reduce((s,m)=>s+m.debe,0), th = a.movimientos.reduce((s,m)=>s+m.haber,0);
+  const bg = el(`<div class="modal-bg"><div class="modal">
+    <div class="hdr"><h2 style="margin:0">Comprobante Nº ${a.id}${a.anulado?' <span class="bad">(ANULADO)</span>':''}</h2>
+      <span class="tools"><button class="gh" data-print>Imprimir</button><button class="cierra">×</button></span></div>
+    <div class="kv"><b>Fecha</b><span>${a.fecha}</span>
+      <b>Concepto</b><span>${a.concepto}</span>
+      <b>Referencia</b><span>${a.referencia||"—"}</span>
+      <b>Registrado por</b><span>${a.creado_por||"—"} · ${a.creado_en||""}</span></div>
+    <table><thead><tr><th>Código</th><th>Cuenta</th><th>Centro</th><th class="num">Debe</th><th class="num">Haber</th></tr></thead>
+      <tbody>${a.movimientos.map(m=>`<tr><td>${m.cuenta}</td>
+        <td>${m.cuenta_nombre||m.cuenta}${m.detalle?`<span class="muted"> · ${m.detalle}</span>`:""}</td>
+        <td>${m.centro_costo||""}</td><td class="num">${fmtc(m.debe)}</td><td class="num">${fmtc(m.haber)}</td></tr>`).join("")}
+      <tr class="total"><td colspan="3">TOTALES</td><td class="num">${num(td)}</td><td class="num">${num(th)}</td></tr>
+      </tbody></table></div></div>`);
+  bg.querySelector(".cierra").onclick = ()=>bg.remove();
+  bg.querySelector("[data-print]").onclick = ()=>window.print();
+  bg.onclick = e=>{ if(e.target===bg) bg.remove(); };
+  document.body.appendChild(bg);
+}
+function tbl(cols, rows){
+  const th = cols.map(c=>`<th class="${c.num?'num':''}">${c.t}</th>`).join("");
+  const tr = rows.map(r=>"<tr>"+cols.map(c=>`<td class="${c.num?'num':''}">${c.f?c.f(r):r[c.k]??""}</td>`).join("")+"</tr>").join("");
+  return `<table><thead><tr>${th}</tr></thead><tbody>${tr}</tbody></table>`;
+}
+
+/* ---------- confirmación (modal propio; window.confirm no siempre funciona embebido) ---------- */
+function confirmar(msg, textoSi, onSi){
+  const bg = el(`<div class="modal-bg"><div class="modal" style="max-width:400px">
+    <div class="hdr"><h2 style="margin:0">Confirmar</h2><button class="cierra">×</button></div>
+    <p style="margin:0 0 20px;color:var(--muted)">${msg}</p>
+    <div class="row" style="justify-content:flex-end;margin:0">
+      <button class="gh" data-no>Cancelar</button>
+      <button class="act" data-si>${textoSi||"Aceptar"}</button></div></div></div>`);
+  const cerrar = ()=>bg.remove();
+  bg.querySelector(".cierra").onclick = cerrar;
+  bg.querySelector("[data-no]").onclick = cerrar;
+  bg.querySelector("[data-si]").onclick = ()=>{ cerrar(); onSi(); };
+  bg.onclick = e=>{ if(e.target===bg) cerrar(); };
+  document.addEventListener("keydown", function esc(e){ if(e.key==="Escape"){ cerrar(); document.removeEventListener("keydown", esc); } });
+  document.body.appendChild(bg);
+}
+
+/* ---------- paleta de comandos ---------- */
+const GRUPO_COLOR = {   // tono para el menú lateral (fondo oscuro)
+  "Inicio":"#a5b4fc", "Operaciones":"#5eead4", "Contabilidad":"#c4b5fd",
+  "Impuestos":"#fcd34d", "Sistema":"#cbd5e1",
+};
+const SEC_COLOR = {     // tono para el área de contenido (fondo claro)
+  "Inicio":"#5b4be6", "Operaciones":"#0d9488", "Contabilidad":"#7c3aed",
+  "Impuestos":"#c2680a", "Sistema":"#475569",
+};
+function aplicarSeccion(grupo){
+  const c = SEC_COLOR[grupo] || "#5b4be6";
+  const r = document.documentElement.style;
+  r.setProperty("--sec-now", c);
+  r.setProperty("--sec-now-soft", `color-mix(in srgb, ${c} 12%, #fff)`);
+}
+function persistTab(){ try{ sessionStorage.setItem("contable_tab", current); }catch(e){} }
+function irTab(id){ current = id; persistTab(); renderNav(); toggleSide(false); route(); }
+function openPalette(){
+  if(document.querySelector(".cmdk-bg")) return;
+  const items = TABS.map(t=>({ic:t[3], txt:t[1], hint:t[4], go:()=>irTab(t[0])}));
+  const bg = el(`<div class="cmdk-bg"><form class="cmdk">
+    <input placeholder="Ir a una sección…  (↑ ↓ para elegir, Enter para abrir)" autocomplete="off" spellcheck="false">
+    <div class="list"></div></form></div>`);
+  const inp = bg.querySelector("input"), list = bg.querySelector(".list");
+  bg.querySelector("form").onsubmit = (e)=>{ e.preventDefault(); if(shown[sel]){ shown[sel].go(); bg.remove(); } };
+  let sel = 0, shown = items.slice();
+  const paint = ()=>{
+    list.innerHTML = shown.map((it,i)=>`<div class="it ${i===sel?'sel':''}" data-i="${i}">
+      <span class="ic">${it.ic||"›"}</span>${it.txt}<small>${it.hint||""}</small></div>`).join("")
+      || '<div class="it" style="color:var(--soft)">Sin resultados</div>';
+    list.querySelectorAll(".it[data-i]").forEach(d=>d.onclick=()=>{ shown[+d.dataset.i].go(); bg.remove(); });
+    const s = list.querySelector(".it.sel"); if(s) s.scrollIntoView({block:"nearest"});
+  };
+  inp.oninput = ()=>{
+    const q = inp.value.toLowerCase().trim();
+    shown = items.filter(it=>(it.txt+" "+(it.hint||"")).toLowerCase().includes(q));
+    sel = 0; paint();
+  };
+  inp.onkeydown = (e)=>{
+    if(e.key==="ArrowDown"){ sel=Math.min(sel+1,shown.length-1); paint(); e.preventDefault(); }
+    else if(e.key==="ArrowUp"){ sel=Math.max(sel-1,0); paint(); e.preventDefault(); }
+    else if(e.key==="Enter" && shown[sel]){ shown[sel].go(); bg.remove(); }
+    else if(e.key==="Escape"){ bg.remove(); }
+  };
+  bg.onclick = e=>{ if(e.target===bg) bg.remove(); };
+  document.body.appendChild(bg); inp.focus(); paint();
+}
+document.addEventListener("keydown", e=>{
+  if((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==="k"){ e.preventDefault(); openPalette(); }
+});
+
+/* formulario plegable: campos=[{k,label,type?,options?,value?}], onSubmit(datos) */
+function miniForm(titulo, campos, onSubmit){
+  const wrap = el(`<div class="panel"><div class="row"><button class="gh" data-t>+ ${titulo}</button></div>
+    <form style="display:none"><h3>${titulo}</h3><div class="ff"></div>
+      <div class="row"><button class="act" type="submit">Guardar</button></div></form></div>`);
+  const form = wrap.querySelector("form");
+  wrap.querySelector("[data-t]").onclick = ()=>{ form.style.display = form.style.display==="none"?"block":"none"; };
+  wrap.querySelector(".ff").innerHTML = campos.map(c=>{
+    if(c.type==="select") return `<label class="row">${c.label}<select name="${c.k}">${
+      c.options.map(o=>`<option value="${o.v}">${o.t}</option>`).join("")}</select></label>`;
+    return `<label class="row">${c.label}<input name="${c.k}" type="${c.type||'text'}" ${c.type==='number'?'step="any"':''} value="${c.value??''}" style="flex:1"></label>`;
+  }).join("");
+  form.onsubmit = async (e)=>{
+    e.preventDefault(); clrErr();
+    const d = {};
+    campos.forEach(c=>{ let v = form.elements[c.k].value;
+      if(c.type==="number") v = v===""?null:Number(v);
+      if(c.type==="checkbox") v = form.elements[c.k].checked;
+      d[c.k] = v; });
+    try{ await onSubmit(d); route(); }catch(err){ showErr(err); }
+  };
+  return wrap;
+}
+
+// [id, etiqueta, vista, icono, grupo]
+const TABS = [
+  ["dashboard","Panel", viewDashboard, "📊", "Inicio"],
+  ["facturas","Facturas", viewFacturas, "🧾", "Operaciones"],
+  ["diario","Libro diario", viewDiario, "📓", "Contabilidad"],
+  ["mayor","Libro mayor", viewMayor, "📗", "Contabilidad"],
+  ["cuentas","Plan de cuentas", viewCuentas, "🗂️", "Contabilidad"],
+  ["efin","Estados financieros", viewReportes, "📈", "Contabilidad"],
+  ["cartera","Cobrar y pagar", viewCartera, "💳", "Operaciones"],
+  ["inventario","Inventario", viewInventario, "📦", "Operaciones"],
+  ["nomina","Nómina", viewNomina, "👥", "Operaciones"],
+  ["analitica","Analítica y activos", viewAnalitica, "🏷️", "Operaciones"],
+  ["fiscal","Fiscal y cierre", viewFiscal, "🧾", "Impuestos"],
+  ["fe","Factura electrónica", viewFE, "⚡", "Impuestos"],
+  ["migracion","Importar / Migración", viewMigracion, "⬆️", "Sistema"],
+  ["integraciones","Integraciones", viewIntegraciones, "🔌", "Sistema"],
+  ["usuarios","Usuarios y accesos", viewUsuarios, "👤", "Sistema"],
+  ["auditoria","Auditoría", viewAuditoria, "🛡️", "Sistema"],
+];
+let current = "dashboard";
+let USR = null;
+
+function renderShell(){
+  const app = document.getElementById("app");
+  app.innerHTML = `
+    <div class="scrim" id="scrim"></div>
+    <div class="shell">
+      <aside class="sidebar" id="sidebar">
+        <div class="brand"><span class="mark">${MARK}</span> <span>Aranduka</span></div>
+        <div id="nav" style="flex:1"></div>
+        <div class="sideuser" id="sideuser"></div>
+      </aside>
+      <div class="content">
+        <div class="topbar">
+          <button class="burger" id="burger">☰</button>
+          <span class="pt" id="pt">Panel</span>
+          <button class="pill btn" id="emp-btn" title="Cambiar de empresa" style="display:none">🏢 <span id="emp-lbl">—</span> ▾</button>
+          <span class="sp"></span>
+          <span class="pill btn" id="cmdk-btn" title="Buscar sección">🔎 Ir a… <kbd>Ctrl K</kbd></span>
+          <button class="pill btn" id="avisos-btn" title="Vencimientos" style="display:none">🔔 <span id="avisos-n">0</span></button>
+          <span class="pill" id="pill-pais">—</span>
+          <span class="pill" id="pill-fecha">—</span>
+          <button class="pill btn danger" id="logout-btn" title="Cerrar sesión y volver al inicio">⏻ Salir</button>
+        </div>
+        <div class="periodo" id="periodo" style="display:none">
+          <label>Ejercicio</label><select id="pe-ej"></select>
+          <label>Desde</label><input type="date" id="pe-d">
+          <label>Hasta</label><input type="date" id="pe-h">
+          <button class="act" id="pe-ap" style="padding:6px 14px">Aplicar</button>
+          <span id="pe-lbl"></span>
+        </div>
+        <main>
+          <div class="err" id="err"></div>
+          <div id="view"></div>
+        </main>
+      </div>
+    </div>`;
+  document.getElementById("burger").onclick = ()=>toggleSide(true);
+  document.getElementById("scrim").onclick = ()=>toggleSide(false);
+  document.getElementById("cmdk-btn").onclick = openPalette;
+  document.getElementById("logout-btn").onclick = ()=>confirmar(
+    "¿Cerrás la sesión y volvés a la pantalla de inicio?", "Sí, salir", cerrarSesion);
+  const eb = document.getElementById("emp-btn");
+  if(CFG.multiempresa && EMPRESA){
+    eb.style.display = "";
+    document.getElementById("emp-lbl").textContent = EMP_NOMBRE || EMPRESA;
+    eb.onclick = ()=>pantallaEmpresas();
+  }
+  if(CFG.multiempresa){
+    document.getElementById("avisos-btn").onclick = panelAvisos;
+    cargarAvisos();
+  }
+}
+
+let AVISOS = null;
+async function cargarAvisos(){
+  try{ AVISOS = await api("/estudio/avisos"); }catch(e){ return; }
+  const b = document.getElementById("avisos-btn"), n = document.getElementById("avisos-n");
+  if(!b) return;
+  b.style.display = "";
+  n.textContent = AVISOS.total;
+  b.classList.toggle("danger", AVISOS.criticos > 0);
+  b.title = AVISOS.total ? "Vencimientos y pendientes" : "Sin avisos · configurar recordatorios";
+}
+function panelAvisos(){
+  const a = AVISOS || {avisos:[], total:0};
+  const U = {3:"crit", 2:"warn", 1:"mut"};
+  const filas = a.avisos.map(x=>`<button class="aviso a-${U[x.urgencia]}" data-slug="${x.slug}">
+    <b>${x.cliente}</b> — ${x.texto}${x.fecha?` <span class="muted">· ${x.fecha}</span>`:""}</button>`).join("");
+  const m = el(`<div class="modal-bg"><div class="modal" style="max-width:520px">
+    <h3>Vencimientos y pendientes (${a.total})</h3>
+    <div class="avisos-list">${filas||'<p class="muted">Sin avisos. Todo al día. ✓</p>'}</div>
+    <div style="display:flex;justify-content:space-between;margin-top:10px">
+      <button class="gh" id="av-config">⚙ Recordatorios por email</button>
+      <button class="gh" id="av-cerrar">Cerrar</button></div>
+  </div></div>`);
+  document.body.appendChild(m);
+  m.querySelector("#av-cerrar").onclick = ()=>m.remove();
+  m.querySelector("#av-config").onclick = ()=>{ m.remove(); pantallaConfigAvisos(); };
+  m.onclick = (e)=>{ if(e.target===m) m.remove(); };
+  m.querySelectorAll(".aviso").forEach(btn=>btn.onclick=()=>{
+    m.remove();
+    if(btn.dataset.slug && btn.dataset.slug!==EMPRESA){ setEmpresa(btn.dataset.slug); EMP_NOMBRE=null; arrancar(); }
+  });
+}
+
+/* ---------------- multiempresa ---------------- */
+let EMP_NOMBRE = null;
+async function pantallaEmpresas(msg, editar){
+  if(typeof msg !== "string") msg = "";
+  let lista = [];
+  try{ lista = await api("/empresas"); }catch(e){ lista = []; }
+  const ed = (typeof editar === "string") ? lista.find(e=>e.slug===editar) : null;
+  const esAdmin = !USR || USR.rol === "ADMIN";
+  const RENTA = {ire_general:"IRE general", ire_simple:"IRE SIMPLE", resimple:"RESIMPLE", irp:"IRP (persona física)", ninguno:"sin renta"};
+  const filas = lista.map(e=>`<div class="emp-item" data-buscar="${((e.nombre||'')+' '+(e.ruc||'')+' '+(e.encargado||'')).toLowerCase().replace(/"/g,'')}">
+      <button class="emp-row${e.slug===EMPRESA?' on':''}" data-slug="${e.slug}" ${e.activa?'':'data-off'}>
+        <span class="emp-n">${e.nombre}</span>
+        <span class="emp-m">${e.ruc?('RUC '+e.ruc+(e.dv!=null?'-'+e.dv:'')):'sin RUC'} · ${RENTA[e.regimen_renta]||e.regimen_renta||'—'}${e.activa?'':' · archivada'}${e.encargado?' · 👤 '+e.encargado:(esAdmin?' · <span style="color:#b45309">sin encargado</span>':'')}</span>
+      </button>
+      ${esAdmin?`<button class="emp-eq" data-eq="${e.slug}" title="Equipo a cargo de este cliente">👥</button>
+      <button class="emp-ed" data-ed="${e.slug}" title="Editar ficha">✎</button>
+      <button class="emp-del" data-del="${e.slug}" title="Eliminar esta empresa y su base">🗑</button>`:""}
+    </div>`).join("");
+  const v = (k,d)=> ed && ed[k]!=null ? ed[k] : (d||"");
+  const opt = (val,txt,sel)=>`<option value="${val}"${sel===val?' selected':''}>${txt}</option>`;
+  const selPersona = `<select id="en-tp">${opt("juridica","Persona jurídica (SA, SRL, EAS)",v("tipo_persona","juridica"))}${opt("fisica","Persona física (unipersonal, profesional)",v("tipo_persona"))}</select>`;
+  const selRenta = `<select id="en-rr">${Object.entries(RENTA).map(([k,t])=>opt(k,t,v("regimen_renta","ire_general"))).join("")}</select>`;
+  const selIva = `<select id="en-ri">${opt("general","IVA general (10/5)",v("regimen_iva","general"))}${opt("simplificado","IVA simplificado",v("regimen_iva"))}${opt("ninguno","No liquida IVA",v("regimen_iva"))}</select>`;
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>${ed?"Editar ficha":"Elegí una empresa"}</h1>
+    <p>${ed?"Datos del cliente "+ed.nombre:"Cada cliente del estudio tiene su contabilidad separada."}</p>
+    <div class="err" id="err" style="${msg?'display:block':''}">${msg||""}</div>
+    ${ed?"":'<div id="avisos-banner"></div>'}
+    ${ed||!esAdmin?"":`<div class="estudio-acc">
+      ${lista.length?'<button class="gh" id="ver-tablero">📊 Tablero del estudio</button><button class="gh" id="ver-checklist">✅ Checklist mensual</button><button class="gh" id="ver-honorarios">💰 Honorarios</button>':""}
+      <button class="gh" id="cfg-avisos">🔔 Recordatorios por email</button>
+      <button class="gh" id="act-padron">🔄 Actualizar padrón RUC</button>
+    </div>
+    <div class="muted" id="padron-estado" style="font-size:12px;margin:4px 0"></div>`}
+    ${ed||lista.length<=6?"":'<input id="emp-buscar" placeholder="Buscar cliente por nombre o RUC…" autocomplete="off" style="width:100%;margin:4px 0 6px">'}
+    ${ed?"":`<div class="emp-list">${filas||`<p class="muted">${esAdmin?'Todavía no hay empresas cargadas.':'Todavía no te asignaron ningún cliente. Pedile al administrador que te asigne.'}</p>`}<p class="muted" id="emp-nada" style="display:none">Ningún cliente coincide con la búsqueda.</p></div>`}
+    ${(esAdmin||ed)?`<form id="emp-new">
+      <label for="en-nom">${ed?"Razón social":"Nueva empresa"}</label>
+      <input id="en-nom" placeholder="Razón social del cliente" autocomplete="off" value="${v("nombre").replace(/"/g,"&quot;")}">
+      <label for="en-ruc">RUC <span class="muted">(el sistema completa el DV y la razón social)</span></label>
+      <input id="en-ruc" placeholder="80012345" autocomplete="off" value="${v("ruc")}${ed&&ed.dv!=null?"-"+ed.dv:""}">
+      <div class="muted" id="en-ruc-hint" style="font-size:12px;margin:-2px 0 6px"></div>
+      <label>Tipo de contribuyente</label>${selPersona}
+      <label>Régimen de renta</label>${selRenta}
+      <label>Régimen de IVA</label>${selIva}
+      <label for="en-mc">Mes de cierre</label>
+      <input id="en-mc" type="number" min="1" max="12" value="${v("mes_cierre",12)}">
+      <label for="en-ac">Actividad económica <span class="muted">(opcional)</span></label>
+      <input id="en-ac" autocomplete="off" value="${v("actividad").replace(/"/g,"&quot;")}">
+      <button class="act" type="submit">${ed?"Guardar cambios":"Crear empresa"}</button>
+    </form>`:""}
+    <div class="login-foot">${ed?'<a href="#" id="emp-cancel">← Cancelar</a>':(EMPRESA?'<a href="#" id="emp-cancel">← Volver</a>':'')}</div>`);
+  document.querySelectorAll(".emp-row").forEach(b=>b.onclick=()=>{
+    setEmpresa(b.dataset.slug);
+    EMP_NOMBRE = b.querySelector(".emp-n").textContent;
+    arrancar();
+  });
+  document.querySelectorAll(".emp-ed").forEach(b=>b.onclick=()=>pantallaEmpresas("", b.dataset.ed));
+  document.querySelectorAll(".emp-del").forEach(b=>b.onclick=()=>{
+    const slug = b.dataset.del;
+    confirmar(`¿Eliminar la empresa "${slug}" y TODA su contabilidad? No se puede deshacer.`,
+      "Sí, eliminar", async ()=>{
+        try{
+          await api("/empresas/"+encodeURIComponent(slug)+"?confirmar="+encodeURIComponent(slug), {method:"DELETE"});
+          if(EMPRESA===slug) setEmpresa(null);
+          pantallaEmpresas("Empresa eliminada.");
+        }catch(err){ pantallaEmpresas(String(err.message||err).replace(/^\d+\s*/,"")); }
+      });
+  });
+  const banner = document.getElementById("avisos-banner");
+  if(banner && lista.length) (async ()=>{
+    let a; try{ a = await api("/estudio/avisos"); }catch(e){ return; }
+    AVISOS = a;
+    if(!a.total) return;
+    banner.innerHTML = `<button class="aviso-banner ${a.criticos?'crit':'warn'}">
+      🔔 <b>${a.total}</b> vencimiento(s) o pendiente(s)${a.criticos?` · <b>${a.criticos} crítico(s)</b>`:""} — ver</button>`;
+    banner.querySelector("button").onclick = panelAvisos;
+  })();
+  const vt = document.getElementById("ver-tablero");
+  if(vt) vt.onclick = tableroEstudio;
+  const vh = document.getElementById("ver-honorarios");
+  if(vh) vh.onclick = pantallaHonorarios;
+  const vc = document.getElementById("ver-checklist");
+  if(vc) vc.onclick = ()=>pantallaChecklist();
+  const vca = document.getElementById("cfg-avisos");
+  if(vca) vca.onclick = pantallaConfigAvisos;
+  const ap = document.getElementById("act-padron");
+  if(ap) ap.onclick = ()=>confirmar(
+    "Descargar el padrón de la DNIT (~2 millones de contribuyentes, unos minutos y ~300 MB en la base). ¿Seguir?",
+    "Sí, actualizar", actualizarPadron);
+  document.querySelectorAll(".emp-eq").forEach(b=>b.onclick=()=>pantallaEquipo(b.dataset.eq));
+  const buscador = document.getElementById("emp-buscar");
+  if(buscador) buscador.oninput = ()=>{
+    const q = buscador.value.trim().toLowerCase();
+    let visibles = 0;
+    document.querySelectorAll(".emp-item").forEach(it=>{
+      const ok = !q || (it.dataset.buscar||"").includes(q);
+      it.style.display = ok ? "" : "none";
+      if(ok) visibles++;
+    });
+    const nada = document.getElementById("emp-nada");
+    if(nada) nada.style.display = visibles ? "none" : "block";
+  };
+  const cx0 = document.getElementById("emp-cancel");
+  if(cx0) cx0.onclick = (e)=>{ e.preventDefault(); ed ? pantallaEmpresas() : arrancar(); };
+  const rucInp = document.getElementById("en-ruc"), rucHint = document.getElementById("en-ruc-hint");
+  if(!rucInp) return;   // no admin / sin formulario de alta
+  rucInp.onblur = async ()=>{
+    const raw = rucInp.value.trim().replace(/[^\d-]/g,"");
+    if(!raw){ rucHint.textContent=""; return; }
+    rucHint.textContent = "Consultando…";
+    try{
+      const r = await api("/ruc/"+encodeURIComponent(raw));
+      if(r.ruc_completo) rucInp.value = r.ruc_completo;
+      if(r.nombre){
+        const nom = document.getElementById("en-nom");
+        if(!nom.value.trim()) nom.value = r.nombre;
+        rucHint.innerHTML = `✓ <strong>${r.nombre}</strong>${r.estado?` · ${r.estado}`:""}${r.activo===false?' <span class="neg">(no activo)</span>':""}`;
+      }else{
+        rucHint.textContent = "DV "+r.dv+" · no se encontró la razón social";
+      }
+    }catch(e){ rucHint.textContent = ""; }
+  };
+  const cx = document.getElementById("emp-cancel");
+  if(cx) cx.onclick = (e)=>{ e.preventDefault(); ed ? pantallaEmpresas() : arrancar(); };
+  document.getElementById("emp-new").onsubmit = async (e)=>{
+    e.preventDefault();
+    const body = {
+      nombre: document.getElementById("en-nom").value.trim(),
+      ruc: document.getElementById("en-ruc").value.trim() || null,
+      tipo_persona: document.getElementById("en-tp").value,
+      regimen_renta: document.getElementById("en-rr").value,
+      regimen_iva: document.getElementById("en-ri").value,
+      mes_cierre: +document.getElementById("en-mc").value || 12,
+      actividad: document.getElementById("en-ac").value.trim() || null,
+    };
+    if(!body.nombre) return;
+    try{
+      if(ed){
+        await apiJson("/empresas/"+encodeURIComponent(ed.slug), body, "PUT");
+        pantallaEmpresas("Ficha actualizada.");
+      }else{
+        const r = await apiJson("/empresas", body);
+        setEmpresa(r.slug); EMP_NOMBRE = r.nombre; arrancar();
+      }
+    }catch(err){ pantallaEmpresas(String(err.message||err).replace(/^\d+\s*/,""), ed?ed.slug:undefined); }
+  };
+}
+async function pantallaEquipo(slug){
+  let data, emp;
+  try{
+    [data, emp] = await Promise.all([
+      api("/empresas/"+encodeURIComponent(slug)+"/equipo"),
+      api("/empresas").then(l=>l.find(e=>e.slug===slug))]);
+  }catch(e){ return pantallaEmpresas(String(e.message||e).replace(/^\d+\s*/,"")); }
+  const asignados = new Set(data.equipo.map(m=>m.usuario));
+  const libres = (data.usuarios||[]).filter(u=>u.activo && !asignados.has(u.usuario));
+  const filas = data.equipo.map(m=>`<tr>
+    <td><strong>${m.nombre}</strong> <span class="muted">${m.usuario}</span></td>
+    <td class="r"><label style="font-weight:400"><input type="checkbox" class="eq-enc" data-u="${m.usuario}" ${m.encargado?"checked":""}> encargado</label></td>
+    <td class="r"><button class="gh eq-del" data-u="${m.usuario}">quitar</button></td>
+  </tr>`).join("");
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>Equipo · ${emp?emp.nombre:slug}</h1>
+    <p>Quién puede ver y trabajar la contabilidad de este cliente. El ADMIN siempre ve todo.</p>
+    <div class="err" id="err" style="display:none"></div>
+    <div style="overflow-x:auto"><table class="tbl-estudio">
+      <thead><tr><th>Persona</th><th class="r">Rol en el cliente</th><th></th></tr></thead>
+      <tbody>${filas||'<tr><td colspan="3" class="muted">Nadie asignado todavía.</td></tr>'}</tbody>
+    </table></div>
+    <div style="margin:12px 0 4px"><label for="eq-add">Asignar persona</label>
+      <select id="eq-add" style="min-width:200px">
+        <option value="">— elegí —</option>
+        ${libres.map(u=>`<option value="${u.usuario}">${u.nombre} (${u.rol})</option>`).join("")}
+      </select>
+      <label style="font-weight:400;margin-left:8px"><input type="checkbox" id="eq-add-enc"> como encargado</label>
+      <button class="act" id="eq-add-btn" style="padding:6px 12px;margin-left:8px">Asignar</button></div>
+    <div class="login-foot"><a href="#" id="eq-volver">← Volver a empresas</a></div>`);
+  document.getElementById("eq-volver").onclick = (e)=>{ e.preventDefault(); pantallaEmpresas(); };
+  document.getElementById("eq-add-btn").onclick = async ()=>{
+    const u = document.getElementById("eq-add").value;
+    if(!u){ showErr("Elegí una persona."); return; }
+    try{
+      await apiJson("/empresas/"+encodeURIComponent(slug)+"/equipo",
+        {usuario:u, encargado:document.getElementById("eq-add-enc").checked});
+      pantallaEquipo(slug);
+    }catch(e){ showErr(e); }
+  };
+  document.querySelectorAll(".eq-enc").forEach(c=>c.onchange=async ()=>{
+    try{
+      await apiJson("/empresas/"+encodeURIComponent(slug)+"/equipo",
+        {usuario:c.dataset.u, encargado:c.checked});
+      pantallaEquipo(slug);
+    }catch(e){ showErr(e); pantallaEquipo(slug); }
+  });
+  document.querySelectorAll(".eq-del").forEach(b=>b.onclick=async ()=>{
+    try{
+      await api("/empresas/"+encodeURIComponent(slug)+"/equipo/"+encodeURIComponent(b.dataset.u),
+        {method:"DELETE"});
+      pantallaEquipo(slug);
+    }catch(e){ showErr(e); }
+  });
+}
+async function actualizarPadron(){
+  const est = document.getElementById("padron-estado");
+  if(!est) return;
+  let total = 0, err = 0;
+  for(let d=0; d<=9; d++){
+    est.textContent = `Descargando padrón… bloque ${d}/9 (importados: ${total.toLocaleString("es-PY")})`;
+    try{
+      const r = await api("/padron/descargar?digitos="+d, {method:"POST"});
+      total = r.total_padron || total;
+    }catch(e){ err++; }
+  }
+  est.innerHTML = `✓ Padrón actualizado: <strong>${total.toLocaleString("es-PY")}</strong> contribuyentes${err?` · ${err} bloque(s) fallaron`:""}`;
+}
+
+async function pantallaHonorarios(){
+  let data;
+  try{ data = await api("/honorarios/tablero" + (HON_PER ? "?periodo="+HON_PER : "")); }
+  catch(e){ return pantallaEmpresas(String(e.message||e).replace(/^\d+\s*/,"")); }
+  const money = n => "Gs " + Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
+  const filas = data.clientes.map(c=>`<tr data-slug="${c.slug}">
+    <td><strong>${c.nombre}</strong></td>
+    <td class="r"><input class="hon-plan" data-slug="${c.slug}" type="number" value="${c.plan||0}" style="width:110px;text-align:right"></td>
+    <td class="r">${c.honorario ? (c.honorario.pagado ? '<span class="pos">pagado</span>' :
+        c.honorario.emitido ? 'facturado' : 'pendiente') + '<br>'+money(c.honorario.monto) : '<span class="muted">—</span>'}</td>
+    <td>${c.honorario && !c.honorario.pagado ? `<button class="gh hon-pagar" data-id="${c.honorario.id}">marcar pagado</button>` : ""}</td>
+  </tr>`).join("");
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>Honorarios del estudio</h1>
+    <p>Período ${data.periodo} · facturado ${money(data.resumen.facturado)} · cobrado ${money(data.resumen.cobrado)} · pendiente ${money(data.resumen.pendiente)}</p>
+    <div class="err" id="err" style="display:none"></div>
+    <div style="margin:6px 0"><input id="hon-periodo" type="month" value="${data.periodo}"> <button class="gh" id="hon-recargar">Ver período</button> <button class="act" id="hon-generar" style="padding:6px 12px">Generar honorarios del mes</button></div>
+    <div style="overflow-x:auto"><table class="tbl-estudio">
+      <thead><tr><th>Cliente</th><th>Honorario mensual</th><th>Este mes</th><th></th></tr></thead>
+      <tbody>${filas||'<tr><td colspan="4" class="muted">Sin clientes.</td></tr>'}</tbody>
+    </table></div>
+    <div class="login-foot"><a href="#" id="hon-volver">← Volver a empresas</a></div>`);
+  const per = ()=>document.getElementById("hon-periodo").value || data.periodo;
+  document.getElementById("hon-recargar").onclick = ()=>pantallaHonorarios2(per());
+  document.getElementById("hon-generar").onclick = async ()=>{
+    try{ await apiJson("/honorarios/generar?periodo="+per(), {}); pantallaHonorarios2(per()); }
+    catch(e){ showErr(e); }
+  };
+  document.getElementById("hon-volver").onclick = (e)=>{ e.preventDefault(); pantallaEmpresas(); };
+  document.querySelectorAll(".hon-plan").forEach(inp=>inp.onchange=async ()=>{
+    try{ await apiJson("/empresas/"+encodeURIComponent(inp.dataset.slug)+"/honorario-plan", {monto:+inp.value||0}, "PUT"); }
+    catch(e){ showErr(e); }
+  });
+  document.querySelectorAll(".hon-pagar").forEach(b=>b.onclick=async ()=>{
+    try{ await apiJson("/honorarios/"+b.dataset.id+"/pagar", {}); pantallaHonorarios2(per()); }
+    catch(e){ showErr(e); }
+  });
+}
+function pantallaHonorarios2(periodo){ HON_PER = periodo; pantallaHonorarios(); }
+let HON_PER = null;
+
+async function pantallaConfigAvisos(){
+  let c;
+  try{ c = await api("/estudio/config"); }catch(e){ return pantallaEmpresas(String(e.message||e).replace(/^\d+\s*/,"")); }
+  const inp = (k,label,ph,type)=>`<div class="fe-field"><label for="cf-${k}">${label}</label>
+    <input id="cf-${k}" type="${type||'text'}" placeholder="${ph||''}" value="${(c[k]||'').replace(/"/g,'&quot;')}"></div>`;
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>Recordatorios por email</h1>
+    <p>El sistema manda un resumen de los vencimientos y pendientes de todos tus clientes al correo que indiques.</p>
+    <div class="err" id="err" style="display:none"></div>
+    <label style="display:flex;align-items:center;gap:8px;margin:8px 0">
+      <input type="checkbox" id="cf-activo" ${c.avisos_email_activo==="1"?"checked":""}> Activar el envío diario</label>
+    <div class="fe-form">
+      ${inp("avisos_email_a","Enviar a","tu@correo.com, otro@correo.com")}
+      ${inp("smtp_host","Servidor SMTP","smtp.gmail.com")}
+      ${inp("smtp_port","Puerto","587")}
+      <div class="fe-field"><label for="cf-smtp_tls">Seguridad</label>
+        <select id="cf-smtp_tls">
+          <option value="starttls"${c.smtp_tls!=="ssl"&&c.smtp_tls!=="no"?" selected":""}>STARTTLS (587)</option>
+          <option value="ssl"${c.smtp_tls==="ssl"?" selected":""}>SSL (465)</option>
+          <option value="no"${c.smtp_tls==="no"?" selected":""}>Sin cifrado</option></select></div>
+      ${inp("smtp_user","Usuario","tu@correo.com")}
+      <div class="fe-field"><label for="cf-smtp_pass">Contraseña ${c.smtp_pass_set?'<span class="mut">(ya cargada)</span>':''}</label>
+        <input id="cf-smtp_pass" type="password" placeholder="${c.smtp_pass_set?'•••••• (dejá vacío para no cambiar)':''}"></div>
+      ${inp("smtp_from","Remitente (From)","Aranduka <tu@correo.com>")}
+    </div>
+    <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <button class="act" id="cf-guardar" style="padding:7px 14px">Guardar</button>
+      <button class="gh" id="cf-probar">Enviar un correo de prueba</button>
+      <span id="cf-msg" class="muted"></span>
+    </div>
+    <div class="login-foot"><a href="#" id="cf-volver">← Volver a empresas</a></div>`);
+  document.getElementById("cf-volver").onclick = (e)=>{ e.preventDefault(); pantallaEmpresas(); };
+  const guardar = async ()=>{
+    const claves = ["avisos_email_a","smtp_host","smtp_port","smtp_tls","smtp_user","smtp_from"];
+    for(const k of claves){
+      const v = document.getElementById("cf-"+k).value.trim();
+      await apiJson("/estudio/config", {clave:k, valor:v}, "PUT");
+    }
+    const pass = document.getElementById("cf-smtp_pass").value;
+    if(pass) await apiJson("/estudio/config", {clave:"smtp_pass", valor:pass}, "PUT");
+    await apiJson("/estudio/config", {clave:"avisos_email_activo", valor: document.getElementById("cf-activo").checked?"1":"0"}, "PUT");
+  };
+  document.getElementById("cf-guardar").onclick = async ()=>{
+    try{ await guardar(); document.getElementById("cf-msg").textContent = "✓ Guardado"; }
+    catch(e){ showErr(e); }
+  };
+  document.getElementById("cf-probar").onclick = async ()=>{
+    const m = document.getElementById("cf-msg"); m.textContent = "Guardando y enviando…";
+    try{
+      await guardar();
+      const r = await apiJson("/estudio/avisos/enviar?forzar=true", {});
+      m.textContent = r.enviado ? `✓ Enviado a ${r.a.join(", ")}` : `✗ ${r.motivo}`;
+    }catch(e){ m.textContent=""; showErr(e); }
+  };
+}
+
+let CHK_PER = null;
+async function pantallaChecklist(){
+  let d;
+  try{ d = await api("/estudio/checklist" + (CHK_PER?"?periodo="+CHK_PER:"")); }
+  catch(e){ return pantallaEmpresas(String(e.message||e).replace(/^\d+\s*/,"")); }
+  CHK_PER = d.periodo;
+  const cel = it => it.hecho
+    ? `<span class="chk ok" title="${it.auto?'detectado':'marcado'}">✓</span>`
+    : `<span class="chk${it.auto?' auto':''}" ${it.auto?'title="lo detecta el sistema"':'data-toggle="1"'}>○</span>`;
+  const head = d.items.map(i=>`<th title="${i.auto?'automático':'manual'}">${i.label}${i.auto?' ·':''}</th>`).join("");
+  const filas = d.clientes.map(c=>`<tr>
+    <td><button class="lk" data-slug="${c.slug}">${c.nombre}</button><br><span class="muted">${c.hechos}/${c.total}</span></td>
+    ${c.items.map(it=>`<td data-slug="${c.slug}" data-clave="${it.clave}" data-auto="${it.auto?1:0}" data-hecho="${it.hecho?1:0}">${cel(it)}</td>`).join("")}
+  </tr>`).join("");
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>Checklist mensual</h1>
+    <p>Período <input id="chk-per" value="${d.periodo}" size="8"> <button class="gh" id="chk-ver">Ver</button>
+      <span class="muted"> · las columnas con “·” se marcan solas</span></p>
+    <div class="err" id="err" style="display:none"></div>
+    <div style="overflow-x:auto"><table class="tbl-estudio chk-tbl">
+      <thead><tr><th>Cliente</th>${head}</tr></thead><tbody>${filas||'<tr><td>Sin clientes.</td></tr>'}</tbody>
+    </table></div>
+    <div class="login-foot"><a href="#" id="chk-volver">← Volver a empresas</a></div>`);
+  document.getElementById("chk-ver").onclick = ()=>{ CHK_PER = document.getElementById("chk-per").value; pantallaChecklist(); };
+  document.getElementById("chk-volver").onclick = (e)=>{ e.preventDefault(); pantallaEmpresas(); };
+  document.querySelectorAll(".chk-tbl .lk").forEach(b=>b.onclick=()=>{
+    setEmpresa(b.dataset.slug); EMP_NOMBRE = b.textContent; arrancar();
+  });
+  document.querySelectorAll('.chk-tbl td[data-auto="0"]').forEach(td=>td.onclick=async ()=>{
+    const nuevo = td.dataset.hecho === "1" ? false : true;
+    try{
+      await apiJson("/estudio/checklist/"+encodeURIComponent(td.dataset.slug),
+        {periodo: d.periodo, clave: td.dataset.clave, hecho: nuevo}, "PUT");
+      pantallaChecklist();
+    }catch(e){ showErr(e); }
+  });
+}
+
+async function tableroEstudio(){
+  let t;
+  try{ t = await api("/estudio/tablero"); }
+  catch(e){ return pantallaEmpresas(String(e.message||e).replace(/^\d+\s*/,"")); }
+  const RENTA = {ire_general:"IRE gral", ire_simple:"IRE SIMPLE", resimple:"RESIMPLE", irp:"IRP", ninguno:"—"};
+  const money = n => Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
+  const filas = t.clientes.map(c=>{
+    const iva = c.iva ? (c.iva.resultado==="A PAGAR" ? `<span class="neg">${money(c.iva.saldo)}</span>` :
+                         c.iva.resultado==="A FAVOR" ? `<span class="pos">${money(c.iva.saldo)} a favor</span>` : "–") : "—";
+    const al = (c.alertas||[]).map(a=>`<span class="al al-${a.tipo}">${a.texto}</span>`).join(" ");
+    return `<tr data-slug="${c.slug}">
+      <td><strong>${c.nombre}</strong><br><span class="muted">${c.ruc||"sin RUC"}${c.dv!=null?"-"+c.dv:""} · ${RENTA[c.regimen_renta]||""}</span></td>
+      <td class="r">${c.asientos_periodo||0}<br><span class="muted">${c.ultimo_asiento||"—"}</span></td>
+      <td class="r">${iva}</td>
+      <td class="r">${c.vence_iva||"—"}</td>
+      <td>${al||'<span class="muted">ok</span>'}</td>
+    </tr>`;
+  }).join("");
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>Tablero del estudio</h1>
+    <p>Período ${t.periodo} · ${t.resumen.clientes} clientes · ${t.resumen.con_alertas} con alertas · IVA a pagar total: Gs ${money(t.resumen.iva_a_pagar_total)}</p>
+    <div class="err" id="err" style="display:none"></div>
+    <div style="overflow-x:auto"><table class="tbl-estudio">
+      <thead><tr><th>Cliente</th><th>Asientos<br>del mes</th><th>IVA del<br>período</th><th>Vence<br>SET</th><th>Alertas</th></tr></thead>
+      <tbody>${filas||'<tr><td colspan="5" class="muted">Sin clientes activos.</td></tr>'}</tbody>
+    </table></div>
+    <div class="login-foot"><a href="#" id="te-volver">← Volver a empresas</a></div>`);
+  document.querySelectorAll(".tbl-estudio tbody tr[data-slug]").forEach(tr=>tr.onclick=()=>{
+    setEmpresa(tr.dataset.slug);
+    EMP_NOMBRE = tr.querySelector("strong").textContent;
+    arrancar();
+  });
+  document.getElementById("te-volver").onclick = (e)=>{ e.preventDefault(); pantallaEmpresas(); };
+}
+
+function toggleSide(open){
+  document.getElementById("sidebar").classList.toggle("open", open);
+  document.getElementById("scrim").classList.toggle("on", open);
+}
+
+function renderNav(){
+  const nav = document.getElementById("nav");
+  nav.innerHTML = "";
+  let grupo = null;
+  TABS.forEach(([id,label,,icon,g])=>{
+    if(g !== grupo){ grupo = g;
+      const gd = el(`<div class="navgrp"><div class="gh">${g}</div></div>`);
+      if(GRUPO_COLOR[g]) gd.style.setProperty("--sec", GRUPO_COLOR[g]);
+      nav.appendChild(gd);
+    }
+    const cont = nav.lastElementChild;
+    const b = el(`<button class="${id===current?'active':''}"><span class="ic">${icon}</span>${label}</button>`);
+    b.onclick = ()=>irTab(id);
+    cont.appendChild(b);
+  });
+  const su = document.getElementById("sideuser");
+  const nombre = USR ? USR.nombre : "Sin autenticación";
+  const rol = USR ? USR.rol : (CFG.pais||"") + " · " + (CFG.moneda||"");
+  su.innerHTML = `<div class="who"><span class="av">${(nombre[0]||"?").toUpperCase()}</span>
+    <div><div style="font-weight:600;color:#fff">${nombre}</div><div style="color:var(--side-muted)">${rol}</div></div></div>
+    ${USR?'<button onclick="cerrarSesion()">Cerrar sesión</button>':''}`;
+}
+async function route(){
+  clrErr();
+  const tab = TABS.find(t=>t[0]===current);
+  document.getElementById("pt").textContent = tab[1];
+  aplicarSeccion(tab[4]);
+  document.getElementById("periodo").style.display = TABS_PERIODO.has(current) ? "flex" : "none";
+  const view = document.getElementById("view");
+  view.innerHTML = '<p class="muted">Cargando…</p>';
+  try{ await tab[2](view); }
+  catch(e){ showErr(e); view.innerHTML=""; }
+}
+
+/* ---------------- Inicio ---------------- */
+function saludo(){
+  const h = new Date().getHours();
+  return h < 12 ? "Buenos días" : h < 19 ? "Buenas tardes" : "Buenas noches";
+}
+function irA(id, cb){ current=id; persistTab(); renderNav(); route().then(()=>{ if(cb) setTimeout(cb, 250); }); }
+
+async function viewDashboard(view){
+  const d = await api("/dashboard");
+  document.getElementById("pill-fecha").textContent = "al " + d.fecha;
+  const empresa = CFG.fe_razon_social || "Aranduka";
+  const hoyTxt = new Date().toLocaleDateString("es-PY",{weekday:"long",day:"numeric",month:"long"});
+  const greet = USR ? `${saludo()}, ${USR.nombre.split(" ")[0]}` : `${saludo()} · ${hoyTxt}`;
+  const card = (cls,ic,label,value,sub,col)=>`<div class="card ${cls||''}" ${col&&!cls?`style="--cc:${col}"`:''}>
+    <div class="chip">${ic}</div><div class="label">${label}</div><div class="value">${value}</div>
+    <div class="sub">${sub||""}</div></div>`;
+  const PAL = ["#2563eb","#0d9488","#7c3aed","#c2680a","#0891b2","#db2777"];
+  const q = (ic,t,dd,onclick,col)=>{ const e=el(`<button class="qtile" style="--qc:${col}"><div class="qi">${ic}</div>
+    <div class="qt">${t}</div><div class="qd">${dd}</div></button>`); e.onclick=onclick; return e; };
+
+  const empresaLinea = (empresa && empresa!=="Aranduka") ? `<span>🏢 ${empresa}</span>` : "";
+  view.innerHTML = `
+    <div class="hero">
+      <div class="greet">${greet}</div>
+      <h1><span class="hmark">${MARK}</span>Aranduka</h1>
+      <div class="meta">${empresaLinea}<span>📅 Ejercicio ${PER.anio||"—"}</span><span>🗓️ ${d.fecha}</span>
+        <span>💱 ${CFG.moneda}</span>${CFG.fe_ambiente==="produccion"?"<span>🟢 Producción</span>":"<span>🧪 Pruebas</span>"}</div>
+      <div class="metric">
+        <div><div class="k">Tesorería</div><div class="v">${fmt(d.tesoreria)}</div></div>
+        <div><div class="k">Resultado del ejercicio</div><div class="v">${fmt(d.resultado)}</div></div>
+        <div><div class="k">Por cobrar</div><div class="v">${fmt(d.por_cobrar.total)}</div></div>
+        <div><div class="k">Por pagar</div><div class="v">${fmt(d.por_pagar.total)}</div></div>
+      </div>
+    </div>
+    <h3>Accesos rápidos</h3>
+    <div class="quick" id="q-quick"></div>
+    <h3>Resumen</h3>
+    <div class="cards">
+      ${card("","🏦","Tesorería",fmt(d.tesoreria),
+        d.tesoreria_detalle.map(c=>c.nombre+": "+fmt(c.saldo)).join(" · "),"#2563eb")}
+      ${card(d.resultado>=0?"c-ok":"c-bad","📈","Resultado del ejercicio",
+        `<span class="${d.resultado>=0?'ok':'bad'}">${fmt(d.resultado)}</span>`,
+        `Ingresos ${fmt(d.ingresos)} · Gastos ${fmt(d.gastos)}`)}
+      ${card(d.por_cobrar.vencido>0?"c-warn":"","📥","Por cobrar",fmt(d.por_cobrar.total),
+        `${d.por_cobrar.documentos} doc.${d.por_cobrar.vencido>0?` · <span class="warn">vencido ${fmt(d.por_cobrar.vencido)}</span>`:""}`)}
+      ${card(d.por_pagar.vencido>0?"c-warn":"","📤","Por pagar",fmt(d.por_pagar.total),
+        `${d.por_pagar.documentos} doc.${d.por_pagar.vencido>0?` · <span class="warn">vencido ${fmt(d.por_pagar.vencido)}</span>`:""}`)}
+      ${card(d.inventario_bajo_minimo?"c-warn":"","📦","Inventario",fmt(d.inventario_valor),
+        `${d.inventario_productos} productos${d.inventario_bajo_minimo?` · <span class="warn">${d.inventario_bajo_minimo} bajo mínimo</span>`:""}`)}
+      ${card("","👥","Última nómina",d.nomina?fmt(d.nomina.liquido):"—",
+        d.nomina?`${d.nomina.periodo} · ${d.nomina.empleados} empleados · IPS ${fmt(d.nomina.ips_a_ingresar)}`:"sin nóminas","#0d9488")}
+    </div>
+    <div class="grid2">
+      <div class="panel"><h2><span>Ventas por mes</span></h2>${barChart(d.ventas_mensuales,"mes","importe")}</div>
+      <div class="panel"><h2><span>Gastos por cuenta</span></h2>${barChart(d.gastos_por_cuenta,"nombre","importe")}</div>
+    </div>`;
+
+  const qk = view.querySelector("#q-quick");
+  qk.appendChild(q("📷","Cargar factura","Foto u OCR", ()=>irA("facturas", ()=>document.getElementById("fb-foto")?.focus()), "#2563eb"));
+  qk.appendChild(q("🧾","Nueva venta","Facturar", ()=>irA("facturas", ()=>document.getElementById("fb-venta")?.click()), "#0d9488"));
+  qk.appendChild(q("📝","Nuevo asiento","Libro diario", ()=>irA("diario", ()=>document.getElementById("btn-nuevo")?.click()), "#7c3aed"));
+  qk.appendChild(q("💵","Registrar cobro","Cobrar y pagar", ()=>irA("cartera", ()=>[...document.querySelectorAll("[data-t]")].find(b=>b.textContent.includes("cobro"))?.click()), "#c2680a"));
+  qk.appendChild(q("📗","Libro mayor","Ver movimientos", ()=>irA("mayor"), "#0891b2"));
+  qk.appendChild(q("📊","Estados financieros","Balance y resultados", ()=>irA("efin"), "#db2777"));
+}
+function barChart(rows, labelKey, valKey){
+  if(!rows.length) return '<p class="muted">Sin datos en el período.</p>';
+  const max = Math.max(...rows.map(r=>r[valKey])) || 1;
+  return `<table class="bars"><tbody>${rows.map(r=>`
+    <tr><td style="width:34%;color:var(--muted)">${r[labelKey]}</td>
+    <td style="width:44%"><div class="bar" style="width:${Math.max(3,100*r[valKey]/max)}%"></div></td>
+    <td class="num" style="width:22%;font-weight:650">${fmt(r[valKey])}</td></tr>`).join("")}</tbody></table>`;
+}
+
+/* ---------------- Facturas ---------------- */
+async function viewFacturas(view){
+  viewFacturas._orden = viewFacturas._orden || "asc";
+  const orden = viewFacturas._orden;
+  const [lista, terceros, notas, cuentas] = await Promise.all([
+    api("/facturas"+qsPer("orden="+orden)), api("/terceros"), api("/notas"+qsPer("orden="+orden)),
+    api("/cuentas")]);
+  // desplegable de cuenta de resultado: ingresos para venta, gastos+activo+pasivo para compra
+  const cuentaOptions = (sel, tipo)=>{
+    const grupos = tipo==="VENTA" ? ["INGRESO"] : ["GASTO","ACTIVO","PASIVO"];
+    const nomNat = {INGRESO:"Ingresos",GASTO:"Gastos",ACTIVO:"Activo (bienes / anticipos)",PASIVO:"Pasivo (documentos a pagar)"};
+    return grupos.map(nat=>{
+      const cs = cuentas.filter(c=>c.naturaleza===nat && c.imputable);
+      if(!cs.length) return "";
+      return `<optgroup label="${nomNat[nat]}">`+cs.map(c=>
+        `<option value="${c.codigo}" ${c.codigo===sel?'selected':''}>${c.codigo} · ${c.nombre}</option>`).join("")+`</optgroup>`;
+    }).join("");
+  };
+  const cuentaSelect = (id, sel, tipo)=>`<select id="${id}">${cuentaOptions(sel, tipo)}</select>`;
+  const cuentaNombre = cod=>{ const c = cuentas.find(x=>x.codigo===cod); return c?`${c.codigo} · ${c.nombre}`:(cod||"—"); };
+  view.innerHTML = `
+    <div class="cta"><h2><span>Cargar factura</span></h2>
+      <p class="muted" style="margin:0 0 12px">Sacá una foto de la factura y el sistema lee los datos, o cargala a mano.</p>
+      <div class="row">
+        <button class="act" id="fb-foto">📷 Cargar por foto (OCR)</button>
+        <button class="gh" id="fb-compra">Nueva compra</button>
+        <button class="gh" id="fb-venta">Nueva venta</button>
+        <button class="gh" id="fb-nc">Nota de crédito / débito</button>
+      </div>
+      <input type="file" id="fb-file" accept="image/*,application/pdf" style="display:none">
+      <div id="fb-form"></div>
+    </div>
+    <div class="panel"><h2><span>Facturas registradas (${lista.length})</span>
+      <span class="tools"><button class="gh" id="fb-orden">${orden==='asc'?'↑ Fecha (más antiguas primero)':'↓ Fecha (más recientes primero)'}</button></span></h2>
+      <div id="fb-lista"></div></div>
+    ${notas.length?`<div class="panel"><h2><span>Notas de crédito / débito (${notas.length})</span></h2>`+tbl([
+      {t:"Fecha",k:"fecha"},{t:"Clase",f:r=>`<span class="badge ${r.clase==='NC'?'bad':'warn'}">${r.clase}</span>`},
+      {t:"Tipo",k:"tipo"},{t:"Número",k:"numero"},{t:"Tercero",k:"tercero"},
+      {t:"Motivo",k:"motivo"},{t:"Total",num:1,f:r=>num(r.total)},
+      {t:"Factura",f:r=>r.factura_id?("#"+r.factura_id):""},
+      {t:"Estado",f:r=>r.estado==='ANULADA'?'<span class="badge bad">ANULADA</span>':(r.de_id?'<span class="badge ok">e-Nota</span>':'')},
+    ], notas)+"</div>":""}`;
+
+  document.getElementById("fb-lista").innerHTML = lista.length ? tbl([
+    {t:"Fecha",k:"fecha"},
+    {t:"Tipo",f:r=>`<span class="badge ${r.tipo==='VENTA'?'ok':'mut'}">${r.tipo}</span>`},
+    {t:"Número",k:"numero"},{t:"Tercero",k:"tercero"},
+    {t:"Condición",k:"condicion"},
+    {t:"IVA",num:1,f:r=>num(r.iva_10+r.iva_5)},{t:"Total",num:1,f:r=>num(r.total)},
+    {t:"Cuenta",f:r=>r.estado==='ANULADA'?cuentaNombre(r.cuenta)
+      :`<select class="fac-cta" data-id="${r.id}" data-actual="${r.cuenta||''}">${cuentaOptions(r.cuenta, r.tipo)}</select>`},
+    {t:"Estado",f:r=>r.estado==='ANULADA'?'<span class="badge bad">ANULADA</span>':(r.de_id?'<span class="badge ok">e-Factura</span>':'')},
+    {t:"",f:r=>r.estado==='ANULADA'?'':`<span class="tools">
+      <button class="gh" data-edit="${r.id}">Editar</button>
+      <button class="gh" data-del="${r.id}">Borrar</button></span>`},
+  ], lista) : '<p class="muted">Sin facturas en el período.</p>';
+
+  document.querySelectorAll("#fb-lista .fac-cta").forEach(s=>s.onchange = async ()=>{
+    clrErr();
+    try{
+      await apiJson("/facturas/"+s.dataset.id+"/cuenta", {cuenta: s.value}, "PATCH");
+      s.dataset.actual = s.value;
+    }catch(e){ s.value = s.dataset.actual; showErr(e); }
+  });
+
+  document.getElementById("fb-orden").onclick = ()=>{
+    viewFacturas._orden = orden==='asc' ? 'desc' : 'asc'; route();
+  };
+  document.getElementById("fb-nc").onclick = ()=>formNota(lista, terceros);
+  document.querySelectorAll("#fb-lista [data-edit]").forEach(b=>b.onclick = async ()=>{
+    clrErr();
+    try{
+      const f = await api("/facturas/"+b.dataset.edit);
+      document.getElementById("fb-form").scrollIntoView({block:"nearest"});
+      form(f.tipo, null, f);
+    }catch(e){ showErr(e); }
+  });
+  document.querySelectorAll("#fb-lista [data-del]").forEach(b=>b.onclick = ()=>{
+    const r = lista.find(x=>String(x.id)===b.dataset.del);
+    confirmar(`Borrar la factura ${r.numero} de ${r.tercero} (${num(r.total)})? Se elimina junto con su asiento contable.`,
+      "Borrar", async ()=>{
+        clrErr();
+        try{ await api("/facturas/"+b.dataset.del, {method:"DELETE"}); route(); }
+        catch(e){ showErr(e); }
+      });
+  });
+
+  const form = (tipo, ocr, edit)=>{
+    const box = document.getElementById("fb-form");
+    const opts = terceros.filter(t=>t.tipo===(tipo==="VENTA"?"CLIENTE":"PROVEEDOR"));
+    box.innerHTML = `
+      <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:14px">
+        <h3>${edit?`Editar factura ${edit.numero}`:(tipo==="VENTA"?"Factura de venta (emitida)":"Factura de compra (recibida)")}</h3>
+        ${ocr&&ocr.imagen?`<div class="row"><img src="${API}/facturas-imagen/${ocr.imagen}" style="max-height:120px;border-radius:8px;border:1px solid var(--line)">
+          <span class="badge ${ocr.aviso?'warn':'ok'}">${ocr.aviso?'OCR no disponible — completá a mano':(ocr.motor==='ExtractorVision'?'Leída con IA':'Datos leídos')+' · confianza '+Math.round((ocr.campos.confianza||0)*100)+'%'}</span>
+          <span class="badge mut">Detectado: ${tipo}</span>
+          ${ocr.tercero?`<span class="badge ok">${tipo==='VENTA'?'Cliente':'Proveedor'}: ${ocr.tercero.nombre}</span>`:
+            (ocr.ruc_tercero?`<span class="badge warn">RUC ${ocr.ruc_tercero} — ${ocr.campos.nombre_tercero_sugerido?('crear «'+ocr.campos.nombre_tercero_sugerido+'»'):'no registrado'}</span>`:"")}</div>`:""}
+        <div class="row">
+          <label>${tipo==="VENTA"?"Cliente":"Proveedor"}
+            <select id="ff-t">${opts.map(o=>`<option value="${o.id}" ${(ocr?.tercero&&ocr.tercero.id===o.id)||(edit&&edit.tercero_id===o.id)?'selected':''}>${o.nombre}${o.nif?" · "+o.nif:""}</option>`).join("")}</select></label>
+          ${(!ocr?.tercero && ocr?.ruc_tercero)?`<button class="gh" id="ff-crear-t" type="button">+ Crear ${tipo==='VENTA'?'cliente':'proveedor'}${ocr.campos.nombre_tercero_sugerido?' «'+ocr.campos.nombre_tercero_sugerido+'»':''}</button>`:""}
+          <label>Nº factura <input id="ff-num" value="${edit?.numero||ocr?.campos?.numero||''}" placeholder="001-001-0000001"></label>
+          <label>Timbrado <input id="ff-timb" value="${edit?.timbrado||ocr?.campos?.timbrado||''}" size="10"></label>
+          <label>Fecha <input type="date" id="ff-fecha" value="${edit?.fecha||ocr?.campos?.fecha||new Date().toISOString().slice(0,10)}"></label>
+          <label>Condición <select id="ff-cond">
+            <option value="CONTADO" ${(edit?edit.condicion:ocr?.campos?.condicion)==='CONTADO'?'selected':''}>Contado</option>
+            <option value="CREDITO" ${(edit?edit.condicion:ocr?.campos?.condicion)!=='CONTADO'?'selected':''}>Crédito</option></select></label>
+        </div>
+        <div class="row">
+          <label style="flex:1;min-width:280px">${tipo==="VENTA"?"Cuenta de ingreso":"Cuenta de gasto / imputación"}
+            ${cuentaSelect("ff-cuenta", edit?.cuenta || ocr?.cuenta_sugerida || (tipo==="VENTA"?"7000":"6000"), tipo)}</label>
+          <button class="gh" id="ff-cuenta-new" type="button">+ Nueva cuenta</button>
+          <span class="muted" id="ff-cuenta-hint" style="align-self:center">${edit?"":"Sugerida automáticamente — se recuerda para la próxima factura de este "+(tipo==="VENTA"?"cliente":"proveedor")+"."}</span>
+        </div>
+        <table><thead><tr><th>Descripción</th><th class="num">Cantidad</th><th class="num">Precio unit. (c/IVA)</th><th>IVA</th><th class="num">Importe</th></tr></thead>
+          <tbody id="ff-items"></tbody></table>
+        <div class="row" style="margin-top:8px">
+          <button class="gh" id="ff-add">+ Ítem</button>
+          <span id="ff-tot" class="muted"></span>
+          <button class="act" id="ff-save" style="margin-left:auto">${edit?"Guardar cambios":"Registrar factura"}</button>
+        </div>
+      </div>`;
+    const body = document.getElementById("ff-items");
+    const addRow = (d,c,pr,iva)=>{ body.appendChild(el(`<tr>
+      <td><input class="i-d" value="${d||''}"></td>
+      <td><input class="i-c num" type="number" step="any" value="${c||1}" style="width:70px"></td>
+      <td><input class="i-p num" type="number" step="any" value="${pr||''}" style="width:120px"></td>
+      <td><select class="i-iva"><option value="0.10">10%</option><option value="0.05">5%</option><option value="0">Exenta</option></select></td>
+      <td class="num i-imp">0</td></tr>`));
+      if(iva!=null){
+        const t = +iva;   // normalizar 0.1 -> "0.10", 5 -> "0.05", etc.
+        body.lastChild.querySelector(".i-iva").value = (t===0.05||t===5)?"0.05":((t===0||t===0.0)?"0":"0.10");
+      }
+      recalc();
+    };
+    const recalc = ()=>{
+      let tot=0;
+      body.querySelectorAll("tr").forEach(tr=>{
+        const imp=(+tr.querySelector(".i-c").value||0)*(+tr.querySelector(".i-p").value||0);
+        tr.querySelector(".i-imp").textContent=num(imp); tot+=imp;
+      });
+      document.getElementById("ff-tot").innerHTML = `Total factura: <b>${fmt(tot)}</b>`;
+    };
+    body.addEventListener("input", recalc);
+    document.getElementById("ff-add").onclick = ()=>addRow();
+
+    // cuenta de imputación: sugerir al cambiar de tercero (salvo que se haya tocado a mano)
+    const selCuenta = document.getElementById("ff-cuenta");
+    let cuentaTocada = !!edit;
+    selCuenta.addEventListener("change", ()=>{ cuentaTocada = true;
+      document.getElementById("ff-cuenta-hint").textContent = ""; });
+    const sugerirCuenta = async ()=>{
+      if(cuentaTocada) return;
+      const tid = +document.getElementById("ff-t").value;
+      if(!tid) return;
+      try{
+        const r = await api(`/facturas/sugerir-cuenta?tipo=${tipo}&tercero_id=${tid}`);
+        if(r.cuenta && [...selCuenta.options].some(o=>o.value===r.cuenta)) selCuenta.value = r.cuenta;
+      }catch(e){}
+    };
+    document.getElementById("ff-t").addEventListener("change", sugerirCuenta);
+    if(!edit && !ocr) sugerirCuenta();   // al abrir el form, usar la cuenta habitual del tercero pre-elegido
+    document.getElementById("ff-cuenta-new").onclick = async ()=>{
+      const codigo = prompt("Código de la cuenta nueva (ej. 6245):"); if(!codigo) return;
+      const nombre = prompt("Nombre de la cuenta:"); if(!nombre) return;
+      const naturaleza = tipo==="VENTA" ? "INGRESO"
+        : (prompt("Naturaleza: GASTO, ACTIVO o PASIVO","GASTO")||"GASTO").toUpperCase();
+      try{
+        const nc = await apiJson("/cuentas", {codigo:codigo.trim(), nombre:nombre.trim(), naturaleza});
+        cuentas.push({codigo:nc.codigo, nombre:nc.nombre, naturaleza:nc.naturaleza, imputable:1});
+        selCuenta.appendChild(el(`<option value="${nc.codigo}" selected>${nc.codigo} · ${nc.nombre}</option>`));
+        cuentaTocada = true;
+      }catch(e){ showErr(e); }
+    };
+
+    const crearT = document.getElementById("ff-crear-t");
+    if(crearT) crearT.onclick = async ()=>{
+      const nombre = ocr.campos.nombre_tercero_sugerido
+        || prompt(`Nombre del ${tipo==='VENTA'?'cliente':'proveedor'} (RUC ${ocr.ruc_tercero}):`);
+      if(!nombre) return;
+      try{
+        const t = await apiJson("/terceros", {tipo: ocr.rol, nombre, nif: ocr.ruc_tercero});
+        const sel = document.getElementById("ff-t");
+        sel.appendChild(el(`<option value="${t.id}" selected>${nombre} · ${ocr.ruc_tercero}</option>`));
+        crearT.remove();
+      }catch(e){ showErr(e); }
+    };
+    // pre-cargar ítems desde la factura a editar, el OCR, o una fila vacía
+    const c = ocr?.campos;
+    if(edit && edit.items && edit.items.length){
+      edit.items.forEach(it=>addRow(it.descripcion, it.cantidad||1, it.precio_unitario||0, String(it.iva_tasa)));
+    } else if(c && Array.isArray(c.items) && c.items.length){
+      // el OCR reconoció el detalle línea por línea
+      c.items.forEach(it=>addRow(it.descripcion, it.cantidad||1, Math.round(it.precio_unitario||0),
+        it.iva_tasa!=null ? String(it.iva_tasa) : "0.10"));
+    } else if(c && c.total){
+      if(c.gravado_10||c.iva_10) addRow("Gravado 10% (según factura)",1,Math.round((c.gravado_10||0)+(c.iva_10||0)),"0.10");
+      if(c.gravado_5||c.iva_5) addRow("Gravado 5%",1,Math.round((c.gravado_5||0)+(c.iva_5||0)),"0.05");
+      if(c.exento) addRow("Exento",1,Math.round(c.exento),"0");
+      if(!body.children.length) addRow("Total factura",1,c.total,"0.10");
+    } else addRow();
+
+    document.getElementById("ff-save").onclick = async ()=>{
+      clrErr();
+      const items=[...body.querySelectorAll("tr")].map(tr=>({
+        descripcion: tr.querySelector(".i-d").value.trim()||"Ítem",
+        cantidad: +tr.querySelector(".i-c").value||1,
+        precio_unitario: +tr.querySelector(".i-p").value||0,
+        iva_tasa: +tr.querySelector(".i-iva").value,
+      })).filter(i=>i.precio_unitario>0);
+      const tid = +document.getElementById("ff-t").value;
+      if(!tid){ showErr("Elegí o creá el "+(tipo==="VENTA"?"cliente":"proveedor")+"."); return; }
+      if(!items.length){ showErr("Cargá al menos un ítem con su importe (Precio unit.)."); return; }
+      if(!document.getElementById("ff-num").value.trim()){ showErr("Falta el N° de factura."); return; }
+      const cuerpo = {tipo, tercero_id: tid,
+        numero:document.getElementById("ff-num").value, fecha:document.getElementById("ff-fecha").value,
+        timbrado:document.getElementById("ff-timb").value||null,
+        condicion:document.getElementById("ff-cond").value,
+        cuenta:document.getElementById("ff-cuenta").value||null,
+        items, origen: ocr?"OCR":"MANUAL", imagen: ocr?.imagen||null,
+        emitir_de: tipo==="VENTA" && !edit};
+      try{
+        if(edit) await apiJson("/facturas/"+edit.id, cuerpo, "PUT");
+        else await apiJson("/facturas", cuerpo);
+        route();
+      }catch(e){ showErr(e); }
+    };
+  };
+
+  document.getElementById("fb-compra").onclick = ()=>form("COMPRA");
+  document.getElementById("fb-venta").onclick = ()=>form("VENTA");
+  document.getElementById("fb-foto").onclick = ()=>document.getElementById("fb-file").click();
+  document.getElementById("fb-file").onchange = async (e)=>{
+    const f = e.target.files[0]; if(!f) return;
+    clrErr();
+    const fd = new FormData(); fd.append("archivo", f);
+    document.getElementById("fb-form").innerHTML = '<p class="muted">Leyendo la factura…</p>';
+    try{
+      const r = await api("/facturas/ocr", {method:"POST", body:fd});
+      form(r.tipo || "COMPRA", r);   // el sistema detecta compra o venta por el RUC del emisor
+    }catch(err){ showErr(err); document.getElementById("fb-form").innerHTML=""; }
+  };
+
+  function formNota(facturas, terceros){
+    const box = document.getElementById("fb-form");
+    box.innerHTML = `
+      <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:14px">
+        <h3>Nota de crédito o débito</h3>
+        <div class="row">
+          <label>Clase <select id="nt-clase">
+            <option value="NC">Nota de crédito (revierte)</option>
+            <option value="ND">Nota de débito (agrega)</option></select></label>
+          <label>Sobre factura de
+            <select id="nt-tipo"><option value="VENTA">Venta (a un cliente)</option>
+            <option value="COMPRA">Compra (de un proveedor)</option></select></label>
+          <label>Factura relacionada
+            <select id="nt-fac"><option value="">(ninguna)</option></select></label>
+        </div>
+        <div class="row">
+          <label>Tercero <select id="nt-t"></select></label>
+          <label>Nº nota <input id="nt-num"></label>
+          <label>Timbrado <input id="nt-timb" size="10"></label>
+          <label>Fecha <input type="date" id="nt-fecha" value="${new Date().toISOString().slice(0,10)}"></label>
+          <label>Motivo <select id="nt-motivo">
+            <option>DEVOLUCION</option><option>DESCUENTO</option><option>BONIFICACION</option>
+            <option>INTERESES</option><option>ANULACION</option><option selected>AJUSTE</option></select></label>
+        </div>
+        <table><thead><tr><th>Descripción</th><th class="num">Cantidad</th><th class="num">Precio (c/IVA)</th><th>IVA</th><th class="num">Importe</th></tr></thead>
+          <tbody id="nt-items"></tbody></table>
+        <div class="row" style="margin-top:8px"><button class="gh" id="nt-add">+ Ítem</button>
+          <span id="nt-tot" class="muted"></span>
+          <button class="act" id="nt-save" style="margin-left:auto">Registrar nota</button></div>
+      </div>`;
+    const selT = box.querySelector("#nt-t"), selF = box.querySelector("#nt-fac");
+    const refrescar = ()=>{
+      const tipo = box.querySelector("#nt-tipo").value;
+      const rol = tipo==="VENTA"?"CLIENTE":"PROVEEDOR";
+      selT.innerHTML = terceros.filter(t=>t.tipo===rol).map(t=>`<option value="${t.id}">${t.nombre}</option>`).join("");
+      selF.innerHTML = '<option value="">(ninguna)</option>' +
+        facturas.filter(f=>f.tipo===tipo && f.estado!=='ANULADA')
+          .map(f=>`<option value="${f.id}" data-t="">${f.numero} · ${f.tercero} · ${num(f.total)}</option>`).join("");
+    };
+    box.querySelector("#nt-tipo").onchange = refrescar; refrescar();
+    selF.onchange = ()=>{ const f = facturas.find(x=>String(x.id)===selF.value); if(f){
+      const t = terceros.find(x=>x.nombre===f.tercero); if(t) selT.value = t.id; } };
+    const body = box.querySelector("#nt-items");
+    const addRow = ()=>{ body.appendChild(el(`<tr>
+      <td><input class="i-d"></td><td><input class="i-c num" type="number" step="any" value="1" style="width:70px"></td>
+      <td><input class="i-p num" type="number" step="any" style="width:120px"></td>
+      <td><select class="i-iva"><option value="0.10">10%</option><option value="0.05">5%</option><option value="0">Exenta</option></select></td>
+      <td class="num i-imp">0</td></tr>`)); rec(); };
+    const rec = ()=>{ let t=0; body.querySelectorAll("tr").forEach(tr=>{
+      const v=(+tr.querySelector(".i-c").value||0)*(+tr.querySelector(".i-p").value||0);
+      tr.querySelector(".i-imp").textContent=num(v); t+=v; });
+      box.querySelector("#nt-tot").innerHTML=`Total: <b>${fmt(t)}</b>`; };
+    body.addEventListener("input", rec);
+    box.querySelector("#nt-add").onclick = addRow; addRow();
+    box.querySelector("#nt-save").onclick = async ()=>{
+      clrErr();
+      const items=[...body.querySelectorAll("tr")].map(tr=>({
+        descripcion: tr.querySelector(".i-d").value.trim()||"Ítem",
+        cantidad: +tr.querySelector(".i-c").value||1,
+        precio_unitario: +tr.querySelector(".i-p").value||0,
+        iva_tasa: +tr.querySelector(".i-iva").value})).filter(i=>i.precio_unitario>0);
+      try{
+        await apiJson("/notas", {clase:box.querySelector("#nt-clase").value,
+          tipo:box.querySelector("#nt-tipo").value, tercero_id:+selT.value,
+          numero:box.querySelector("#nt-num").value, fecha:box.querySelector("#nt-fecha").value,
+          timbrado:box.querySelector("#nt-timb").value||null,
+          factura_id: selF.value?+selF.value:null, motivo:box.querySelector("#nt-motivo").value,
+          items, emitir_de: box.querySelector("#nt-tipo").value==="VENTA"});
+        route();
+      }catch(e){ showErr(e); }
+    };
+  }
+  window.__formNota = formNota;
+}
+
+/* ---------------- Libro diario ---------------- */
+async function viewDiario(view){
+  const d = await api("/libros/diario" + qsPer());
+  view.innerHTML = "";
+  view.appendChild(el(`<div class="row"><button class="act" id="btn-nuevo">+ Nuevo asiento</button></div>`));
+  view.appendChild(el(`<div id="form-nuevo"></div>`));
+
+  const rows = [];
+  d.asientos.forEach(a=>{
+    a.movimientos.forEach((m,i)=>{
+      rows.push({a, m, first:i===0});
+    });
+  });
+  const head = repHead("Libro diario", `${d.desde} a ${d.hasta} · ${d.asientos.length} asientos`, ()=>{
+    exportCSV("libro-diario", [
+      {t:"Fecha",raw:r=>r.first?r.a.fecha:""},{t:"Nº",raw:r=>r.first?r.a.id:""},
+      {t:"Concepto",raw:r=>r.first?r.a.concepto:""},{t:"Código",raw:r=>r.m.cuenta},
+      {t:"Cuenta",raw:r=>r.m.nombre},{t:"Debe",raw:r=>r.m.debe||""},{t:"Haber",raw:r=>r.m.haber||""}], rows);
+  }, "libro-diario");
+  view.appendChild(head);
+  const p = el(`<div class="panel"></div>`);
+  let html = `<table><thead><tr><th>Fecha</th><th>Nº</th><th>Código</th><th>Cuenta / concepto</th>
+    <th class="num">Debe</th><th class="num">Haber</th></tr></thead><tbody>`;
+  d.asientos.forEach(a=>{
+    a.movimientos.forEach((m,i)=>{
+      html += `<tr class="click" data-id="${a.id}" ${a.anulado?'style="opacity:.45"':''}>
+        <td>${i===0?a.fecha:""}</td><td>${i===0?a.id:""}</td><td>${m.cuenta}</td>
+        <td>${m.nombre}${m.debe?"":`<span class="muted"> · ${m.detalle||a.concepto}</span>`}</td>
+        <td class="num">${fmtc(m.debe)}</td><td class="num">${fmtc(m.haber)}</td></tr>`;
+    });
+  });
+  html += `<tr class="total"><td colspan="4">TOTALES DEL PERÍODO</td>
+    <td class="num">${num(d.total_debe)}</td><td class="num">${num(d.total_haber)}</td></tr></tbody></table>`;
+  p.innerHTML = d.asientos.length ? html : '<p class="muted">Sin asientos en el período.</p>';
+  p.querySelectorAll("tr.click").forEach(tr=>tr.onclick=()=>verComprobante(tr.dataset.id));
+  view.appendChild(p);
+  document.getElementById("btn-nuevo").onclick = ()=>formNuevoAsiento(document.getElementById("form-nuevo"));
+}
+
+/* ---------------- Libro mayor ---------------- */
+async function viewMayor(view){
+  const data = await api("/reportes/libro-mayor" + qsPer());
+  view.innerHTML = "";
+  view.appendChild(repHead("Libro mayor", `${data.desde||"inicio"} a ${data.hasta}`, ()=>{
+    const rows = [];
+    data.cuentas.forEach(c=>c.movimientos.forEach(m=>rows.push({c,m})));
+    exportCSV("libro-mayor", [
+      {t:"Cuenta",raw:r=>r.c.cuenta},{t:"Nombre",raw:r=>r.c.nombre},{t:"Fecha",raw:r=>r.m.fecha},
+      {t:"Asiento",raw:r=>r.m.asiento_id},{t:"Concepto",raw:r=>r.m.concepto},
+      {t:"Debe",raw:r=>r.m.debe||""},{t:"Haber",raw:r=>r.m.haber||""},{t:"Saldo",raw:r=>r.m.saldo}], rows);
+  }, "libro-mayor"));
+  const filtro = el(`<div class="row"><input id="my-f" placeholder="Filtrar por código o nombre de cuenta…" style="flex:1;max-width:360px"></div>`);
+  view.appendChild(filtro);
+  const cont = el(`<div id="my-cont"></div>`);
+  view.appendChild(cont);
+
+  const pinta = (q)=>{
+    q = (q||"").toLowerCase();
+    cont.innerHTML = "";
+    const cuentas = data.cuentas.filter(c=> !q || c.cuenta.includes(q) || c.nombre.toLowerCase().includes(q));
+    if(!cuentas.length){ cont.innerHTML = '<p class="muted">Sin cuentas con movimiento.</p>'; return; }
+    cuentas.forEach(c=>{
+      const p = el(`<div class="panel"></div>`);
+      let h = `<h2>${c.cuenta} · ${c.nombre} <span class="muted" style="font-weight:400">(${c.naturaleza.toLowerCase()})</span></h2>
+        <table><thead><tr><th>Fecha</th><th>Asiento</th><th>Concepto</th>
+        <th class="num">Debe</th><th class="num">Haber</th><th class="num">Saldo</th></tr></thead><tbody>
+        <tr class="subtot"><td colspan="5">Saldo anterior</td><td class="num">${fmtc(c.saldo_anterior)}</td></tr>`;
+      c.movimientos.forEach(m=>{
+        h += `<tr class="click" data-id="${m.asiento_id}"><td>${m.fecha}</td><td>${m.asiento_id}</td>
+          <td>${m.concepto}</td><td class="num">${fmtc(m.debe)}</td><td class="num">${fmtc(m.haber)}</td>
+          <td class="num">${fmtc(m.saldo)}</td></tr>`;
+      });
+      h += `<tr class="total"><td colspan="3">Movimiento del período / Saldo final</td>
+        <td class="num">${num(c.debe)}</td><td class="num">${num(c.haber)}</td>
+        <td class="num">${fmtc(c.saldo_final)}</td></tr></tbody></table>`;
+      p.innerHTML = h;
+      p.querySelectorAll("tr.click").forEach(tr=>tr.onclick=()=>verComprobante(tr.dataset.id));
+      cont.appendChild(p);
+    });
+  };
+  document.getElementById("my-f").addEventListener("input", e=>pinta(e.target.value));
+  pinta("");
+}
+function formNuevoAsiento(box){
+  box.innerHTML = `<div class="panel"><h2>Nuevo asiento</h2>
+    <div class="row"><input type="date" id="f-fecha"><input id="f-concepto" placeholder="Concepto" style="flex:1"></div>
+    <table class="lines"><thead><tr><th>Cuenta</th><th>Detalle</th><th>Centro</th><th class="num">Debe</th><th class="num">Haber</th></tr></thead>
+      <tbody id="f-lineas"></tbody></table>
+    <div class="row" style="margin-top:8px">
+      <button class="gh" id="f-add">+ Línea</button>
+      <span id="f-cuadre" class="muted"></span>
+      <button class="act" id="f-guardar" style="margin-left:auto">Guardar</button></div></div>`;
+  const body = document.getElementById("f-lineas");
+  const addLine = ()=>{ body.appendChild(el(`<tr>
+    <td><input class="c"></td><td><input class="d"></td><td><input class="ce" style="width:90px"></td>
+    <td><input class="de num" type="number" step="any"></td>
+    <td><input class="ha num" type="number" step="any"></td></tr>`)); recalc(); };
+  const recalc = ()=>{
+    let de=0,ha=0;
+    body.querySelectorAll("tr").forEach(tr=>{ de+=+tr.querySelector(".de").value||0; ha+=+tr.querySelector(".ha").value||0; });
+    const ok = Math.abs(de-ha)<0.005 && de>0;
+    document.getElementById("f-cuadre").innerHTML = `Debe ${num(de)} · Haber ${num(ha)} · <span class="${ok?'ok':'bad'}">${ok?'cuadra':'no cuadra'}</span>`;
+  };
+  body.addEventListener("input", recalc);
+  document.getElementById("f-add").onclick = addLine;
+  addLine(); addLine();
+  document.getElementById("f-guardar").onclick = async ()=>{
+    clrErr();
+    const lineas = [...body.querySelectorAll("tr")].map(tr=>({
+      cuenta: tr.querySelector(".c").value.trim(),
+      detalle: tr.querySelector(".d").value.trim()||null,
+      centro: tr.querySelector(".ce").value.trim()||null,
+      debe: +tr.querySelector(".de").value||0, haber: +tr.querySelector(".ha").value||0,
+    })).filter(l=>l.cuenta);
+    try{
+      await api("/asientos",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({fecha:document.getElementById("f-fecha").value,
+          concepto:document.getElementById("f-concepto").value, lineas})});
+      route();
+    }catch(e){ showErr(e); }
+  };
+}
+
+/* ---------------- Plan de cuentas ---------------- */
+async function viewCuentas(view){
+  const [cuentas, may] = await Promise.all([api("/cuentas"), api("/reportes/libro-mayor"+qsPer())]);
+  const saldos = {};
+  may.cuentas.forEach(c=>{ saldos[c.cuenta] = c.saldo_final; });
+  view.innerHTML = "";
+  view.appendChild(repHead("Plan de cuentas", `${cuentas.length} cuentas · saldos al ${may.hasta}`, ()=>{
+    exportCSV("plan-de-cuentas", [
+      {t:"Código",raw:r=>r.codigo},{t:"Nombre",raw:r=>r.nombre},{t:"Naturaleza",raw:r=>r.naturaleza},
+      {t:"Tipo",raw:r=>r.imputable?"imputable":"grupo"},{t:"Saldo",raw:r=>saldos[r.codigo]??""}], cuentas);
+  }, "plan-cuentas"));
+  const p = el(`<div class="panel"></div>`);
+  const byCode = Object.fromEntries(cuentas.map(c=>[c.codigo,c]));
+  // nivel de indentación por profundidad de padres
+  const nivel = c => { let n=0,x=c; while(x && x.codigo_padre){ x=byCode[x.codigo_padre]; n++; } return n; };
+  p.innerHTML = `<table><thead><tr><th>Código</th><th>Cuenta</th><th>Naturaleza</th>
+    <th class="num">Saldo</th></tr></thead><tbody>` +
+    cuentas.map(c=>{
+      const s = saldos[c.codigo];
+      return `<tr ${c.imputable?'class="click" data-c="'+c.codigo+'"':'style="color:var(--muted)"'}>
+        <td>${c.codigo}</td><td style="padding-left:${10+nivel(c)*16}px">${c.imputable?"":"▸ "}${c.nombre}</td>
+        <td>${c.naturaleza.toLowerCase()}</td>
+        <td class="num">${c.imputable&&s!=null?fmtc(s):""}</td></tr>`;
+    }).join("") + `</tbody></table>`;
+  p.querySelectorAll("tr.click").forEach(tr=>tr.onclick=()=>{
+    current="mayor"; renderNav(); route().then(()=>{
+      const f = document.getElementById("my-f"); if(f){ f.value = tr.dataset.c; f.dispatchEvent(new Event("input")); }
+    });
+  });
+  view.appendChild(p);
+}
+
+/* ---------------- Cartera ---------------- */
+async function viewCartera(view){
+  view.innerHTML = `<div class="row">
+    <button class="gh" data-s="COBRAR">Por cobrar</button>
+    <button class="gh" data-s="PAGAR">Por pagar</button>
+    <button class="act" style="margin-left:auto" onclick="descargarXlsx('cartera-aging')">⬇ Excel · Antigüedad de saldos</button>
+    </div><div id="cx"></div>`;
+  const load = async (s)=>{
+    const [pend, aging] = await Promise.all([
+      api("/cartera/pendientes?sentido="+s), api("/cartera/aging?sentido="+s)]);
+    document.getElementById("cx").innerHTML = `
+      <div class="panel"><h2>Documentos pendientes (${s})</h2>` + tbl(
+        [{t:"Documento",k:"numero"},{t:"Tercero",k:"tercero"},{t:"Vence",k:"vencimiento"},
+         {t:"Pendiente",num:1,f:r=>num(r.pendiente)},
+         {t:"Días",num:1,f:r=>`<span class="${r.dias_vencido>0?'bad':'muted'}">${r.dias_vencido}</span>`}], pend) + `</div>
+      <div class="panel"><h2>Antigüedad de saldos</h2>` + tbl(
+        [{t:"Tercero",k:"tercero"},{t:"Al corriente",num:1,f:r=>num(r["Al corriente"])},
+         {t:"1-30",num:1,f:r=>num(r["1-30"])},{t:"31-60",num:1,f:r=>num(r["31-60"])},
+         {t:"61-90",num:1,f:r=>num(r["61-90"])},{t:"+90",num:1,f:r=>num(r["+90"])},
+         {t:"Total",num:1,f:r=>num(r.total)}], aging.filas) + `</div>`;
+  };
+  view.querySelectorAll("button[data-s]").forEach(b=>b.onclick=()=>load(b.dataset.s));
+  load("COBRAR");
+
+  const terceros = await api("/terceros");
+  view.appendChild(miniForm("Nuevo cliente / proveedor", [
+    {k:"tipo",label:"Tipo",type:"select",options:[{v:"CLIENTE",t:"Cliente"},{v:"PROVEEDOR",t:"Proveedor"}]},
+    {k:"nombre",label:"Nombre"}, {k:"nif",label:"RUC / CI"},
+    {k:"dias_pago",label:"Días de pago",type:"number",value:30},
+  ], d=>apiJson("/terceros", d)));
+  view.appendChild(miniForm("Nueva factura (documento)", [
+    {k:"tercero_id",label:"Tercero",type:"select",options:terceros.map(t=>({v:t.id,t:`${t.tipo[0]} · ${t.nombre}`}))},
+    {k:"numero",label:"Número"}, {k:"fecha",label:"Fecha",type:"date"},
+    {k:"importe",label:"Importe total",type:"number"}, {k:"iva",label:"IVA incluido",type:"number"},
+  ], d=>apiJson("/documentos", d)));
+  view.appendChild(miniForm("Registrar cobro / pago", [
+    {k:"documento_id",label:"Documento (id)",type:"number"},
+    {k:"importe",label:"Importe (bruto)",type:"number"}, {k:"fecha",label:"Fecha",type:"date"},
+    {k:"medio",label:"Medio",type:"select",options:[{v:"banco",t:"Banco"},{v:"caja",t:"Caja"}]},
+    {k:"retencion_iva",label:"Retención IVA (opcional)",type:"number",value:0},
+    {k:"ret_numero",label:"Nº comprobante de retención"},
+  ], d=>apiJson(`/documentos/${d.documento_id}/aplicar`, {importe:d.importe,fecha:d.fecha,medio:d.medio,
+      retencion_iva:d.retencion_iva||0, ret_numero:d.ret_numero||null})));
+
+  const rets = await api("/retenciones"+qsPer()).catch(()=>[]);
+  const cf = await api("/config/publico");
+  const per = (PER.hasta||new Date().toISOString().slice(0,10)).slice(0,7);
+  const p = el(`<div class="panel"><h2><span>Retenciones de IVA / renta (${rets.length})</span>
+    <span class="tools">
+      <button class="gh" onclick="abrirConToken('/retenciones/${per}/archivo?sentido=PRACTICADA','text/plain')">⬇ Archivo Marangatú (practicadas)</button>
+      <button class="act" onclick="descargarXlsx('libro-retenciones')">⬇ Libro de retenciones</button></span></h2>
+    <p class="muted" style="margin:0 0 10px">${cf.es_agente_retencion==='1'?'La empresa es <b>agente de retención</b> (tasa IVA '+Math.round((+cf.py_ret_iva_tasa||0)*100)+'%). Las retenciones practicadas se numeran y se les emite comprobante.':'La empresa no está designada agente de retención — se registran solo las retenciones que <i>sufre</i>.'}</p>`);
+  p.innerHTML += rets.length ? tbl([
+    {t:"Fecha",k:"fecha"},
+    {t:"Sentido",f:r=>`<span class="badge ${r.sentido==='PRACTICADA'?'warn':'ok'}">${r.sentido==='PRACTICADA'?'Practicada':'Sufrida'}</span>`},
+    {t:"Tipo",k:"tipo"},{t:"Comprobante",f:r=>r.numero||'<span class="muted">s/nº</span>'},{t:"Tercero",k:"tercero"},
+    {t:"Base",num:1,f:r=>num(r.base)},{t:"Tasa",f:r=>Math.round(r.tasa*100)+"%"},
+    {t:"Retenido",num:1,f:r=>num(r.importe)},
+    {t:"",f:r=>r.estado==='ANULADA'?'<span class="badge bad">ANULADA</span>':
+      (r.sentido==='PRACTICADA'
+        ? (r.numero
+            ? `<a href="#" onclick="abrirConToken('/retenciones/${r.numero}/comprobante');return false">comprobante</a>`
+            : `<button class="gh" data-num="${r.id}">numerar</button>`)
+        : '')},
+  ], rets) : '<p class="muted">Sin retenciones en el período. Se generan al registrar un cobro/pago con retención.</p>';
+  view.appendChild(p);
+  p.querySelectorAll("[data-num]").forEach(b=>b.onclick=async ()=>{
+    try{ await api("/retenciones/"+b.dataset.num+"/numerar",{method:"POST"}); route(); }
+    catch(e){ showErr(e); }
+  });
+}
+
+/* ---------------- Inventario ---------------- */
+async function viewInventario(view){
+  const [val, bajo] = await Promise.all([api("/inventario/valoracion"), api("/inventario/bajo-minimo")]);
+  view.innerHTML = `
+    <div class="cards">
+      <div class="card"><div class="label">Valor de existencias</div><div class="value">${fmt(val.total)}</div></div>
+      <div class="card"><div class="label">Productos</div><div class="value">${val.productos.length}</div></div>
+      <div class="card"><div class="label">Bajo mínimo</div><div class="value ${bajo.length?'warn':''}">${bajo.length}</div></div>
+    </div>
+    <div class="panel"><h2><span>Existencias</span>
+      <span class="tools"><button class="act" onclick="descargarXlsx('inventario-valoracion')">⬇ Excel · Valoración</button></span></h2>` + tbl(
+      [{t:"ID",k:"producto_id"},{t:"SKU",k:"sku"},{t:"Producto",k:"nombre"},{t:"Método",k:"metodo"},
+       {t:"Cantidad",num:1,f:r=>num(r.cantidad,2)},{t:"Coste medio",num:1,f:r=>num(r.coste_medio,2)},
+       {t:"Valor",num:1,f:r=>num(r.valor)}], val.productos) + "</div>";
+
+  const prods = val.productos;
+  view.appendChild(miniForm("Nuevo producto", [
+    {k:"sku",label:"SKU"}, {k:"nombre",label:"Nombre"},
+    {k:"metodo",label:"Método",type:"select",options:[{v:"PROMEDIO",t:"Promedio móvil"},{v:"FIFO",t:"FIFO"}]},
+    {k:"stock_minimo",label:"Stock mínimo",type:"number",value:0},
+  ], d=>apiJson("/productos", d)));
+  view.appendChild(miniForm("Entrada de mercadería", [
+    {k:"pid",label:"Producto",type:"select",options:prods.map(p=>({v:p.producto_id,t:p.sku+" · "+p.nombre}))},
+    {k:"fecha",label:"Fecha",type:"date"}, {k:"cantidad",label:"Cantidad",type:"number"},
+    {k:"coste_unitario",label:"Coste unitario",type:"number"},
+  ], d=>apiJson(`/productos/${d.pid}/entrada`, {fecha:d.fecha,cantidad:d.cantidad,coste_unitario:d.coste_unitario})));
+  view.appendChild(miniForm("Salida de mercadería", [
+    {k:"pid",label:"Producto",type:"select",options:prods.map(p=>({v:p.producto_id,t:p.sku+" · "+p.nombre}))},
+    {k:"fecha",label:"Fecha",type:"date"}, {k:"cantidad",label:"Cantidad",type:"number"},
+  ], d=>apiJson(`/productos/${d.pid}/salida`, {fecha:d.fecha,cantidad:d.cantidad})));
+}
+
+/* ---------------- Nómina ---------------- */
+async function viewNomina(view){
+  const emp = await api("/empleados");
+  const per = new Date().toISOString().slice(0,7);
+  view.innerHTML = `
+    <div class="panel"><h2>Empleados (${emp.length})</h2>` + tbl(
+      [{t:"CI",k:"ci"},{t:"Nombre",k:"nombre"},{t:"Cargo",k:"cargo"},
+       {t:"Salario base",num:1,f:r=>num(r.salario_base)},
+       {t:"IPS",f:r=>r.aporta_ips?"sí":"no"},{t:"IRP",f:r=>r.regimen_irp?"sí":"no"}], emp) + `</div>
+    <div id="agu"></div>
+    <div class="row"><label>Período <input id="n-per" value="${per}" size="8"></label>
+      <button class="gh" id="n-load">Ver</button>
+      <button class="act" id="n-xls" style="margin-left:auto">⬇ Excel · Libro de sueldos + Planilla IPS</button></div>
+    <div id="n-out"></div>`;
+  renderAguinaldo();
+  document.getElementById("n-xls").onclick = ()=>{
+    const p = document.getElementById("n-per").value;
+    descargarUrl(`/export/libro-sueldos.xlsx?desde=${p}-01`, `libro-sueldos-${p}.xlsx`);
+  };
+  const load = async ()=>{
+    const p = document.getElementById("n-per").value;
+    try{
+      const [ls, ips] = await Promise.all([
+        api("/nominas/libro-sueldos?periodo="+p), api("/nominas/planilla-ips?periodo="+p)]);
+      document.getElementById("n-out").innerHTML = `
+        <div class="panel"><h2>Libro de sueldos ${p}</h2>` + tbl(
+          [{t:"Empleado",k:"nombre"},{t:"Devengado",num:1,f:r=>num(r.total_devengado)},
+           {t:"Deducciones",num:1,f:r=>num(r.total_deducciones)},{t:"Líquido",num:1,f:r=>num(r.liquido)},
+           {t:"Ap. patronal",num:1,f:r=>num(r.aporte_patronal)}], ls.empleados) + `</div>
+        <div class="panel"><h2>Planilla IPS ${p}</h2>` + tbl(
+          [{t:"CI",k:"ci"},{t:"Empleado",k:"nombre"},{t:"Base imponible",num:1,f:r=>num(r.base_imponible)},
+           {t:"Obrero 9%",num:1,f:r=>num(r.aporte_obrero)},{t:"Patronal 16,5%",num:1,f:r=>num(r.aporte_patronal)}],
+          ips.empleados) +
+          `<p class="row" style="justify-content:flex-end"><b>Total a ingresar: ${fmt(ips.total_a_ingresar)}</b></p></div>`;
+    }catch(e){ showErr(e); }
+  };
+  document.getElementById("n-load").onclick = load;
+  load();
+
+  async function renderAguinaldo(anio){
+    const box = document.getElementById("agu"); if(!box) return;
+    anio = anio || (PER.anio || new Date().getFullYear());
+    let r; try{ r = await api("/aguinaldos/"+anio); }catch(e){ box.innerHTML=""; return; }
+    if(!r.empleados.length){ box.innerHTML=""; return; }
+    box.innerHTML = `<div class="panel"><h2><span>Aguinaldo ${anio}</span>
+      <span class="tools"><label>Año <input id="agu-anio" value="${anio}" size="5"></label>
+        <button class="gh" id="agu-ver">Ver</button></span></h2>
+      <p class="muted" style="font-size:12px">1/12 de lo devengado en el año (art. 243 CT). No aporta IPS. Se paga hasta el 31/12.</p>` +
+      tbl([{t:"Empleado",k:"nombre"},{t:"Base anual",num:1,f:x=>num(x.base_anual)},
+           {t:"Aguinaldo",num:1,f:x=>num(x.aguinaldo)},
+           {t:"Estado",f:x=>x.generado?'<span class="ok">generado</span>':'<span class="muted">pendiente</span>'}], r.empleados) +
+      `<div class="row" style="margin-top:8px"><b>Total: ${fmt(r.total)}</b>
+        ${r.pendientes?`<label style="margin-left:auto">Fecha de pago <input type="date" id="agu-fp" value="${anio}-12-20"></label>
+        <button class="act" id="agu-gen">Generar aguinaldo de ${r.pendientes} empleado(s)</button>`:
+        '<span class="ok" style="margin-left:auto">✓ Todos generados</span>'}</div></div>`;
+    document.getElementById("agu-ver").onclick = ()=>renderAguinaldo(+document.getElementById("agu-anio").value);
+    const gb = document.getElementById("agu-gen");
+    if(gb) gb.onclick = async ()=>{
+      const fp = document.getElementById("agu-fp").value;
+      confirmar(`¿Generar el aguinaldo ${anio} (${fmt(r.total)}) para ${r.pendientes} empleado(s)?`, "Sí, generar", async ()=>{
+        try{ await apiJson(`/aguinaldos/generar?anio=${anio}&fecha_pago=${fp}`, {}); renderAguinaldo(anio); }
+        catch(e){ showErr(e); }
+      });
+    };
+  }
+
+  view.appendChild(miniForm("Nuevo empleado", [
+    {k:"nombre",label:"Nombre"}, {k:"ci",label:"CI"}, {k:"cargo",label:"Cargo"},
+    {k:"salario_base",label:"Salario base",type:"number"},
+    {k:"fecha_ingreso",label:"Fecha de ingreso",type:"date"},
+    {k:"hijos",label:"Hijos (bonif. familiar)",type:"number",value:0},
+  ], d=>apiJson("/empleados", d)));
+  view.appendChild(miniForm("Calcular nómina del mes", [
+    {k:"empleado_id",label:"Empleado",type:"select",options:emp.map(e=>({v:e.id,t:e.nombre}))},
+    {k:"periodo",label:"Período (AAAA-MM)",value:per},
+    {k:"fecha_pago",label:"Fecha de pago",type:"date"},
+  ], d=>apiJson("/nominas/calcular", d)));
+}
+
+/* ---------------- Factura electrónica ---------------- */
+async function viewFE(view){
+  const [des, par] = await Promise.all([api("/facturacion-electronica"), api("/parametros")]);
+  const emisorOk = par.fe_ruc && par.fe_ruc!=="80000000" && par.fe_timbrado && par.fe_timbrado!=="12345678";
+  const cscOk = !!par.fe_csc;
+  const inp = (k,label,hint)=>`<div class="fe-field"><label for="fe-${k}">${label}${hint?` <span class="mut">${hint}</span>`:""}</label>`+
+    `<input id="fe-${k}" value="${(par[k]||'').replace(/"/g,'&quot;')}"></div>`;
+  const sel = (k,label,opts)=>`<div class="fe-field"><label for="fe-${k}">${label}</label><select id="fe-${k}">`+
+    opts.map(([v,t])=>`<option value="${v}"${(par[k]||opts[0][0])===v?" selected":""}>${t}</option>`).join("")+`</select></div>`;
+  view.innerHTML = `
+    <div class="panel"><h2>Estado de la facturación electrónica (SIFEN)</h2>
+      <ul style="margin:6px 0 0;padding-left:18px;line-height:1.9">
+        <li>${emisorOk?'✓':'○'} Datos del emisor (RUC, timbrado, establecimiento)</li>
+        <li>${cscOk?'✓':'○'} Código de Seguridad del Contribuyente (CSC) — lo entrega la SET</li>
+        <li>○ Certificado digital cualificado del emisor — necesario para <b>firmar</b> y <b>transmitir</b> a SIFEN</li>
+      </ul>
+      <p class="muted" style="font-size:12px;margin-top:8px">Con lo cargado ya se genera el DE (XML + CDC de 44 dígitos + QR y KuDE imprimible). Falta el certificado para la firma XAdES y el envío al web service.</p>
+    </div>
+    <div class="panel"><h2>Datos del emisor</h2>
+      <div class="fe-form">
+        ${inp("fe_razon_social","Razón social")}
+        ${inp("fe_ruc","RUC","(sin dígito verificador)")}
+        ${inp("fe_dv","Dígito verificador")}
+        ${inp("fe_timbrado","Timbrado")}
+        <div class="fe-field"><label for="fe-fe_timbrado_vence">Vencimiento del timbrado</label>
+          <input id="fe-fe_timbrado_vence" type="date" value="${par.fe_timbrado_vence||''}"></div>
+        ${inp("fe_establecimiento","Establecimiento")}
+        ${inp("fe_punto","Punto de expedición")}
+        ${sel("fe_tipo_contribuyente","Tipo de contribuyente",[["1","1 · Persona física"],["2","2 · Persona jurídica"]])}
+        ${sel("fe_ambiente","Ambiente",[["test","Pruebas (test)"],["produccion","Producción"]])}
+        ${inp("fe_csc","CSC","(Código de Seguridad del Contribuyente)")}
+        ${inp("fe_id_csc","ID del CSC")}
+      </div>
+      <div style="margin-top:12px;display:flex;align-items:center;gap:10px">
+        <button class="act" id="fe-guardar" style="padding:7px 14px">Guardar datos del emisor</button>
+        <span id="fe-guardado" class="ok"></span>
+      </div>
+    </div>
+    <div class="panel"><h2>Documentos electrónicos (${des.length})</h2>` + (des.length ? tbl(
+    [{t:"Nº",f:r=>r.establecimiento+"-"+r.punto+"-"+r.numero},{t:"Tipo",k:"tipo_de"},
+     {t:"Fecha",k:"fecha_emision"},{t:"Estado",f:r=>`<span class="${r.estado==='APROBADO'?'ok':r.estado==='RECHAZADO'?'bad':'muted'}">${r.estado}</span>`},
+     {t:"Total",num:1,f:r=>num(r.total)},{t:"CDC",f:r=>`<code style="font-size:11px">${r.cdc}</code>`},
+     {t:"",f:r=>`<a href="#" onclick="abrirConToken('/facturacion-electronica/${r.id}/kude');return false">KuDE</a> ·
+        <a href="#" onclick="abrirConToken('/facturacion-electronica/${r.id}/xml','application/xml');return false">XML</a>`}], des)
+    : '<p class="muted">Sin documentos electrónicos. Se generan al facturar una venta o desde una integración.</p>') + "</div>";
+
+  document.getElementById("fe-guardar").onclick = async ()=>{
+    const claves = ["fe_razon_social","fe_ruc","fe_dv","fe_timbrado","fe_timbrado_vence",
+      "fe_establecimiento","fe_punto","fe_tipo_contribuyente","fe_ambiente","fe_csc","fe_id_csc"];
+    try{
+      for(const k of claves){
+        const v = document.getElementById("fe-"+k).value.trim();
+        await api("/parametros/"+k+"?valor="+encodeURIComponent(v), {method:"PUT"});
+      }
+      bustCache();
+      CFG = Object.assign(CFG, await api("/config/publico"));
+      document.getElementById("fe-guardado").textContent = "✓ Guardado";
+      setTimeout(()=>viewFE(view), 600);
+    }catch(e){ showErr(e); }
+  };
+}
+
+/* ---------------- Integraciones ---------------- */
+async function viewIntegraciones(view){
+  const ints = await api("/integraciones");
+  view.innerHTML = `<div class="panel"><h2>Integraciones (${ints.length})</h2>` + (ints.length ? tbl(
+    [{t:"Slug",k:"slug"},{t:"Tipo",k:"tipo"},{t:"Nombre",k:"nombre"},
+     {t:"Estado",f:r=>r.activa?"activa":"inactiva"}], ints)
+    : '<p class="muted">Sin integraciones configuradas.</p>') + `</div><div id="ev"></div>`;
+  if(!ints.length) return;
+  const eventos = await api("/integraciones/"+ints[0].slug+"/eventos");
+  document.getElementById("ev").innerHTML = `<div class="panel"><h2>Eventos de "${ints[0].slug}"</h2>` + tbl(
+    [{t:"ID",k:"id"},{t:"External ID",k:"external_id"},{t:"Evento",k:"tipo_evento"},
+     {t:"Estado",f:r=>`<span class="${r.estado==='PROCESADO'?'ok':r.estado==='ERROR'?'bad':'muted'}">${r.estado}</span>`},
+     {t:"Recibido",k:"recibido_en"}], eventos) + "</div>";
+}
+
+/* ---------------- Fiscal y cierre ---------------- */
+async function viewFiscal(view){
+  const anio = PER.anio || new Date().getFullYear();
+  const periodo = (PER.hasta || new Date().toISOString().slice(0,10)).slice(0,7);
+  const [iva, flujo, cierre, ventas, compras, decl] = await Promise.all([
+    api("/libros/resumen-iva"+qsPer()), api("/libros/flujo-caja"+qsPer()),
+    api("/cierre/"+anio).catch(()=>null),
+    api("/libros/iva-ventas"+qsPer()), api("/libros/iva-compras"+qsPer()),
+    api("/marangatu/"+periodo).catch(()=>null)]);
+  const fc = Object.entries(flujo.entradas).map(([k,v])=>({c:k,v})).concat(
+            Object.entries(flujo.salidas).map(([k,v])=>({c:k,v:-v})));
+  view.innerHTML = `
+    <div class="cta"><h2><span>Cierre e impuestos</span>
+      <span class="tools"><button class="gh" onclick="descargarXlsx('declaracion-iva')">⬇ Declaración IVA · Marangatú</button>
+        <button class="gh" onclick="descargarXlsx('libro-iva')">⬇ Libro IVA</button>
+        <button class="gh" onclick="descargarXlsx('flujo-caja')">⬇ Flujo de caja</button>
+        <button class="gh" onclick="descargarXlsx('cierre-mensual')">⬇ Cierre mensual</button></span></h2></div>
+    ${decl&&decl.formulario_120?(()=>{const f=decl.formulario_120;const val=decl.validacion||{ok:true,errores:[]};return `
+    <div class="panel"><h2><span>Declaración de IVA para Marangatú · ${periodo}</span>
+      <span class="tools">
+        <button class="gh" onclick="descargarUrl('/marangatu/${periodo}/paquete.zip','marangatu_${periodo}.zip')">⬇ Paquete SET (ZIP)</button>
+        <button class="gh" onclick="descargarUrl('/marangatu/${periodo}/archivo/ventas','ventas_${periodo}.txt')">Ventas .txt</button>
+        <button class="gh" onclick="descargarUrl('/marangatu/${periodo}/archivo/compras','compras_${periodo}.txt')">Compras .txt</button>
+      </span></h2>
+      <p class="muted">${decl.empresa.razon_social} · RUC ${decl.empresa.ruc} · ${decl.comprobantes.ventas} ventas · ${decl.comprobantes.compras} compras</p>
+      <p>${val.ok?'<span class="badge ok">✓ Sin observaciones — listo para presentar</span>':
+        '<span class="badge bad">'+val.errores.length+' observaciones a corregir</span>'}</p>
+      ${val.ok?"":tbl([{t:"Comprobante",k:"comprobante"},{t:"Problema",k:"problema"}], val.errores)}`+
+      tbl([{t:"Casilla",k:"c"},{t:"Importe",num:1,f:r=>num(r.v)}],[
+        {c:"Ventas gravadas 10% · débito", v:f.debito_10},
+        {c:"Ventas gravadas 5% · débito", v:f.debito_5},
+        {c:"Ventas exentas", v:f.ventas_exentas},
+        {c:"TOTAL DÉBITO FISCAL", v:f.total_debito_fiscal},
+        {c:"Compras · crédito 10% + 5%", v:f.total_credito_fiscal},
+        ...(f.retenciones_iva_sufridas?[{c:"(-) Retenciones de IVA que le practicaron", v:f.retenciones_iva_sufridas}]:[]),
+        {c:f.resultado, v:f.iva_a_pagar||f.saldo_a_favor},
+      ])+
+      (f.retenciones_iva_practicadas?`<p class="muted" style="margin-top:10px">Retenciones de IVA <b>practicadas</b> este período: ${fmt(f.retenciones_iva_practicadas)} — se ingresan a la SET por separado (formulario de agente de retención).</p>`:"")+
+      `</div>`;})():""}
+    <div class="panel"><h2><span>Hechauka · agentes de información · ${periodo}</span>
+      <span class="tools">
+        <button class="gh" onclick="descargarUrl('/hechauka/${periodo}/paquete.zip','hechauka_${periodo}.zip')">⬇ Paquete Hechauka (ZIP)</button>
+        <button class="gh" onclick="descargarUrl('/hechauka/${periodo}/ventas/archivo','hechauka_221_ventas_${periodo}.txt')">F221 Ventas .txt</button>
+        <button class="gh" onclick="descargarUrl('/hechauka/${periodo}/compras/archivo','hechauka_211_compras_${periodo}.txt')">F211 Compras .txt</button>
+      </span></h2>
+      <p class="muted">Archivos de texto (tabuladores) para importar al Software Cliente Hechauka de la DNIT: Formulario 211 (Libro de Compras) y Formulario 221 (Libro de Ventas), versión 2. Sin movimiento en el período → sólo el encabezado.</p></div>
+    <div class="cards">
+      <div class="card"><div class="label">IVA ${iva.resultado}</div><div class="value">${fmt(iva.saldo)}</div>
+        <div class="sub">Débito ${fmt(iva.debito_fiscal)} − Crédito ${fmt(iva.prorrateo?iva.credito_fiscal_deducible:iva.credito_fiscal)}${iva.prorrateo?' (prorrateado)':''}</div></div>
+      <div class="card"><div class="label">Flujo neto del período</div>
+        <div class="value ${flujo.flujo_neto>=0?'ok':'bad'}">${fmt(flujo.flujo_neto)}</div>
+        <div class="sub">Saldo final ${fmt(flujo.saldo_final)}</div></div>
+      ${cierre?`<div class="card"><div class="label">Cierre ${cierre.anio}</div>
+        <div class="value" style="font-size:15px">${cierre.cerrado?'<span class="ok">CERRADO</span>':cierre.regularizado?'regularizado':'abierto'}</div>
+        <div class="sub">Resultado ${fmt(cierre.resultado)}</div></div>`:""}
+    </div>
+    <div class="panel"><h2>Resumen IVA — formulario 120 (${iva.desde} a ${iva.hasta})</h2>` + tbl(
+      [{t:"Concepto",k:"c"},{t:"Gravado",num:1,f:r=>num(r.g)},{t:"IVA",num:1,f:r=>num(r.i)}],
+      [{c:"Ventas / débito fiscal", g:iva.ventas_gravadas, i:iva.debito_fiscal},
+       ...(iva.ventas.exento?[{c:"Ventas exentas", g:iva.ventas.exento, i:""}]:[]),
+       {c:"Compras / crédito fiscal", g:iva.compras_gravadas, i:iva.credito_fiscal},
+       ...(iva.prorrateo?[
+         {c:`Prorrateo del crédito (factor ${(iva.prorrateo.factor*100).toFixed(2)}%)`, g:"", i:-iva.prorrateo.credito_no_deducible},
+         {c:"Crédito fiscal deducible", g:"", i:iva.credito_fiscal_deducible}]:[]),
+       {c:"IVA "+iva.resultado, g:"", i:iva.saldo}]) +
+      (iva.prorrateo?`<p class="muted" style="font-size:12px">Hay ventas exentas: solo es deducible el ${(iva.prorrateo.factor*100).toFixed(2)}% del crédito fiscal (proporción de las ventas gravadas sobre el total).</p>`:"") + `</div>
+    <div class="grid2">
+      <div class="panel"><h2>Libro IVA ventas (${ventas.filas.length})</h2>` + tbl(
+        [{t:"Fecha",k:"fecha"},{t:"Doc",f:r=>`<span class="badge ${r.doc==='NC'?'bad':r.doc==='ND'?'warn':'mut'}">${r.doc}</span>`},
+         {t:"Comprobante",k:"comprobante"},{t:"Gravado",num:1,f:r=>fmtc(r.gravado)},
+         {t:"IVA",num:1,f:r=>fmtc(r.iva)}], ventas.filas) + `</div>
+      <div class="panel"><h2>Libro IVA compras (${compras.filas.length})</h2>` + tbl(
+        [{t:"Fecha",k:"fecha"},{t:"Doc",f:r=>`<span class="badge ${r.doc==='NC'?'bad':r.doc==='ND'?'warn':'mut'}">${r.doc}</span>`},
+         {t:"Comprobante",k:"comprobante"},{t:"Gravado",num:1,f:r=>fmtc(r.gravado)},
+         {t:"IVA",num:1,f:r=>fmtc(r.iva)}], compras.filas) + `</div>
+    </div>
+    <div class="panel"><h2>Flujo de caja (${flujo.desde} a ${flujo.hasta})</h2>
+      <p class="muted">Saldo inicial ${fmt(flujo.saldo_inicial)}</p>` +
+      barChart(fc.map(x=>({c:x.c, v:Math.abs(x.v), signo:x.v})), "c", "v") +
+      `<p class="num">Flujo neto: <b>${fmt(flujo.flujo_neto)}</b> · Saldo final: <b>${fmt(flujo.saldo_final)}</b>
+       ${flujo.cuadra?'<span class="ok">✓</span>':'<span class="bad">descuadre</span>'}</p></div>
+    ${CFG.regimen_renta==="irp"?'<div id="irp-panel" class="panel"><h2>IRP anual — formulario 515</h2><p class="muted">Cargando…</p></div>':""}
+    ${/^ire_/.test(CFG.regimen_renta||"")?'<div id="ire-panel" class="panel"><h2>IRE anual — formulario 500</h2><p class="muted">Cargando…</p></div>':""}
+    ${CFG.regimen_renta==="resimple"?'<div class="panel"><h2>RESIMPLE</h2><p class="muted">Este cliente tributa por el régimen RESIMPLE (cuota fija mensual). No liquida IRE anual.</p></div>':""}
+    ${(CFG.regimen_renta==="irp"||/^ire_/.test(CFG.regimen_renta||""))?'<div id="ant-panel" class="panel"><h2>Anticipos</h2><p class="muted">Cargando…</p></div>':""}`;
+  if(CFG.regimen_renta==="irp") renderIRP(anio);
+  if(/^ire_/.test(CFG.regimen_renta||"")) renderIRE(anio);
+  if(CFG.regimen_renta==="irp"||/^ire_/.test(CFG.regimen_renta||"")) renderAnticipos(anio);
+}
+
+async function renderAnticipos(anio){
+  const el = document.getElementById("ant-panel"); if(!el) return;
+  const tipo = CFG.regimen_renta==="irp" ? "IRP" : "IRE";
+  let lst; try{ lst = await api(`/anticipos/${anio}?tipo=${tipo}`); }catch(e){ el.innerHTML=`<h2>Anticipos</h2><p class="bad">${e.message||e}</p>`; return; }
+  const g = n => "Gs " + Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
+  const hoy = new Date().toISOString().slice(0,10);
+  const filas = lst.map(a=>`<tr>
+    <td>Cuota ${a.numero}</td><td class="r">${g(a.monto)}</td>
+    <td class="${!a.pagado && a.vencimiento<hoy?'neg':''}">${a.vencimiento}</td>
+    <td>${a.pagado?`<span class="pos">pagado ${a.fecha_pago||''}</span>`:
+      `<button class="gh" data-pagar="${a.id}">registrar pago</button>`}</td>
+  </tr>`).join("");
+  el.innerHTML = `<h2><span>Anticipos ${tipo} ${anio}</span></h2>
+    <p class="muted" style="font-size:12px">${lst.length?`${lst.length} cuotas del 25% del impuesto ${tipo} del año anterior. Los pagos se descuentan al liquidar el anual.`:
+      "Todavía no hay cuotas."}</p>
+    <div class="row" style="margin-bottom:8px">
+      <label>Impuesto ${tipo} ${anio-1} <input id="ant-imp" type="number" placeholder="auto (del año anterior)"></label>
+      <button class="gh" id="ant-plan">Calcular / recalcular cuotas</button>
+    </div>
+    ${lst.length?`<table class="tbl-estudio"><thead><tr><th>Cuota</th><th class="r">Monto</th><th>Vence</th><th></th></tr></thead><tbody>${filas}</tbody></table>`:""}`;
+  document.getElementById("ant-plan").onclick = async ()=>{
+    const imp = document.getElementById("ant-imp").value;
+    try{ await apiJson(`/anticipos/${anio}/plan?tipo=${tipo}${imp?`&impuesto_anterior=${imp}`:""}`, {}); renderAnticipos(anio); }
+    catch(e){ showErr(e); }
+  };
+  el.querySelectorAll("[data-pagar]").forEach(b=>b.onclick=()=>{
+    const f = prompt("Fecha del pago (AAAA-MM-DD)", hoy);
+    if(!f) return;
+    apiJson(`/anticipos/${b.dataset.pagar}/pagar?fecha=${f}`, {}).then(()=>{
+      renderAnticipos(anio);
+      if(tipo==="IRE") renderIRE(anio); else renderIRP(anio);
+    }).catch(showErr);
+  });
+}
+
+async function renderIRE(anio, over){
+  const el = document.getElementById("ire-panel");
+  if(!el) return;
+  const qs = Object.entries(over||{}).filter(([,v])=>v!=="" && v!=null)
+    .map(([k,v])=>k+"="+encodeURIComponent(v)).join("&");
+  let r;
+  try{ r = await api("/ire/"+anio+(qs?"?"+qs:"")+(qs?"&":"?")+"regimen="+(CFG.regimen_renta||"ire_general")); }
+  catch(e){ el.innerHTML = `<h2>IRE anual</h2><p class="bad">${e.message||e}</p>`; return; }
+  const g = n => "Gs " + Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
+  const simple = CFG.regimen_renta==="ire_simple";
+  const tag = simple ? "IRE SIMPLE" : "IRE general";
+  const filasCalc = simple ? [
+        {c:"Ingresos del ejercicio", v:g(r.ingresos)},
+        {c:"(−) Gastos del ejercicio", v:g(r.gastos)},
+        {c:"RENTA NETA (la menor entre diferencia y 30% de ingresos)", v:g(r.renta_neta_imponible)},
+      ] : [
+        {c:"Ingresos del ejercicio", v:g(r.ingresos)},
+        {c:"(−) Gastos del ejercicio", v:g(r.gastos)},
+        {c:"Resultado contable", v:g(r.resultado_contable)},
+        {c:"(+) Gastos no deducibles", v:g(r.ajustes_no_deducibles)},
+        {c:"(−) Ingresos no gravados", v:g(r.ingresos_no_gravados)},
+        {c:"RENTA NETA IMPONIBLE", v:g(r.renta_neta_imponible)},
+      ];
+  el.innerHTML = `<h2><span>IRE anual — formulario ${r.formulario} · ${anio}</span></h2>
+    <p class="muted">${r.contribuyente}${r.ruc?" · RUC "+r.ruc:""} — <span class="badge">${tag}</span>
+      ${r.supera_umbral_simple && simple?`<span class="badge bad">supera el tope de IRE SIMPLE (${g(r.umbral_simple)})</span>`:""}</p>
+    <p class="muted" style="font-size:12px">Estimación. ${simple?"El IRE SIMPLE toma la renta neta menor entre (ingresos − gastos) y el 30% de los ingresos.":"Los ajustes fiscales (gastos no deducibles, ingresos no gravados) los definís vos."}</p>
+    <div class="grid2" style="align-items:start">
+      <div>` + tbl([{t:"Concepto",k:"c"},{t:"Importe",num:1,f:x=>x.v}], filasCalc.concat([
+        {c:`Impuesto (${(r.tasa*100).toFixed(0)}%)`, v:g(r.impuesto_liquidado)},
+        {c:"(−) Anticipos", v:g(r.creditos.anticipos)},
+        {c:"(−) Retenciones de renta sufridas", v:g(r.creditos.retenciones_sufridas)},
+        {c:r.resultado, v:g(r.saldo)},
+      ])) + `</div>
+      <div class="panel" style="background:var(--panel2)">
+        <h3 style="margin:0 0 8px;font-size:13px">Ajustar montos</h3>
+        ${simple?"":`<label class="mut">Gastos no deducibles</label><input id="ire-nd" type="number" value="${over&&over.ajustes_no_deducibles||''}">
+        <label class="mut">Ingresos no gravados</label><input id="ire-ng" type="number" value="${over&&over.ingresos_no_gravados||''}">`}
+        <label class="mut">Anticipos pagados</label><input id="ire-an" type="number" value="${over&&over.anticipos||''}">
+        <button class="act" id="ire-calc" style="margin-top:8px;padding:6px 12px">Recalcular</button>
+      </div>
+    </div>`;
+  document.getElementById("ire-calc").onclick = ()=>renderIRE(anio, {
+    ajustes_no_deducibles: document.getElementById("ire-nd")?.value,
+    ingresos_no_gravados: document.getElementById("ire-ng")?.value,
+    anticipos: document.getElementById("ire-an").value,
+  });
+}
+
+async function renderIRP(anio, over){
+  const el = document.getElementById("irp-panel");
+  if(!el) return;
+  const qs = Object.entries(over||{}).filter(([,v])=>v!=="" && v!=null)
+    .map(([k,v])=>k+"="+encodeURIComponent(v)).join("&");
+  let r;
+  try{ r = await api("/irp/"+anio+(qs?"?"+qs:"")); }
+  catch(e){ el.innerHTML = `<h2>IRP anual</h2><p class="bad">${e.message||e}</p>`; return; }
+  const g = n => "Gs " + Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
+  el.innerHTML = `<h2><span>IRP anual — formulario 515 · ${anio}</span></h2>
+    <p class="muted">${r.contribuyente}${r.ruc?" · RUC "+r.ruc:""} —
+      ${r.es_contribuyente?'<span class="badge ok">contribuyente de IRP</span>':
+        `<span class="badge mut">ingresos por debajo del umbral (${g(r.umbral)})</span>`}</p>
+    <p class="muted" style="font-size:12px">Estimación. Los montos salen de la contabilidad del año; ajustalos si la DDJJ real difiere.</p>
+    <div class="grid2" style="align-items:start">
+      <div>` + tbl([{t:"Concepto",k:"c"},{t:"Importe",num:1,f:x=>x.v}],[
+        {c:"Ingresos por trabajo / servicios", v:g(r.ingresos.trabajo)},
+        {c:"Ingresos y ganancias de capital", v:g(r.ingresos.capital)},
+        {c:"(−) Gastos deducibles", v:g(r.deducciones.gastos)},
+        {c:"(−) Aporte a la jubilación / IPS", v:g(r.deducciones.aporte_ips)},
+        {c:"Renta neta del trabajo", v:g(r.renta_neta_trabajo)},
+        {c:"Impuesto rentas del trabajo (escala 8/9/10%)", v:g(r.impuesto_trabajo)},
+        {c:"Impuesto rentas de capital (8%)", v:g(r.impuesto_capital)},
+        {c:"IMPUESTO LIQUIDADO", v:g(r.impuesto_total)},
+        {c:"(−) Anticipos", v:g(r.creditos.anticipos)},
+        {c:"(−) Retenciones de renta sufridas", v:g(r.creditos.retenciones_sufridas)},
+        {c:r.resultado, v:g(r.saldo)},
+      ]) + `</div>
+      <div class="panel" style="background:var(--panel2)">
+        <h3 style="margin:0 0 8px;font-size:13px">Ajustar montos</h3>
+        <label class="mut">Ingresos por trabajo</label><input id="irp-it" type="number" placeholder="${r.ingresos.trabajo}">
+        <label class="mut">Ingresos de capital</label><input id="irp-ic" type="number" value="${over&&over.ingresos_capital||''}">
+        <label class="mut">Gastos deducibles</label><input id="irp-gd" type="number" placeholder="${r.deducciones.gastos}">
+        <label class="mut">Aporte IPS / jubilación</label><input id="irp-ips" type="number" value="${over&&over.aporte_ips||''}">
+        <label class="mut">Anticipos pagados</label><input id="irp-an" type="number" value="${over&&over.anticipos||''}">
+        <button class="act" id="irp-calc" style="margin-top:8px;padding:6px 12px">Recalcular</button>
+      </div>
+    </div>
+    <div style="margin-top:10px"><button class="gh" id="irp-ddjj">Ver DDJJ informativa completa (form. 515)</button></div>
+    <div id="irp-ddjj-box"></div>`;
+  document.getElementById("irp-calc").onclick = ()=>renderIRP(anio, {
+    ingresos_trabajo: document.getElementById("irp-it").value,
+    ingresos_capital: document.getElementById("irp-ic").value,
+    gastos_deducibles: document.getElementById("irp-gd").value,
+    aporte_ips: document.getElementById("irp-ips").value,
+    anticipos: document.getElementById("irp-an").value,
+  });
+  document.getElementById("irp-ddjj").onclick = ()=>renderDDJJ(anio);
+}
+
+async function renderDDJJ(anio){
+  const box = document.getElementById("irp-ddjj-box"); if(!box) return;
+  box.innerHTML = '<p class="muted">Cargando…</p>';
+  let d, fam;
+  try{ [d, fam] = await Promise.all([api("/irp/"+anio+"/ddjj"), api("/familiares")]); }
+  catch(e){ box.innerHTML = `<p class="bad">${e.message||e}</p>`; return; }
+  const g = n => Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
+  box.innerHTML = `<div class="panel"><h2><span>DDJJ informativa IRP ${anio} — form. 515</span></h2>
+    <p class="muted" style="font-size:12px">Borrador. Sirve para cargar en Aranduka / Marangatú de la DNIT.</p>
+    <div class="grid2">
+      <div><h3 style="font-size:13px">Ingresos (${d.detalle_ingresos.length})</h3>` +
+      tbl([{t:"Cuenta",k:"cuenta"},{t:"Concepto",k:"nombre"},{t:"Importe",num:1,f:x=>g(x.importe)}], d.detalle_ingresos) + `</div>
+      <div><h3 style="font-size:13px">Egresos (${d.detalle_egresos.length})</h3>` +
+      tbl([{t:"Cuenta",k:"cuenta"},{t:"Concepto",k:"nombre"},{t:"Importe",num:1,f:x=>g(x.importe)}], d.detalle_egresos) + `</div>
+    </div>
+    <h3 style="font-size:13px;margin-top:12px">Familiares a cargo (${fam.length})</h3>` +
+    (fam.length ? tbl([{t:"Nombre",k:"nombre"},{t:"Parentesco",k:"parentesco"},{t:"CI",f:x=>x.ci||"—"},
+       {t:"",f:x=>`<button class="gh" data-delfam="${x.id}">quitar</button>`}], fam)
+      : '<p class="muted">Sin familiares cargados.</p>') + `
+    <form id="fam-new" class="row" style="margin-top:8px">
+      <input id="fm-n" placeholder="Nombre" required>
+      <select id="fm-p"><option>HIJO/A</option><option>CÓNYUGE</option><option>PADRE/MADRE</option><option>OTRO</option></select>
+      <input id="fm-ci" placeholder="CI" size="10">
+      <button class="act" type="submit">+ Agregar familiar</button>
+    </form>
+    <p class="num" style="margin-top:10px">Renta neta ${g(d.renta_neta_trabajo)} · Impuesto ${g(d.impuesto_total)} · <b>${d.resultado} ${g(d.saldo)}</b></p>
+    </div>`;
+  box.querySelectorAll("[data-delfam]").forEach(b=>b.onclick=async ()=>{
+    try{ await api("/familiares/"+b.dataset.delfam,{method:"DELETE"}); renderDDJJ(anio); }catch(e){ showErr(e); }
+  });
+  box.querySelector("#fam-new").onsubmit = async (e)=>{
+    e.preventDefault();
+    try{
+      await apiJson("/familiares", {nombre:box.querySelector("#fm-n").value.trim(),
+        parentesco:box.querySelector("#fm-p").value, ci:box.querySelector("#fm-ci").value.trim()||null});
+      renderDDJJ(anio);
+    }catch(err){ showErr(err); }
+  };
+}
+
+/* ---------------- Analítica y activos ---------------- */
+async function viewAnalitica(view){
+  const [rc, lib] = await Promise.all([api("/centros/resultado"+qsPer()), api("/activos"+qsPer("a_fecha="+(PER.hasta||"")))]);
+  view.innerHTML = `
+    <div class="panel"><h2><span>Resultado por centro de costo (${rc.desde} a ${rc.hasta})</span>
+      <span class="tools"><button class="act" onclick="descargarXlsx('resultado-centros')">⬇ Excel</button></span></h2>` + tbl(
+      [{t:"Centro",k:"centro"},{t:"Nombre",k:"nombre"},
+       {t:"Ingresos",num:1,f:r=>num(r.ingresos)},{t:"Gastos",num:1,f:r=>num(r.gastos)},
+       {t:"Resultado",num:1,f:r=>`<span class="${r.resultado>=0?'ok':'bad'}">${num(r.resultado)}</span>`}],
+      rc.centros) + `<p class="num">Total resultado: <b>${fmt(rc.total.resultado)}</b></p></div>
+    <div class="panel"><h2><span>Activos fijos · valor neto ${fmt(lib.total_neto)}</span>
+      <span class="tools"><button class="act" onclick="descargarXlsx('libro-activos')">⬇ Excel · Libro de bienes de uso</button></span></h2>` + tbl(
+      [{t:"ID",k:"id"},{t:"Nombre",k:"nombre"},{t:"Categoría",k:"categoria"},{t:"Alta",k:"fecha_alta"},
+       {t:"Estado",k:"estado"},{t:"Origen",num:1,f:r=>num(r.valor_origen)},
+       {t:"Dep. acum.",num:1,f:r=>num(r.depreciacion_acumulada)},{t:"Neto",num:1,f:r=>num(r.valor_neto)}],
+      lib.activos) + `</div>`;
+
+  const centros = await api("/centros");
+  view.appendChild(miniForm("Nuevo centro de costo", [
+    {k:"codigo",label:"Código"}, {k:"nombre",label:"Nombre"},
+  ], d=>apiJson("/centros", d)));
+  view.appendChild(miniForm("Alta de activo fijo", [
+    {k:"nombre",label:"Nombre"}, {k:"fecha_alta",label:"Fecha de alta",type:"date"},
+    {k:"valor_alta",label:"Valor",type:"number"}, {k:"vida_util_meses",label:"Vida útil (meses)",type:"number"},
+    {k:"cuenta_activo",label:"Cuenta activo",value:"2170"},
+    {k:"centro_costo",label:"Centro de costo",type:"select",options:[{v:"",t:"—"}].concat(centros.map(c=>({v:c.codigo,t:c.nombre})))},
+  ], d=>apiJson("/activos", d)));
+  view.appendChild(miniForm("Depreciar período", [
+    {k:"anio",label:"Año",type:"number",value:new Date().getFullYear()},
+    {k:"mes",label:"Mes",type:"number",value:new Date().getMonth()+1},
+  ], d=>apiJson(`/activos/depreciar?anio=${d.anio}&mes=${d.mes}`, {})));
+}
+
+/* ---------------- Importar / Migración ---------------- */
+async function viewMigracion(view){
+  const plantillas = await api("/importar/plantillas");
+  const TIPOS = [
+    ["plan-cuentas","Plan de cuentas","Cuentas contables con su naturaleza y cuenta padre."],
+    ["terceros","Clientes y proveedores","Nombre, RUC, email y días de pago."],
+    ["saldos-iniciales","Saldos iniciales (apertura)","Saldo de cada cuenta al iniciar. Requiere una fecha de apertura."],
+    ["asientos","Asientos contables","Varias líneas por asiento, agrupadas por la columna 'grupo'."],
+    ["facturas","Facturas (compra/venta)","Un ítem por fila, agrupadas por 'numero'. Genera asiento y cartera."],
+  ];
+  view.innerHTML = `
+    <div class="cta"><h2><span>Importar datos</span></h2>
+      <p class="muted" style="margin:0">Cargá tu información existente desde Excel o CSV. Descargá la plantilla, completala y subila.</p>
+    </div>
+    <div class="cards" id="mg-cards"></div>
+    <div id="mg-panel"></div>`;
+  const cards = view.querySelector("#mg-cards");
+  TIPOS.forEach(([id,t,d])=>{
+    const c = el(`<div class="card" style="cursor:pointer"><div class="chip">📄</div>
+      <div class="label">${t}</div><div class="sub">${d}</div></div>`);
+    c.onclick = ()=>panel(id, t, d);
+    cards.appendChild(c);
+  });
+  const panel = (id, titulo, desc)=>{
+    const pedFecha = id === "saldos-iniciales";
+    const box = view.querySelector("#mg-panel");
+    box.innerHTML = `<div class="panel"><h2><span>${titulo}</span></h2>
+      <p class="muted">${desc}</p>
+      <div class="row">
+        <a class="gh" href="${API}/importar/${id==='saldos-iniciales'?'saldos-iniciales':id}/plantilla.csv" download>⬇ Descargar plantilla CSV</a>
+      </div>
+      <pre style="background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px;font-size:11.5px;overflow:auto">${(plantillas[id]||"").replace(/</g,"&lt;")}</pre>
+      ${pedFecha?'<div class="row"><label>Fecha de apertura <input type="date" id="mg-fecha" value="'+(PER.anio||new Date().getFullYear())+'-01-01"></label></div>':''}
+      <div class="row"><input type="file" id="mg-file" accept=".csv,.xlsx">
+        <button class="act" id="mg-go">Importar</button></div>
+      <div id="mg-res"></div></div>`;
+    box.querySelector("#mg-go").onclick = async ()=>{
+      clrErr();
+      const f = box.querySelector("#mg-file").files[0];
+      if(!f){ showErr("Elegí un archivo."); return; }
+      const fd = new FormData(); fd.append("archivo", f);
+      let url = "/importar/"+id;
+      if(pedFecha) url += "?fecha="+box.querySelector("#mg-fecha").value;
+      box.querySelector("#mg-res").innerHTML = '<p class="muted">Importando…</p>';
+      try{
+        const r = await api(url, {method:"POST", body:fd});
+        const errs = r.errores || [];
+        box.querySelector("#mg-res").innerHTML = `
+          <p><span class="badge ok">${r.importados} importados</span>
+          ${errs.length?` <span class="badge bad">${errs.length} con error</span>`:""}
+          ${r.diferencia_ajuste?` · ajuste de apertura: ${fmt(r.diferencia_ajuste)}`:""}</p>
+          ${errs.length? tbl([{t:"Fila/Grupo",f:e=>e.fila||e.grupo||e.numero||"?"},{t:"Error",k:"error"}], errs):""}`;
+      }catch(e){ showErr(e); box.querySelector("#mg-res").innerHTML=""; }
+    };
+  };
+  panel(...TIPOS[0]);
+}
+
+/* ---------------- Auditoría ---------------- */
+const ROL_DESC = {
+  ADMIN:"Todo, incluida la gestión de usuarios y empresas",
+  CONTADOR:"Asientos, cuentas, cierre, impuestos, facturas, nómina",
+  TESORERO:"Cobros, pagos, conciliación bancaria, transmitir facturas electrónicas",
+  RRHH:"Empleados y nómina",
+  AUDITOR:"Solo lectura",
+};
+async function viewUsuarios(view){
+  if(!USR || USR.rol!=="ADMIN"){
+    view.innerHTML = '<div class="panel"><p class="muted">Solo un usuario ADMIN puede gestionar accesos.</p></div>';
+    return;
+  }
+  const [usuarios, roles, empresas] = await Promise.all([
+    api("/usuarios"), api("/roles").catch(()=>({})), api("/empresas").catch(()=>[])]);
+  const ROLES = Object.keys(roles).length ? Object.keys(roles) : Object.keys(ROL_DESC);
+  const clientesDe = u => empresas.filter(e=>(e.equipo||[]).some(m=>m.usuario===u))
+    .map(e=>(e.encargado_usuario===u?"★ ":"")+e.nombre);
+  const selRol = (id,actual)=>`<select data-rol="${id}">${ROLES.map(r=>`<option value="${r}"${r===actual?' selected':''}>${r}</option>`).join("")}</select>`;
+  view.innerHTML = `
+    <div class="cta"><h2><span>Usuarios y accesos</span></h2>
+      <p class="muted" style="margin:0">Un solo login para todo el estudio. El rol define qué puede hacer cada persona.</p></div>
+    <div class="panel"><h2>Usuarios (${usuarios.length})</h2>` + tbl(
+      [{t:"Usuario",k:"usuario"},{t:"Nombre",k:"nombre"},{t:"Email",f:u=>u.email||"—"},
+       {t:"Rol",f:u=>u.usuario===USR.usuario?`<b>${u.rol}</b>`:selRol(u.id,u.rol)},
+       {t:"Clientes",f:u=>{const c=clientesDe(u.usuario); return u.rol==="ADMIN"?'<span class="muted">todos</span>':(c.length?c.join(", "):'<span class="muted">—</span>');}},
+       {t:"Estado",f:u=>u.activo?'<span class="ok">activo</span>':'<span class="muted">inactivo</span>'},
+       {t:"",f:u=>u.usuario===USR.usuario?'<span class="muted">tu cuenta</span>':
+         `<button class="gh" data-clave="${u.id}">clave</button>
+          <button class="gh" data-activo="${u.id}" data-v="${u.activo?0:1}">${u.activo?'desactivar':'activar'}</button>`}],
+      usuarios) + `</div>
+    <div class="panel"><h2>Qué puede hacer cada rol</h2>` + tbl(
+      [{t:"Rol",k:"r"},{t:"Alcance",k:"d"}],
+      ROLES.map(r=>({r, d:ROL_DESC[r]||(roles[r]||[]).join(", ")}))) + `</div>`;
+  view.appendChild(miniForm("Nuevo usuario", [
+    {k:"usuario",label:"Usuario (para el login)"},
+    {k:"nombre",label:"Nombre completo"},
+    {k:"email",label:"Email (opcional)"},
+    {k:"rol",label:"Rol",type:"select",options:ROLES.map(r=>({v:r,t:r}))},
+    {k:"clave",label:"Contraseña (mín. 8)",type:"password"},
+  ], d=>apiJson("/usuarios", d)));
+
+  view.querySelectorAll("[data-rol]").forEach(s=>s.onchange=async ()=>{
+    try{ await api(`/usuarios/${s.dataset.rol}/rol?rol=${s.value}`, {method:"PUT"}); }
+    catch(e){ showErr(e); route(); }
+  });
+  view.querySelectorAll("[data-activo]").forEach(b=>b.onclick=async ()=>{
+    try{ await api(`/usuarios/${b.dataset.activo}/activo?activo=${b.dataset.v==="1"}`, {method:"PUT"}); route(); }
+    catch(e){ showErr(e); }
+  });
+  view.querySelectorAll("[data-clave]").forEach(b=>b.onclick=async ()=>{
+    const c = prompt("Nueva contraseña para este usuario (mín. 8 caracteres):");
+    if(!c) return;
+    try{ await apiJson(`/usuarios/${b.dataset.clave}/clave`, {clave:c}, "PUT");
+      b.textContent = "✓ cambiada"; setTimeout(()=>b.textContent="clave", 2500); }
+    catch(e){ showErr(e); }
+  });
+}
+
+async function viewAuditoria(view){
+  const [chk, filas, usuarios] = await Promise.all([
+    api("/auditoria/verificar"), api("/auditoria?limite=150"),
+    api("/usuarios").catch(()=>[])]);
+  const estado = chk.integra
+    ? `<span class="ok">ÍNTEGRA</span> · ${chk.total_verificadas} registros verificados`
+    : `<span class="bad">ALTERADA en el registro ${chk.fila_alterada}</span>`;
+  view.innerHTML = `
+    <div class="cards">
+      <div class="card"><div class="label">Cadena de auditoría</div><div class="value" style="font-size:15px">${estado}</div></div>
+      <div class="card"><div class="label">Usuarios</div><div class="value">${usuarios.length}</div>
+        <div class="sub">${usuarios.map(u=>u.usuario+" ("+u.rol+")").join(" · ")||"—"}</div></div>
+    </div>
+    <div class="panel"><h2>Registro de auditoría (últimos ${filas.length})</h2>` + tbl(
+      [{t:"Fecha (UTC)",k:"ts"},{t:"Usuario",k:"usuario"},{t:"Acción",k:"accion"},
+       {t:"Entidad",k:"entidad"},{t:"ID",k:"entidad_id"},{t:"Detalle",k:"detalle"}], filas) + "</div>";
+}
+
+/* ---------------- Estados financieros ---------------- */
+function filaCta(cod, nombre, importe, cls){
+  return `<tr class="${cls||''} ${cls?'':'click'}" ${cls?'':`data-c="${cod}"`}>
+    <td>${cod||""}</td><td>${nombre}</td><td class="num">${fmtc(importe)}</td></tr>`;
+}
+async function viewReportes(view){
+  view.innerHTML = `<div class="row">
+    <button class="gh" data-r="bc">Balance de sumas y saldos</button>
+    <button class="gh" data-r="bg">Balance general</button>
+    <button class="gh" data-r="er">Estado de resultados</button></div><div id="rep"></div>`;
+  const rep = document.getElementById("rep");
+  const abrirCta = ()=>rep.querySelectorAll("tr.click").forEach(tr=>tr.onclick=()=>{
+    current="mayor"; renderNav(); route().then(()=>{ const f=document.getElementById("my-f");
+      if(f && tr.dataset.c){ f.value=tr.dataset.c; f.dispatchEvent(new Event("input")); }});
+  });
+
+  const renders = {
+    bc: async ()=>{
+      const r = await api("/reportes/balance-comprobacion"+qsPer());
+      rep.innerHTML = "";
+      rep.appendChild(repHead("Balance de sumas y saldos", `${PER.desde} a ${PER.hasta} · ` +
+        (r.cuadra?'<span class="ok">cuadra</span>':'<span class="bad">descuadre</span>'),
+        ()=>exportCSV("sumas-y-saldos",[{t:"Código",raw:x=>x.cuenta},{t:"Cuenta",raw:x=>x.nombre},
+          {t:"Debe",raw:x=>x.debe},{t:"Haber",raw:x=>x.haber},{t:"S.Deudor",raw:x=>x.saldo_deudor},
+          {t:"S.Acreedor",raw:x=>x.saldo_acreedor}], r.filas), "sumas-y-saldos"));
+      const p = el(`<div class="panel"></div>`);
+      p.innerHTML = `<table><thead><tr><th>Código</th><th>Cuenta</th><th class="num">Sumas Debe</th>
+        <th class="num">Sumas Haber</th><th class="num">Saldo deudor</th><th class="num">Saldo acreedor</th></tr></thead><tbody>`+
+        r.filas.map(x=>`<tr class="click" data-c="${x.cuenta}"><td>${x.cuenta}</td><td>${x.nombre}</td>
+          <td class="num">${fmtc(x.debe)}</td><td class="num">${fmtc(x.haber)}</td>
+          <td class="num">${fmtc(x.saldo_deudor)}</td><td class="num">${fmtc(x.saldo_acreedor)}</td></tr>`).join("")+
+        `<tr class="total"><td colspan="2">TOTALES</td><td class="num">${num(r.total_debe)}</td>
+          <td class="num">${num(r.total_haber)}</td><td class="num">${num(r.total_saldo_deudor)}</td>
+          <td class="num">${num(r.total_saldo_acreedor)}</td></tr></tbody></table>`;
+      rep.appendChild(p); abrirCta();
+    },
+    bg: async ()=>{
+      const r = await api("/reportes/balance-general"+qsPer());
+      rep.innerHTML = "";
+      rep.appendChild(repHead("Balance general", `al ${PER.hasta} · ` +
+        (r.cuadra?'<span class="ok">cuadra</span>':'<span class="bad">descuadre</span>'), null, "estados-financieros"));
+      const corr = r.activo.filter(a=>a.clasificacion==="corriente");
+      const nocorr = r.activo.filter(a=>a.clasificacion!=="corriente");
+      const p = el(`<div class="panel"></div>`);
+      p.innerHTML = `<table><tbody>
+        <tr class="subtot"><td colspan="2">ACTIVO CORRIENTE</td><td class="num"></td></tr>
+        ${corr.map(a=>filaCta(a.cuenta,a.nombre,a.importe)).join("")}
+        <tr class="subtot"><td colspan="2">Total activo corriente</td><td class="num">${num(r.activo_corriente)}</td></tr>
+        <tr class="subtot"><td colspan="2">ACTIVO NO CORRIENTE</td><td class="num"></td></tr>
+        ${nocorr.map(a=>filaCta(a.cuenta,a.nombre,a.importe)).join("")}
+        <tr class="subtot"><td colspan="2">Total activo no corriente</td><td class="num">${num(r.activo_no_corriente)}</td></tr>
+        <tr class="total"><td colspan="2">TOTAL ACTIVO</td><td class="num">${num(r.total_activo)}</td></tr>
+        <tr class="subtot"><td colspan="2">PASIVO</td><td class="num"></td></tr>
+        ${r.pasivo.map(a=>filaCta(a.cuenta,a.nombre,a.importe)).join("")}
+        <tr class="subtot"><td colspan="2">Total pasivo</td><td class="num">${num(r.total_pasivo)}</td></tr>
+        <tr class="subtot"><td colspan="2">PATRIMONIO NETO</td><td class="num"></td></tr>
+        ${r.patrimonio.map(a=>filaCta(a.cuenta,a.nombre,a.importe)).join("")}
+        <tr><td></td><td>Resultado del ejercicio</td><td class="num">${fmtc(r.resultado_ejercicio)}</td></tr>
+        <tr class="subtot"><td colspan="2">Total patrimonio neto</td><td class="num">${num(r.total_patrimonio + r.resultado_ejercicio)}</td></tr>
+        <tr class="total"><td colspan="2">TOTAL PASIVO + PATRIMONIO</td><td class="num">${num(r.total_pasivo_patrimonio)}</td></tr>
+        </tbody></table>`;
+      rep.appendChild(p); abrirCta();
+    },
+    er: async ()=>{
+      const r = await api("/reportes/estado-resultados"+qsPer());
+      const s = r.resumen;
+      rep.innerHTML = "";
+      rep.appendChild(repHead("Estado de resultados", `${PER.desde} a ${PER.hasta}`,
+        ()=>exportCSV("estado-resultados",[{t:"Código",raw:x=>x.cuenta},{t:"Cuenta",raw:x=>x.nombre},
+          {t:"Importe",raw:x=>x.importe}], r.ingresos.concat(r.gastos)), "estados-financieros"));
+      const ventas = r.ingresos.filter(i=>i.cuenta.startsWith("70"));
+      const otrosIng = r.ingresos.filter(i=>!i.cuenta.startsWith("70"));
+      const esCosto = c=>/^6[01]/.test(c), esOper = c=>/^6[248]/.test(c);
+      const costo = r.gastos.filter(g=>esCosto(g.cuenta));
+      const oper = r.gastos.filter(g=>esOper(g.cuenta));
+      const otrosG = r.gastos.filter(g=>!esCosto(g.cuenta) && !esOper(g.cuenta));
+      const p = el(`<div class="panel"></div>`);
+      p.innerHTML = `<table><tbody>
+        <tr class="subtot"><td colspan="2">INGRESOS POR VENTAS</td><td class="num"></td></tr>
+        ${ventas.map(i=>filaCta(i.cuenta,i.nombre,i.importe)).join("")}
+        <tr class="subtot"><td colspan="2">(-) COSTO DE VENTAS</td><td class="num"></td></tr>
+        ${costo.map(g=>filaCta(g.cuenta,g.nombre,-g.importe)).join("")}
+        <tr class="subtot"><td colspan="2">UTILIDAD BRUTA</td><td class="num">${fmtc(s.utilidad_bruta)}</td></tr>
+        <tr class="subtot"><td colspan="2">(-) GASTOS OPERATIVOS</td><td class="num"></td></tr>
+        ${oper.map(g=>filaCta(g.cuenta,g.nombre,-g.importe)).join("")}
+        <tr class="subtot"><td colspan="2">RESULTADO OPERATIVO</td><td class="num">${fmtc(s.resultado_operativo)}</td></tr>
+        ${otrosIng.length?`<tr class="subtot"><td colspan="2">OTROS INGRESOS</td><td class="num"></td></tr>`+otrosIng.map(i=>filaCta(i.cuenta,i.nombre,i.importe)).join(""):""}
+        ${otrosG.length?`<tr class="subtot"><td colspan="2">OTROS GASTOS</td><td class="num"></td></tr>`+otrosG.map(g=>filaCta(g.cuenta,g.nombre,-g.importe)).join(""):""}
+        ${s.resultados_financieros?`<tr><td></td><td>Resultados financieros</td><td class="num">${fmtc(s.resultados_financieros)}</td></tr>`:""}
+        <tr class="total"><td colspan="2">RESULTADO DEL EJERCICIO</td><td class="num">${fmtc(r.resultado)}</td></tr>
+        </tbody></table>`;
+      rep.appendChild(p); abrirCta();
+    },
+  };
+  view.querySelectorAll("button[data-r]").forEach(b=>b.onclick=()=>renders[b.dataset.r]().catch(showErr));
+  renders.bc();
+}
+
+/* ---------------- pantalla de inicio / login ---------------- */
+function authArt(){
+  return `<svg viewBox="0 0 460 360" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ilustración contable: libro mayor y balanza">
+    <defs><linearGradient id="acf" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset="1" stop-color="#fff" stop-opacity=".55"/>
+    </linearGradient></defs>
+
+    <rect x="24" y="80" width="172" height="234" rx="14" fill="#fff" fill-opacity=".13" stroke="#fff" stroke-opacity=".45" stroke-width="2"/>
+    <path d="M92 84 V310" stroke="#fff" stroke-opacity=".35" stroke-width="2"/>
+    <rect x="40" y="100" width="118" height="12" rx="6" fill="#fff" fill-opacity=".8"/>
+    <g stroke="#fff" stroke-opacity=".26" stroke-width="1.5">
+      <path d="M40 134H182"/><path d="M40 154H182"/><path d="M40 174H182"/>
+      <path d="M40 194H182"/><path d="M40 214H182"/><path d="M40 234H182"/><path d="M40 254H182"/>
+    </g>
+    <path d="M134 126V296" stroke="#fff" stroke-opacity=".26" stroke-width="1.5"/>
+
+    <g stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <path d="M272 322H368"/><path d="M320 322V140"/><path d="M252 140H388"/>
+    </g>
+    <ellipse cx="320" cy="322" rx="11" ry="4" fill="#fff" fill-opacity=".3"/>
+    <circle cx="320" cy="138" r="9" fill="#fff"/>
+    <g stroke="#fff" stroke-width="3" fill="none">
+      <path d="M260 140 244 182M260 140 276 182"/><path d="M380 140 364 182M380 140 396 182"/>
+    </g>
+    <path d="M236 182A28 22 0 0 0 284 182Z" fill="url(#acf)"/>
+    <path d="M356 182A28 22 0 0 0 404 182Z" fill="url(#acf)"/>
+    <g fill="#fff">
+      <ellipse cx="260" cy="176" rx="15" ry="5" fill-opacity=".9"/>
+      <ellipse cx="260" cy="169" rx="15" ry="5" fill-opacity=".72"/>
+      <ellipse cx="260" cy="162" rx="15" ry="5" fill-opacity=".55"/>
+    </g>
+    <g transform="rotate(-6 380 166)">
+      <rect x="366" y="150" width="28" height="34" rx="3" fill="#fff" fill-opacity=".92"/>
+      <path d="M371 159H389M371 165H389M371 171H384" stroke="#5b4be6" stroke-opacity=".55" stroke-width="1.6" stroke-linecap="round"/>
+    </g>
+
+    <circle cx="150" cy="318" r="34" fill="#fff" fill-opacity=".18" stroke="#fff" stroke-opacity=".55" stroke-width="3"/>
+    <text x="150" y="320" text-anchor="middle" dominant-baseline="central" font-family="Space Grotesk, Inter, sans-serif" font-size="25" font-weight="700" fill="#fff">Gs</text>
+  </svg>`;
+}
+function authShell(inner){
+  const empresa = CFG.fe_razon_social || "Aranduka";
+  const amb = CFG.fe_ambiente==="produccion" ? "🟢 Ambiente de producción" : "🧪 Ambiente de pruebas";
+  const foot = [(empresa && empresa!=="Aranduka") ? empresa : null, CFG.pais||"PY", CFG.moneda||"PYG", amb].filter(Boolean).join(" · ");
+  document.getElementById("app").innerHTML = `
+    <div class="auth">
+      <div class="brandside">
+        <div class="logo"><span class="mark">${MARK}</span> Aranduka</div>
+        <h2>Tu contabilidad, clara y al día.</h2>
+        <div class="lead">Sistema contable para Paraguay: guaraníes, IVA 10/5, IPS, IRP, facturación electrónica y el archivo para Marangatú — todo en un solo lugar.</div>
+        <div class="chips"><span>Guaraníes</span><span>SET · Marangatú</span><span>IPS & IRP</span><span>Libros fiscales</span></div>
+        <div class="art">${authArt()}</div>
+        <div class="foot">${foot}</div>
+      </div>
+      <div class="formside"><div class="login-card">${inner}</div></div>
+    </div>`;
+}
+function renderWelcome(){
+  const hoy = new Date().toLocaleDateString("es-PY",{weekday:"long",day:"numeric",month:"long"});
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>Bienvenido</h1>
+    <p>${saludo()} · ${hoy}</p>
+    <button class="act" id="wc-go">Ingresar al sistema →</button>
+    <div class="login-foot">Se abrirá el panel con los indicadores del ejercicio.</div>`);
+  document.getElementById("wc-go").onclick = ()=>{ try{sessionStorage.setItem("contable_in","1");}catch(e){} arrancar(); };
+}
+function renderLogin(msg){
+  if(CFG.necesita_setup){ return renderSetup(msg); }
+  authShell(`
+    <form id="lg-form">
+      <div class="mark">${MARK}</div>
+      <h1>Iniciar sesión</h1>
+      <p>Ingresá con tu usuario del sistema.</p>
+      <div class="err" id="err" style="${msg?'display:block':''}">${msg||""}</div>
+      <label for="lg-user">Usuario</label>
+      <input id="lg-user" autocomplete="username" autofocus>
+      <label for="lg-pass">Contraseña</label>
+      <input id="lg-pass" type="password" autocomplete="current-password">
+      <button class="act" type="submit">Iniciar sesión</button>
+    </form>`);
+  document.getElementById("lg-form").onsubmit = async (e)=>{
+    e.preventDefault();
+    try{
+      const r = await apiJson("/auth/login", {
+        usuario: document.getElementById("lg-user").value,
+        clave: document.getElementById("lg-pass").value});
+      TOKEN = r.token;
+      try{ localStorage.setItem("contable_token", TOKEN); sessionStorage.setItem("contable_in","1"); }catch(e){}
+      arrancar();
+    }catch(err){ renderLogin("Usuario o contraseña incorrectos."); }
+  };
+}
+
+function renderSetup(msg){
+  authShell(`
+    <form id="su-form">
+      <div class="mark">${MARK}</div>
+      <h1>Crear administrador</h1>
+      <p>Es el primer ingreso. Definí el usuario administrador del sistema.</p>
+      <div class="err" id="err" style="${msg?'display:block':''}">${msg||""}</div>
+      <label for="su-user">Usuario</label>
+      <input id="su-user" autocomplete="username" value="admin" autofocus>
+      <label for="su-nombre">Nombre completo</label>
+      <input id="su-nombre" autocomplete="name">
+      <label for="su-pass">Contraseña (mínimo 8 caracteres)</label>
+      <input id="su-pass" type="password" autocomplete="new-password">
+      <label for="su-pass2">Repetir contraseña</label>
+      <input id="su-pass2" type="password" autocomplete="new-password">
+      <button class="act" type="submit">Crear y entrar</button>
+    </form>`);
+  document.getElementById("su-form").onsubmit = async (e)=>{
+    e.preventDefault();
+    const p = document.getElementById("su-pass").value, p2 = document.getElementById("su-pass2").value;
+    if(p.length < 8) return renderSetup("La contraseña debe tener al menos 8 caracteres.");
+    if(p !== p2) return renderSetup("Las contraseñas no coinciden.");
+    try{
+      const r = await apiJson("/auth/setup", {
+        usuario: document.getElementById("su-user").value,
+        nombre: document.getElementById("su-nombre").value || "Administrador",
+        clave: p});
+      TOKEN = r.token;
+      try{ localStorage.setItem("contable_token", TOKEN); sessionStorage.setItem("contable_in","1"); }catch(e){}
+      CFG.necesita_setup = false;
+      arrancar();
+    }catch(err){ renderSetup(String(err.message||err).replace(/^\d+\s*/,"")); }
+  };
+}
+
+async function arrancar(){
+  USR = null;
+  if(CFG.seguridad_activa === "1"){
+    try{ USR = await api("/auth/me"); }
+    catch(e){ renderLogin(); return; }
+  }
+  if(CFG.multiempresa){
+    let lista = [];
+    try{ lista = await api("/empresas"); }catch(e){}
+    let activa = lista.find(e=>e.slug===EMPRESA && e.activa);
+    // no-admin con un solo cliente: entrar directo
+    if(!activa && USR && USR.rol!=="ADMIN"){
+      const solo = lista.filter(e=>e.activa);
+      if(solo.length===1){ activa = solo[0]; setEmpresa(activa.slug); }
+    }
+    if(!activa){ if(EMPRESA) setEmpresa(null); return pantallaEmpresas(); }
+    EMP_NOMBRE = activa.nombre;
+    try{ CFG = Object.assign(CFG, await api("/config/publico")); }catch(e){}
+  }
+  try{ const t = sessionStorage.getItem("contable_tab"); if(t && TABS.some(x=>x[0]===t)) current = t; }catch(e){}
+  renderShell();
+  document.getElementById("pill-pais").textContent = (CFG.pais||"") + " · " + (CFG.moneda||"");
+  await initPeriodo();
+  renderNav();
+  route();
+}
+
+function cerrarSesion(){
+  if(TOKEN) apiJson("/auth/logout", {}).catch(()=>{});
+  TOKEN = null; USR = null;
+  try{ localStorage.removeItem("contable_token"); sessionStorage.removeItem("contable_in"); }catch(e){}
+  if(CFG.seguridad_activa === "1") renderLogin(); else renderWelcome();
+}
+
+/* ---------------- aviso de nueva versión ---------------- */
+let BUILD = null;
+async function chequearVersion(){
+  try{
+    const v = await fetch(API + "/version", {cache:"no-store"}).then(r=>r.json());
+    if(BUILD === null){ BUILD = v.build; return; }
+    if(v.build !== BUILD){
+      let el = document.getElementById("upd");
+      if(!el){
+        el = document.createElement("div"); el.id = "upd";
+        el.innerHTML = `<span>🔄 Hay una versión nueva del sistema (${v.version}).</span>
+          <button onclick="location.reload(true)">Actualizar ahora</button>`;
+        document.body.appendChild(el);
+      }
+      el.classList.add("show");
+    }
+  }catch(e){}
+}
+function vigilarVersion(){
+  chequearVersion();
+  setInterval(chequearVersion, 180000);                 // cada 3 min
+  document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) chequearVersion(); });
+}
+
+/* ---------------- init ---------------- */
+(async ()=>{
+  try{
+    const p = await fetch(API + "/config/publico").then(r=>r.json());
+    CFG = Object.assign(CFG, p);
+  }catch(e){ showErr(e); }
+  vigilarVersion();
+  let entrado = false;
+  try{ entrado = sessionStorage.getItem("contable_in") === "1"; }catch(e){}
+  if(CFG.seguridad_activa === "1"){
+    if(!TOKEN){ renderLogin(); return; }
+  } else if(!entrado){
+    renderWelcome(); return;
+  }
+  arrancar();
+})();
+</script>
+</body>
+</html>

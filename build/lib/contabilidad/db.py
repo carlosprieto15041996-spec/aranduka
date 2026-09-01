@@ -1,0 +1,463 @@
+"""Conexión a la base de datos, esquema y auditoría (cadena de hash).
+
+Soporta dos motores, **ambos gratuitos**:
+
+* **SQLite** (por defecto) — un archivo, cero configuración. Ideal para una PC.
+* **PostgreSQL** — para varias PC en red o acceso por internet. Se activa poniendo
+  la variable de entorno ``DATABASE_URL`` (p. ej. ``postgresql://user:pass@host:5432/aranduka``).
+
+El resto del código no cambia: sigue usando ``con.execute("... ?", params)``,
+``cur.lastrowid`` y ``except sqlite3.IntegrityError``. La capa PostgreSQL traduce
+el SQL y las excepciones al vuelo.
+"""
+from __future__ import annotations
+
+import contextvars
+import hashlib
+import os
+import re
+import sqlite3
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parent.parent
+DB_POR_DEFECTO = RAIZ / "data" / "contabilidad.db"
+ESQUEMA = Path(__file__).resolve().parent / "esquema.sql"
+
+# Usuario efectivo de la operación en curso (lo fija la capa de seguridad de la API).
+USUARIO_ACTUAL: contextvars.ContextVar[str] = contextvars.ContextVar("usuario_actual", default="sistema")
+# Empresa (cliente del estudio contable) sobre la que opera el request; None = base única.
+EMPRESA_ACTUAL: contextvars.ContextVar[str | None] = contextvars.ContextVar("empresa_actual", default=None)
+# Rol del usuario efectivo ("" si no hay seguridad activa).
+ROL_ACTUAL: contextvars.ContextVar[str] = contextvars.ContextVar("rol_actual", default="")
+
+
+# ---------------------------------------------------------------- selección de motor
+def url_postgres() -> str | None:
+    url = os.environ.get("DATABASE_URL", "").strip()
+    return url or None
+
+
+def motor() -> str:
+    return "postgresql" if url_postgres() else "sqlite"
+
+
+def ruta_db() -> Path:
+    return Path(os.environ.get("CONTABILIDAD_DB", DB_POR_DEFECTO))
+
+
+# ---------------------------------------------------------------- tablas con id serial
+def _tablas_con_id() -> set[str]:
+    """Tablas cuya PK es `id ... AUTOINCREMENT` (para añadir RETURNING id en PostgreSQL)."""
+    txt = ESQUEMA.read_text(encoding="utf-8")
+    out: set[str] = set()
+    for m in re.finditer(r"CREATE TABLE IF NOT EXISTS (\w+)\s*\(", txt):
+        cuerpo = txt[m.end():].split("\n);", 1)[0]   # solo el cuerpo de ESTA tabla
+        if re.search(r"\bid\b[^,\n]*INTEGER PRIMARY KEY AUTOINCREMENT", cuerpo, re.I):
+            out.add(m.group(1).lower())
+    return out
+
+
+_TABLAS_ID = _tablas_con_id()
+
+# datetime('now') de SQLite → texto ISO en UTC ('YYYY-MM-DD HH:MM:SS')
+_PG_AHORA = "to_char((now() at time zone 'UTC'), 'YYYY-MM-DD HH24:MI:SS')"
+
+
+def _traducir(sql: str, con_params: bool, quiere_id: bool = True) -> tuple[str, bool]:
+    """Adapta una sentencia SQLite a PostgreSQL. Devuelve (sql, se_añadió_RETURNING_id)."""
+    sql = re.sub(r"datetime\('now'\)", _PG_AHORA, sql, flags=re.I)
+    # julianday(a) - julianday(b)  →  (a::date - b::date)   (diferencia en días)
+    sql = re.sub(r"CAST\(\s*julianday\((.*?)\)\s*-\s*julianday\((.*?)\)\s*AS INTEGER\s*\)",
+                 r"(\1)::date - (\2)::date", sql, flags=re.I)
+    # ROUND(expr, n): PostgreSQL solo tiene round(numeric, int)
+    sql = re.sub(r"\bROUND\s*\(\s*([^(),]+?)\s*,\s*(\d+)\s*\)", r"ROUND((\1)::numeric, \2)", sql, flags=re.I)
+    or_ignore = re.search(r"INSERT\s+OR\s+IGNORE\s+INTO", sql, re.I) is not None
+    sql = re.sub(r"INSERT\s+OR\s+IGNORE\s+INTO", "INSERT INTO", sql, flags=re.I)
+    sql = re.sub(r"INSERT\s+OR\s+REPLACE\s+INTO", "INSERT INTO", sql, flags=re.I)
+
+    add_id = False
+    mins = re.match(r"\s*INSERT\s+INTO\s+(\w+)", sql, re.I)
+    if mins and quiere_id and mins.group(1).lower() in _TABLAS_ID and "RETURNING" not in sql.upper():
+        add_id = True
+
+    if con_params:
+        # `%` literal (p. ej. LIKE '57%') debe escaparse antes de poner los marcadores
+        sql = sql.replace("%", "%%").replace("?", "%s")
+
+    if or_ignore and "ON CONFLICT" not in sql.upper():
+        sql = sql.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
+    if add_id:
+        sql = sql.rstrip().rstrip(";") + " RETURNING id"
+    return sql, add_id
+
+
+def _split_sentencias(script: str) -> list[str]:
+    # los comentarios `-- ...` pueden contener ';', así que se quitan antes de partir
+    limpio = re.sub(r"--[^\n]*", "", script)
+    return [s.strip() for s in limpio.split(";") if s.strip()]
+
+
+def _a_postgres(esquema: str) -> str:
+    """Convierte `esquema.sql` (SQLite) a PostgreSQL: FKs diferidas, BIGSERIAL, tipos."""
+    lineas, fks, tabla = [], [], None
+    for ln in esquema.split("\n"):
+        mt = re.match(r"\s*CREATE TABLE IF NOT EXISTS (\w+)", ln)
+        if mt:
+            tabla = mt.group(1)
+        mref = re.search(r"\s*REFERENCES\s+(\w+)\s*\(\s*(\w+)\s*\)", ln)
+        if mref and tabla:
+            mcol = re.match(r"\s*(\w+)\s", ln)
+            if mcol:
+                fks.append(f"ALTER TABLE {tabla} ADD FOREIGN KEY ({mcol.group(1)}) "
+                           f"REFERENCES {mref.group(1)}({mref.group(2)});")
+                ln = ln[:mref.start()].rstrip() + ln[mref.end():]
+        lineas.append(ln)
+    sql = "\n".join(lineas)
+    sql = re.sub(r"INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT", "BIGSERIAL PRIMARY KEY", sql, flags=re.I)
+    sql = re.sub(r"\bAUTOINCREMENT\b", "", sql, flags=re.I)
+    sql = re.sub(r"datetime\('now'\)", _PG_AHORA, sql, flags=re.I)
+    sql = re.sub(r"\bREAL\b", "DOUBLE PRECISION", sql)
+    return sql + "\n\n-- claves foráneas (diferidas para permitir referencias adelantadas)\n" + "\n".join(fks)
+
+
+# ---------------------------------------------------------------- envoltura PostgreSQL
+class _CursorPG:
+    def __init__(self, cur):
+        self._c = cur
+        self.lastrowid = None
+
+    def __iter__(self):
+        return iter(self._c)
+
+    def fetchone(self):
+        return self._c.fetchone()
+
+    def fetchall(self):
+        return self._c.fetchall()
+
+
+def _fila_factory(cur):
+    cols = [d.name for d in cur.description] if cur.description else []
+
+    def make(values):
+        return _Fila(cols, values)
+    return make
+
+
+class _Fila(dict):
+    """Fila accesible por nombre (r["x"]) y por posición (r[0]); `dict(r)` funciona."""
+    __slots__ = ("_v",)
+
+    def __init__(self, cols, values):
+        super().__init__(zip(cols, values))
+        object.__setattr__(self, "_v", tuple(values))
+
+    def __getitem__(self, k):
+        if isinstance(k, int):
+            return self._v[k]
+        return dict.__getitem__(self, k)
+
+
+class ConexionPG:
+    """Imita la parte de `sqlite3.Connection` que usa el proyecto, sobre psycopg 3."""
+    tipo = "postgresql"
+
+    def __init__(self, dsn: str, *, pooled: bool = False):
+        import psycopg
+        self._psycopg = psycopg
+        self._dsn = dsn
+        self._pooled = pooled          # si True, close() devuelve la conexión al pool
+        self._usada = time.monotonic()
+        self._con = psycopg.connect(dsn, autocommit=False, row_factory=_fila_factory)
+
+    # `con.row_factory = ...` de db.py se ignora (ya lo fija psycopg)
+    row_factory = None
+
+    def _ejecutar(self, sql, params, *, many=False, quiere_id=True):
+        cur = self._con.cursor()
+        sql2, add_id = _traducir(sql, con_params=bool(params) or many,
+                                 quiere_id=quiere_id and not many)
+        try:
+            if many:
+                cur.executemany(sql2, [list(p) for p in params])
+            elif params:
+                cur.execute(sql2, list(params))
+            else:
+                cur.execute(sql2)
+        except self._psycopg.errors.IntegrityError as e:
+            self._con.rollback()
+            raise sqlite3.IntegrityError(str(e).strip()) from e
+        except self._psycopg.Error as e:
+            self._con.rollback()
+            raise sqlite3.OperationalError(str(e).strip()) from e
+        env = _CursorPG(cur)
+        if add_id:
+            fila = cur.fetchone()
+            env.lastrowid = fila[0] if fila else None
+        return env
+
+    def execute(self, sql, params=()):
+        return self._ejecutar(sql, params)
+
+    def executemany(self, sql, seq):
+        return self._ejecutar(sql, list(seq), many=True)
+
+    def executescript(self, script):
+        for stmt in _split_sentencias(script):
+            self._con.execute(stmt)
+        return self
+
+    def commit(self):
+        self._con.commit()
+
+    def rollback(self):
+        self._con.rollback()
+
+    def close(self):
+        if self._pooled and _pool_devolver(self):
+            return
+        self._con.close()
+
+    def _cerrar_real(self):
+        try:
+            self._con.close()
+        except Exception:
+            pass
+
+    def _sano(self) -> bool:
+        """La conexión sigue viva y utilizable."""
+        if getattr(self._con, "closed", False):
+            return False
+        try:
+            self._con.rollback()                       # descarta estado de la request previa
+            if time.monotonic() - self._usada > 240:   # ociosa: Neon pudo cortarla
+                self._con.execute("SELECT 1")
+                self._con.rollback()
+            return True
+        except Exception:
+            return False
+
+
+# ---------------------------------------------------------------- pool PostgreSQL
+# Reusar conexiones evita repetir el handshake TLS+auth (caro con una base remota
+# como Neon). Pool chico por DSN; el resto se cierra de verdad.
+_POOL: dict[str, list["ConexionPG"]] = {}
+_POOL_LOCK = threading.Lock()
+_POOL_MAX = int(os.environ.get("ARANDUKA_POOL_MAX", "8"))
+
+
+def _pool_tomar(dsn: str) -> "ConexionPG | None":
+    while True:
+        with _POOL_LOCK:
+            libres = _POOL.get(dsn)
+            con = libres.pop() if libres else None
+        if con is None:
+            return None
+        if con._sano():
+            con._usada = time.monotonic()
+            return con
+        con._cerrar_real()          # estaba muerta: probar con la siguiente
+
+
+def _pool_devolver(con: "ConexionPG") -> bool:
+    if getattr(con._con, "closed", False):
+        return False
+    try:
+        con._con.rollback()          # cierra cualquier transacción abierta
+    except Exception:
+        con._cerrar_real()
+        return False
+    with _POOL_LOCK:
+        libres = _POOL.setdefault(con._dsn, [])
+        if len(libres) >= _POOL_MAX:
+            return False
+        con._usada = time.monotonic()
+        libres.append(con)
+    return True
+
+
+# ---------------------------------------------------------------- conexión
+def _conectar_sqlite(destino: Path):
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(destino)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys = ON")
+    return con
+
+
+def conectar(ruta: str | os.PathLike | None = None):
+    """Conexión a la base **base** (la que nombran DATABASE_URL / CONTABILIDAD_DB).
+
+    En modo multiempresa esta base actúa de *control* (usuarios del estudio +
+    directorio de empresas). Cada empresa usa `conectar_empresa(slug)`.
+    """
+    dsn = url_postgres()
+    if dsn and ruta is None:
+        return _pool_tomar(dsn) or ConexionPG(dsn, pooled=True)
+    return _conectar_sqlite(Path(ruta) if ruta is not None else ruta_db())
+
+
+# ---------------------------------------------------------------- multiempresa
+_RE_SLUG = re.compile(r"[^a-z0-9_]+")
+
+
+def slugificar(nombre: str) -> str:
+    import unicodedata
+    s = unicodedata.normalize("NFKD", (nombre or "").strip().lower())
+    s = s.encode("ascii", "ignore").decode()
+    s = _RE_SLUG.sub("_", s).strip("_")
+    return (s or "empresa")[:40]
+
+
+def _nombre_db(dsn: str) -> str:
+    m = re.search(r"/([^/?]+)(\?|$)", dsn)
+    return m.group(1) if m else "aranduka"
+
+
+def _dsn_con_db(dsn: str, nueva: str) -> str:
+    return re.sub(r"/[^/?]+(\?|$)", f"/{nueva}\\1", dsn, count=1)
+
+
+def dsn_empresa(slug: str) -> str | None:
+    """DSN/ruta de la base de una empresa (None si es SQLite -> devuelve la ruta por `conectar_empresa`)."""
+    dsn = url_postgres()
+    if dsn:
+        base = _nombre_db(dsn)
+        return _dsn_con_db(dsn, f"{base}_e_{slug}")
+    return None
+
+
+def conectar_empresa(slug: str):
+    dsn = dsn_empresa(slug)
+    if dsn:
+        return _pool_tomar(dsn) or ConexionPG(dsn, pooled=True)
+    return _conectar_sqlite(RAIZ / "data" / "empresas" / f"{slug}.db")
+
+
+def crear_base_empresa(slug: str) -> None:
+    """Crea la base de datos de la empresa (en PostgreSQL) si no existe. SQLite se crea sola."""
+    dsn = url_postgres()
+    if not dsn:
+        return
+    import psycopg
+    base = _nombre_db(dsn)
+    admin = psycopg.connect(_dsn_con_db(dsn, "postgres"), autocommit=True)
+    try:
+        existe = admin.execute("SELECT 1 FROM pg_database WHERE datname = %s",
+                               (f"{base}_e_{slug}",)).fetchone()
+        if not existe:
+            admin.execute(f'CREATE DATABASE "{base}_e_{slug}"')
+    finally:
+        admin.close()
+
+
+def eliminar_base_empresa(slug: str) -> None:
+    dsn = url_postgres()
+    if not dsn:
+        p = RAIZ / "data" / "empresas" / f"{slug}.db"
+        p.unlink(missing_ok=True)
+        return
+    import psycopg
+    base = _nombre_db(dsn)
+    admin = psycopg.connect(_dsn_con_db(dsn, "postgres"), autocommit=True)
+    try:
+        admin.execute(f'DROP DATABASE IF EXISTS "{base}_e_{slug}" WITH (FORCE)')
+    finally:
+        admin.close()
+
+
+# (tabla, columna, definición) — se añaden si faltan en bases ya creadas.
+# Sirve para SQLite y PostgreSQL (la tabla puede no existir en esa base: se ignora).
+_MIGRACIONES = [
+    ("documento", "asiento_auto", "INTEGER NOT NULL DEFAULT 0"),
+    ("aplicacion", "asiento_auto", "INTEGER NOT NULL DEFAULT 0"),
+    ("auditoria", "hash_anterior", "TEXT"),
+    ("auditoria", "hash", "TEXT"),
+    ("movimiento", "centro_costo", "TEXT"),
+    ("retencion", "asiento_auto", "INTEGER NOT NULL DEFAULT 0"),
+    # ficha del cliente (solo base de control)
+    ("empresa", "dv", "INTEGER"),
+    ("empresa", "tipo_persona", "TEXT DEFAULT 'juridica'"),
+    ("empresa", "regimen_iva", "TEXT DEFAULT 'general'"),
+    ("empresa", "regimen_renta", "TEXT DEFAULT 'ire_general'"),
+    ("empresa", "mes_cierre", "INTEGER DEFAULT 12"),
+    ("empresa", "actividad", "TEXT"),
+    ("empresa", "email", "TEXT"),
+    ("empresa", "telefono", "TEXT"),
+    ("empresa", "notas", "TEXT"),
+    # cuenta de resultado habitual del tercero (imputación automática de facturas)
+    ("tercero", "cuenta_resultado", "TEXT"),
+]
+
+
+def _migrar(con) -> None:
+    """Migraciones incrementales de columnas para bases ya existentes."""
+    es_pg = getattr(con, "tipo", "sqlite") == "postgresql"
+    if es_pg:
+        for tabla, columna, definicion in _MIGRACIONES:
+            try:
+                con.execute(f"ALTER TABLE {tabla} ADD COLUMN IF NOT EXISTS {columna} {definicion}")
+                con.commit()
+            except Exception:
+                con.rollback()   # la tabla no existe en esta base: seguir
+        return
+    for tabla, columna, definicion in _MIGRACIONES:
+        try:
+            cols = {r["name"] for r in con.execute(f"PRAGMA table_info({tabla})")}
+        except Exception:
+            continue
+        if cols and columna not in cols:
+            con.execute(f"ALTER TABLE {tabla} ADD COLUMN {columna} {definicion}")
+
+
+_INICIALIZADAS: set[str] = set()
+
+
+def inicializar(con) -> None:
+    es_pg = getattr(con, "tipo", "sqlite") == "postgresql"
+    clave = getattr(con, "_dsn", None) or (url_postgres() if es_pg else str(ruta_db()))
+    if es_pg and clave in _INICIALIZADAS:
+        return  # en PostgreSQL no repetimos el DDL en cada request
+    esquema = ESQUEMA.read_text(encoding="utf-8")
+    con.executescript(_a_postgres(esquema) if es_pg else esquema)
+    _migrar(con)
+    con.commit()
+    from . import config
+    config.poblar_defaults(con)
+    # sincronizar el plan de cuentas base: agrega las cuentas nuevas a las
+    # empresas ya creadas (cargar_plan solo inserta las que faltan)
+    try:
+        from .plan_base import PLAN_BASE
+        codigos = [x[0] for x in PLAN_BASE]
+        marcas = ",".join("?" for _ in codigos)
+        hay = {r[0] for r in con.execute(
+            f"SELECT codigo FROM cuenta WHERE codigo IN ({marcas})", codigos)}
+        if hay and len(hay) < len(codigos):   # empresa sembrada a la que le faltan cuentas nuevas
+            from . import cuentas
+            cuentas.cargar_plan(con, PLAN_BASE)
+    except Exception:
+        pass
+    if clave:
+        _INICIALIZADAS.add(clave)
+
+
+def auditar(con, accion: str, entidad: str,
+            entidad_id: str | int | None = None, detalle: str | None = None,
+            usuario: str = "sistema") -> None:
+    """Registra un evento de auditoría encadenado por hash (tamper-evident)."""
+    if usuario == "sistema":
+        usuario = USUARIO_ACTUAL.get()
+    ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    eid = str(entidad_id) if entidad_id is not None else None
+    prev = con.execute("SELECT hash FROM auditoria ORDER BY id DESC LIMIT 1").fetchone()
+    hash_anterior = (prev[0] if prev else "") or ""
+    payload = "|".join([ts, usuario, accion, entidad, eid or "", detalle or "", hash_anterior])
+    h = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    con.execute(
+        "INSERT INTO auditoria (ts, usuario, accion, entidad, entidad_id, detalle, "
+        "hash_anterior, hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (ts, usuario, accion, entidad, eid, detalle, hash_anterior, h),
+    )

@@ -1,0 +1,208 @@
+"""Notas de crédito y débito (Paraguay).
+
+Ajustan una factura previa (devoluciones, descuentos, intereses, anulaciones):
+
+    NC de venta (emitida al cliente)   -> baja el crédito y revierte venta + IVA débito
+    ND de venta (emitida al cliente)   -> sube el crédito y agrega venta + IVA débito
+    NC de compra (recibida del prov.)  -> baja la deuda y revierte gasto + IVA crédito
+    ND de compra (recibida del prov.)  -> sube la deuda y agrega gasto + IVA crédito
+
+Los importes se ingresan **con IVA incluido**. Los libros IVA y el formulario 120
+suman las ND y restan las NC.
+"""
+from __future__ import annotations
+
+import sqlite3
+from datetime import date
+
+from . import asientos, cartera, config, facturacion_electronica as fe
+from .asientos import Linea
+from .db import auditar
+from .facturas import (CUENTA_CLIENTE, CUENTA_IVA_CREDITO, CUENTA_IVA_DEBITO,
+                       CUENTA_PROVEEDOR, Item, calcular_totales)
+
+MOTIVOS = {"DEVOLUCION", "DESCUENTO", "ANULACION", "INTERESES", "AJUSTE", "BONIFICACION"}
+# tipo de DE SIFEN
+TIPO_DE = {"NC": "05", "ND": "06"}
+
+
+class ErrorNota(Exception):
+    pass
+
+
+def _tercero(con, tercero_id, tipo):
+    t = con.execute("SELECT * FROM tercero WHERE id = ?", (tercero_id,)).fetchone()
+    if t is None:
+        raise ErrorNota(f"Tercero {tercero_id} no existe")
+    esperado = "CLIENTE" if tipo == "VENTA" else "PROVEEDOR"
+    if t["tipo"] != esperado:
+        raise ErrorNota(f"Una nota de {tipo.lower()} necesita un {esperado.lower()}")
+    return t
+
+
+def registrar(con: sqlite3.Connection, clase: str, tipo: str, tercero_id: int,
+              numero: str, fecha: str, items: list[Item | dict], *,
+              factura_id: int | None = None, motivo: str = "AJUSTE",
+              timbrado: str | None = None, cuenta: str | None = None,
+              aplicar_a_documento: bool = True, emitir_de: bool = False,
+              usuario: str = "sistema") -> int:
+    clase = clase.upper()
+    tipo = tipo.upper()
+    if clase not in ("NC", "ND"):
+        raise ErrorNota(f"Clase inválida: {clase}")
+    if tipo not in ("COMPRA", "VENTA"):
+        raise ErrorNota(f"Tipo inválido: {tipo}")
+    motivo = motivo.upper()
+    if motivo not in MOTIVOS:
+        raise ErrorNota(f"Motivo inválido: {motivo}")
+    items = [Item(**it) if isinstance(it, dict) else it for it in items]
+    if not items:
+        raise ErrorNota("La nota no tiene ítems")
+    try:
+        date.fromisoformat(fecha)
+    except ValueError as e:
+        raise ErrorNota(f"Fecha inválida: {fecha}") from e
+
+    t = _tercero(con, tercero_id, tipo)
+    dec = config.get_int(con, "moneda_decimales", 2)
+    tot = calcular_totales(items, dec)
+    if tot["total"] <= 0:
+        raise ErrorNota("El total de la nota debe ser positivo")
+
+    fac = None
+    if factura_id is not None:
+        fac = con.execute("SELECT * FROM factura WHERE id = ?", (factura_id,)).fetchone()
+        if fac is None:
+            raise ErrorNota(f"Factura {factura_id} no existe")
+        if fac["tipo"] != tipo:
+            raise ErrorNota("La nota y la factura son de tipos distintos")
+        if clase == "NC" and tot["total"] > fac["total"] + 0.005:
+            raise ErrorNota("Una NC no puede superar el total de la factura")
+        cuenta = cuenta or fac["cuenta"]
+    cuenta = cuenta or ("7000" if tipo == "VENTA" else "6000")
+
+    base = round(tot["gravado_10"] + tot["gravado_5"] + tot["exento"], dec)
+    iva = round(tot["iva_10"] + tot["iva_5"], dec)
+    signo = -1 if clase == "NC" else 1     # NC revierte, ND agrega
+    concepto = f"{'Nota de crédito' if clase=='NC' else 'Nota de débito'} {tipo.lower()} {numero} - {t['nombre']}"
+
+    # cuenta de contrapartida del tercero
+    cta_tercero = CUENTA_CLIENTE if tipo == "VENTA" else CUENTA_PROVEEDOR
+    cta_iva = CUENTA_IVA_DEBITO if tipo == "VENTA" else CUENTA_IVA_CREDITO
+
+    lineas: list[Linea] = []
+    if tipo == "VENTA":
+        # NC: (D) 7000 base + (D) 4750 iva  / (H) 4300 total   -> reduce crédito
+        # ND: (D) 4300 total / (H) 7000 base + (H) 4750 iva     -> aumenta crédito
+        if clase == "NC":
+            lineas.append(Linea(cuenta, debe=base))
+            if iva:
+                lineas.append(Linea(cta_iva, debe=iva))
+            lineas.append(Linea(cta_tercero, haber=tot["total"], detalle=t["nombre"]))
+        else:
+            lineas.append(Linea(cta_tercero, debe=tot["total"], detalle=t["nombre"]))
+            lineas.append(Linea(cuenta, haber=base))
+            if iva:
+                lineas.append(Linea(cta_iva, haber=iva))
+    else:  # COMPRA
+        if clase == "NC":
+            lineas.append(Linea(cta_tercero, debe=tot["total"], detalle=t["nombre"]))
+            lineas.append(Linea(cuenta, haber=base))
+            if iva:
+                lineas.append(Linea(cta_iva, haber=iva))
+        else:
+            lineas.append(Linea(cuenta, debe=base))
+            if iva:
+                lineas.append(Linea(cta_iva, debe=iva))
+            lineas.append(Linea(cta_tercero, haber=tot["total"], detalle=t["nombre"]))
+
+    aid = asientos.registrar(con, fecha, concepto, lineas, referencia=numero, usuario=usuario)
+
+    doc_id = None
+    if aplicar_a_documento and fac and fac["documento_id"]:
+        # ajusta el documento de cartera: NC baja el pendiente, ND lo sube
+        d = con.execute("SELECT * FROM documento WHERE id = ?", (fac["documento_id"],)).fetchone()
+        nuevo = round(d["importe"] + signo * tot["total"], 2)
+        if nuevo < 0:
+            nuevo = 0.0
+        con.execute("UPDATE documento SET importe = ? WHERE id = ?", (nuevo, d["id"]))
+        aplicado = con.execute("SELECT COALESCE(SUM(importe),0) AS s FROM aplicacion "
+                               "WHERE documento_id = ?", (d["id"],)).fetchone()["s"]
+        estado = "SALDADO" if nuevo - aplicado <= 0.005 else ("PARCIAL" if aplicado > 0 else "PENDIENTE")
+        con.execute("UPDATE documento SET estado = ? WHERE id = ?", (estado, d["id"]))
+        doc_id = d["id"]
+
+    cur = con.execute(
+        "INSERT INTO nota (clase, tipo, tercero_id, factura_id, numero, timbrado, fecha, motivo, "
+        "gravado_10, iva_10, gravado_5, iva_5, exento, total, documento_id, asiento_id) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (clase, tipo, tercero_id, factura_id, numero, timbrado, fecha, motivo,
+         tot["gravado_10"], tot["iva_10"], tot["gravado_5"], tot["iva_5"], tot["exento"],
+         tot["total"], doc_id, aid),
+    )
+    nota_id = cur.lastrowid
+    con.executemany(
+        "INSERT INTO nota_item (nota_id, descripcion, cantidad, precio_unitario, iva_tasa, importe) "
+        "VALUES (?,?,?,?,?,?)",
+        [(nota_id, it.descripcion, it.cantidad, it.precio_unitario, it.iva_tasa,
+          round(it.cantidad * it.precio_unitario, dec)) for it in items],
+    )
+
+    if emitir_de and tipo == "VENTA" and fac and fac["de_id"]:
+        de_items = [{"descripcion": it.descripcion, "cantidad": it.cantidad,
+                     "precio_unitario": it.precio_unitario, "iva": it.iva_tasa} for it in items]
+        de_id = fe.emitir(con, items=de_items, tipo_de=TIPO_DE[clase], fecha_emision=fecha,
+                          ruc_receptor=t["nif"], nombre_receptor=t["nombre"],
+                          cartera_documento_id=doc_id, usuario=usuario)
+        fe.transmitir(con, de_id, usuario=usuario)
+        con.execute("UPDATE nota SET de_id = ? WHERE id = ?", (de_id, nota_id))
+
+    auditar(con, "registrar", "nota", nota_id, f"{clase} {tipo} {numero} {tot['total']}", usuario)
+    con.commit()
+    return nota_id
+
+
+def obtener(con: sqlite3.Connection, nota_id: int) -> dict:
+    n = con.execute("SELECT * FROM nota WHERE id = ?", (nota_id,)).fetchone()
+    if n is None:
+        raise ErrorNota(f"Nota {nota_id} no existe")
+    t = con.execute("SELECT nombre, nif FROM tercero WHERE id = ?", (n["tercero_id"],)).fetchone()
+    items = con.execute("SELECT descripcion, cantidad, precio_unitario, iva_tasa, importe "
+                        "FROM nota_item WHERE nota_id = ? ORDER BY id", (nota_id,)).fetchall()
+    return {**dict(n), "tercero": t["nombre"], "tercero_nif": t["nif"],
+            "items": [dict(i) for i in items]}
+
+
+def listar(con: sqlite3.Connection, tipo: str | None = None, clase: str | None = None,
+           desde: str | None = None, hasta: str | None = None, *, orden: str = "asc") -> list[dict]:
+    sql = ("SELECT n.id, n.clase, n.tipo, n.numero, n.fecha, n.motivo, n.total, "
+           "n.factura_id, n.estado, n.de_id, t.nombre AS tercero "
+           "FROM nota n JOIN tercero t ON t.id = n.tercero_id WHERE 1=1")
+    params: list = []
+    for campo, val in (("n.tipo", tipo), ("n.clase", clase)):
+        if val:
+            sql += f" AND {campo} = ?"; params.append(val.upper())
+    if desde:
+        sql += " AND n.fecha >= ?"; params.append(desde)
+    if hasta:
+        sql += " AND n.fecha <= ?"; params.append(hasta)
+    dir_ = "DESC" if str(orden).lower().startswith("desc") else "ASC"
+    sql += f" ORDER BY n.fecha {dir_}, n.numero {dir_}, n.id {dir_}"
+    return [dict(r) for r in con.execute(sql, params)]
+
+
+def anular(con: sqlite3.Connection, nota_id: int, fecha: str | None = None,
+           usuario: str = "sistema") -> None:
+    n = con.execute("SELECT * FROM nota WHERE id = ?", (nota_id,)).fetchone()
+    if n is None:
+        raise ErrorNota(f"Nota {nota_id} no existe")
+    if n["estado"] == "ANULADA":
+        raise ErrorNota("La nota ya está anulada")
+    if n["asiento_id"]:
+        asientos.anular(con, n["asiento_id"], fecha, usuario=usuario)
+    if n["documento_id"] and n["factura_id"]:
+        fac = con.execute("SELECT total FROM factura WHERE id = ?", (n["factura_id"],)).fetchone()
+        con.execute("UPDATE documento SET importe = ? WHERE id = ?", (fac["total"], n["documento_id"]))
+    con.execute("UPDATE nota SET estado = 'ANULADA' WHERE id = ?", (nota_id,))
+    auditar(con, "anular", "nota", nota_id, n["numero"], usuario)
+    con.commit()
