@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aranduka"
-version = "1.21.0"
+version = "1.22.0"
 description = "Aranduka — sistema contable modular (localización Paraguay): partida doble, cartera, bancos, inventario, nómina, facturación electrónica SIFEN, integraciones y seguridad."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -19,6 +19,7 @@ dependencies = [
     "pypdf>=4",                # leer la capa de texto de las facturas en PDF
     "pytesseract>=0.3.10",     # OCR de fotos/escaneos (usa el binario tesseract del sistema)
     "pdf2image>=1.17",         # OCR de PDFs escaneados (usa poppler del sistema)
+    "anthropic>=0.40",         # lectura de facturas manuscritas / de talonario con un modelo de visión
 ]
 
 [project.optional-dependencies]

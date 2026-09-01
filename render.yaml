@@ -16,4 +16,6 @@ services:
         value: "1"
       - key: ARANDUKA_CRON_TOKEN        # token que usa GitHub Actions para /cron/avisos (recordatorios)
         sync: false
+      - key: ARANDUKA_OCR_API_KEY       # API key de Anthropic para leer facturas por foto (manuscritas/talonario)
+        sync: false
       # RENDER_GIT_COMMIT lo inyecta Render solo; el código lo usa para el "build".

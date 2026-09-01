@@ -206,6 +206,46 @@ def test_parser_ocr_solo_total_asume_10():
     assert c["gravado_10"] == 50_000 and c["iva_10"] == 5_000
 
 
+def test_ocr_vision_normaliza_manuscrita():
+    # respuesta típica del modelo de visión para una factura escrita a mano
+    crudo = {
+        "ruc_emisor": "80012345-6", "nombre_emisor": "Almacén Doña Rosa",
+        "timbrado": "T 12345678", "numero": "001-001-45", "fecha": "12/03/2026",
+        "condicion": "Contado",
+        "items": [
+            {"descripcion": "Arroz 1kg", "cantidad": 3, "precio_unitario": 5000, "iva_tasa": 10},
+            {"descripcion": "Aceite 900ml", "cantidad": 2, "precio_unitario": 12500, "iva_tasa": 0.1},
+        ],
+        "gravado_10": 36364, "iva_10": 3636, "gravado_5": 0, "iva_5": 0, "exento": 0,
+        "total": 40000, "confianza": 0.82,
+    }
+    c = ocr._normalizar_vision(crudo)
+    assert c["ruc_emisor"] == "80012345-6" and c["ruc"] == "80012345-6"
+    assert c["timbrado"] == "12345678" and c["numero"] == "001-001-45"
+    assert c["fecha"] == "2026-03-12" and c["condicion"] == "CONTADO"
+    assert len(c["items"]) == 2 and c["items"][0]["iva_tasa"] == 0.10
+    assert c["total"] == 40000 and c["confianza"] >= 0.8
+
+
+def test_ocr_vision_se_usa_si_hay_key(monkeypatch, tmp_path):
+    llamado = {}
+    def fake(ruta):
+        llamado["ruta"] = ruta
+        return {"total": 99000, "confianza": 0.9, "items": [],
+                "ruc_emisor": "80012345-6", "timbrado": "12345678",
+                "numero": "001-001-0000001", "fecha": "2026-01-01"}
+    monkeypatch.setattr(ocr, "_vision_campos", fake)
+    ocr.configurar_vision("test-key")
+    try:
+        img = tmp_path / "factura.jpg"
+        img.write_bytes(b"\xff\xd8\xff\xe0 not a real jpeg")
+        r = ocr.extraer(str(img))
+        assert r["motor"] == "ExtractorVision" and r["campos"]["total"] == 99000
+        assert llamado["ruta"] == str(img)
+    finally:
+        ocr.configurar_vision("")
+
+
 def test_ocr_num_formatos():
     assert ocr._num("6,600,000") == 6_600_000
     assert ocr._num("1.234.567") == 1_234_567

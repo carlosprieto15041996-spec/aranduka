@@ -17,10 +17,25 @@ Si no hay ningún motor, `extraer` avisa y el contador completa los campos a man
 """
 from __future__ import annotations
 
+import base64
+import json
+import os
 import re
 from datetime import date
 
 IVA_10, IVA_5 = 0.10, 0.05
+
+# modelo de visión (Anthropic) para facturas manuscritas / de talonario preimpreso
+_VISION_KEY: str | None = None
+_VISION_MODELO = "claude-sonnet-5"
+
+
+def configurar_vision(api_key: str | None, modelo: str | None = None) -> None:
+    """Activa la lectura con modelo de visión. `api_key` vacío la desactiva."""
+    global _VISION_KEY, _VISION_MODELO
+    _VISION_KEY = (api_key or "").strip() or None
+    if modelo:
+        _VISION_MODELO = modelo
 
 
 class ErrorOCR(Exception):
@@ -82,6 +97,145 @@ class ExtractorTesseract(Extractor):
         return pytesseract.image_to_string(Image.open(ruta), lang="spa")
 
 
+_MEDIA = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+          ".webp": "image/webp", ".gif": "image/gif", ".pdf": "application/pdf"}
+
+_PROMPT_VISION = """\
+Sos un asistente contable en Paraguay. En la imagen hay una factura (puede ser \
+electrónica, de talonario preimpreso o **escrita a mano**). Extraé TODOS los datos, \
+con máxima precisión. Devolvé ÚNICAMENTE un objeto JSON (sin texto adicional, sin \
+```), con estas claves:
+
+- "ruc_emisor": RUC de quien EMITE la factura (con dígito verificador, ej "80012345-6") o null
+- "nombre_emisor": razón social del emisor o null
+- "ruc_receptor": RUC del cliente o null
+- "nombre_receptor": nombre del cliente o null
+- "timbrado": número de timbrado (solo dígitos) o null
+- "numero": número de factura formato "001-001-0000123" o null
+- "fecha": fecha en formato "AAAA-MM-DD" o null
+- "condicion": "CONTADO" o "CREDITO" o null
+- "cdc": los 44 dígitos del CDC si es factura electrónica, o null
+- "items": lista de renglones, cada uno { "descripcion", "cantidad" (número), \
+"precio_unitario" (número, PRECIO CON IVA INCLUIDO por unidad), "iva_tasa" (0.1, 0.05 o 0) }
+- "gravado_10": base gravada al 10% (sin IVA), número
+- "iva_10": IVA 10%, número
+- "gravado_5": base gravada al 5% (sin IVA), número
+- "iva_5": IVA 5%, número
+- "exento": monto exento, número
+- "total": total de la factura, número
+- "confianza": tu confianza global de 0 a 1 (bajala si la letra es difícil o hay campos ilegibles)
+
+Reglas:
+- Los importes en guaraníes van SIN separador de miles y SIN decimales (ej 1500000, no "1.500.000").
+- Si un campo no está o es ilegible, poné null (o 0 para los importes).
+- Respetá la aritmética: gravado_10 + iva_10 + gravado_5 + iva_5 + exento = total.
+- En facturas manuscritas, leé también los renglones escritos a mano, uno por uno.
+"""
+
+
+def _vision_campos(ruta: str) -> dict:
+    import anthropic
+
+    ext = os.path.splitext(ruta)[1].lower()
+    media = _MEDIA.get(ext)
+    datos = open(ruta, "rb").read()
+    if media is None:  # formato raro -> convertir a PNG
+        try:
+            import io
+            from PIL import Image
+            buf = io.BytesIO()
+            Image.open(ruta).convert("RGB").save(buf, format="PNG")
+            datos, media = buf.getvalue(), "image/png"
+        except Exception as e:
+            raise ErrorOCR(f"Formato no soportado por el modelo de visión: {ext}") from e
+    b64 = base64.standard_b64encode(datos).decode()
+    tipo_bloque = "document" if media == "application/pdf" else "image"
+    bloque = {"type": tipo_bloque,
+              "source": {"type": "base64", "media_type": media, "data": b64}}
+
+    cli = anthropic.Anthropic(api_key=_VISION_KEY)
+    msg = cli.messages.create(
+        model=_VISION_MODELO, max_tokens=2000,
+        messages=[{"role": "user", "content": [bloque, {"type": "text", "text": _PROMPT_VISION}]}],
+    )
+    txt = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text").strip()
+    m = re.search(r"\{.*\}", txt, re.S)
+    if not m:
+        raise ErrorOCR("El modelo de visión no devolvió JSON")
+    return _normalizar_vision(json.loads(m.group(0)))
+
+
+def _normalizar_vision(d: dict) -> dict:
+    g = lambda k: d.get(k)
+    def n(k):
+        v = d.get(k)
+        return _num(str(v)) if v not in (None, "") else 0.0
+    campos = {
+        "ruc": None, "ruc_emisor": None, "ruc_receptor": None,
+        "nombre_emisor": g("nombre_emisor"), "nombre_receptor": g("nombre_receptor"),
+        "timbrado": (re.sub(r"\D", "", str(g("timbrado"))) or None) if g("timbrado") else None,
+        "numero": (re.sub(r"\s", "", str(g("numero"))) or None) if g("numero") else None,
+        "fecha": None, "condicion": None,
+        "gravado_10": n("gravado_10"), "iva_10": n("iva_10"),
+        "gravado_5": n("gravado_5"), "iva_5": n("iva_5"),
+        "exento": n("exento"), "total": n("total"),
+        "items": [], "confianza": 0.0,
+    }
+    for k in ("ruc_emisor", "ruc_receptor"):
+        v = g(k)
+        if v:
+            campos[k] = re.sub(r"\s", "", str(v))
+    campos["ruc"] = campos["ruc_emisor"]
+    if g("cdc"):
+        mc = re.search(r"\d{44}", str(g("cdc")))
+        if mc:
+            campos["cdc"] = mc.group(0)
+    f = g("fecha")
+    if f:
+        mi = re.search(r"(20\d{2})-(\d{1,2})-(\d{1,2})", str(f)) or re.search(
+            r"(\d{1,2})[/\-.](\d{1,2})[/\-.](20\d{2})", str(f))
+        if mi:
+            a, b, c = mi.groups()
+            y, mo, d_ = (a, b, c) if len(a) == 4 else (c, b, a)
+            try:
+                campos["fecha"] = date(int(y), int(mo), int(d_)).isoformat()
+            except ValueError:
+                pass
+    cond = str(g("condicion") or "").upper()
+    if "CRÉD" in cond or "CRED" in cond:
+        campos["condicion"] = "CREDITO"
+    elif "CONT" in cond:
+        campos["condicion"] = "CONTADO"
+    for it in (g("items") or []):
+        if not isinstance(it, dict):
+            continue
+        pu = _num(str(it.get("precio_unitario", 0)))
+        if pu <= 0:
+            continue
+        tasa = _num(str(it.get("iva_tasa", 0.1)))
+        tasa = 0.10 if tasa in (10, 0.1) else (0.05 if tasa in (5, 0.05) else (tasa if tasa in (0, 0.1, 0.05) else 0.10))
+        campos["items"].append({
+            "descripcion": str(it.get("descripcion") or "Ítem")[:120],
+            "cantidad": _num(str(it.get("cantidad", 1))) or 1,
+            "precio_unitario": pu, "iva_tasa": tasa})
+    # coherencia del desglose
+    desg = sum(campos[k] for k in ("gravado_10", "iva_10", "gravado_5", "iva_5", "exento"))
+    if campos["total"] and (not desg or abs(desg - campos["total"]) > campos["total"] * 0.02):
+        campos["gravado_10"] = round(campos["total"] / 1.10, 2)
+        campos["iva_10"] = round(campos["total"] - campos["gravado_10"], 2)
+        campos["gravado_5"] = campos["iva_5"] = campos["exento"] = 0.0
+    elif desg and not campos["total"]:
+        campos["total"] = round(desg, 2)
+    conf = d.get("confianza")
+    try:
+        conf = float(conf)
+    except (TypeError, ValueError):
+        conf = 0.0
+    llenos = sum(1 for k in ("ruc_emisor", "timbrado", "numero", "fecha", "total") if campos.get(k))
+    campos["confianza"] = round(max(conf, llenos / 5) if campos["total"] else min(conf, 0.4), 2)
+    return campos
+
+
 _EXTRACTOR: Extractor | None = None
 
 
@@ -117,7 +271,26 @@ def extraer(ruta: str) -> dict:
     """
     err = None
     mejor = {"texto": "", "campos": parsear_texto(""), "motor": None}
-    for ext in _motores(ruta):
+
+    # 1) modelo de visión: única vía que lee facturas manuscritas / de talonario
+    if _VISION_KEY:
+        try:
+            campos = _vision_campos(ruta)
+            r = {"texto": "", "campos": campos, "motor": "ExtractorVision"}
+            if campos.get("confianza", 0) >= 0.5:
+                return r
+            mejor = r
+        except Exception as e:  # noqa: BLE001 — si falla, seguimos con el OCR clásico
+            err = e
+
+    # 2) OCR clásico (PDF con capa de texto / Tesseract)
+    try:
+        motores = _motores(ruta)
+    except ErrorOCR:
+        if mejor["motor"]:
+            return mejor
+        raise
+    for ext in motores:
         try:
             txt = ext.texto(ruta)
         except Exception as e:  # noqa: BLE001

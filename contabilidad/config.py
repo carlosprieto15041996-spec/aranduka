@@ -52,6 +52,10 @@ DEFAULTS: dict[str, str] = {
     "fe_timbrado_vence": "",             # fecha de vencimiento del timbrado (AAAA-MM-DD)
     # --- seguridad ---
     "seguridad_activa": "0",             # 1 = la API exige sesión y permisos por rol
+    # --- lectura de facturas por foto (OCR + modelo de visión) ---
+    "ocr_ia_activo": "1",               # 1 = usar el modelo de visión si hay API key (lee manuscritas)
+    "ocr_ia_modelo": "claude-sonnet-5",
+    # la API key se toma de la variable de entorno ARANDUKA_OCR_API_KEY / ANTHROPIC_API_KEY
     # --- consulta de padrón RUC (DNIT) ---
     "ruc_lookup_online": "1",            # 1 = consultar un servicio online si el RUC no está en la caché
     "ruc_lookup_url": "https://ruc.sun.com.py/api/ruc/",
