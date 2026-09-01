@@ -94,6 +94,9 @@ def crear_usuario(con: sqlite3.Connection, usuario: str, nombre: str, clave: str
     rol = rol.upper()
     if rol not in ROLES:
         raise ErrorSeguridad(f"Rol desconocido: {rol}")
+    usuario = (usuario or "").strip()
+    if con.execute("SELECT 1 FROM usuario WHERE lower(usuario) = lower(?)", (usuario,)).fetchone():
+        raise ErrorSeguridad(f"Ya existe un usuario '{usuario}' (no distingue mayúsculas)")
     try:
         cur = con.execute(
             "INSERT INTO usuario (usuario, nombre, email, rol, clave_hash) VALUES (?, ?, ?, ?, ?)",
@@ -164,7 +167,9 @@ def _ahora() -> datetime:
 
 
 def login(con: sqlite3.Connection, usuario: str, clave: str) -> dict:
-    u = con.execute("SELECT * FROM usuario WHERE usuario = ?", (usuario,)).fetchone()
+    # el nombre de usuario no distingue mayúsculas ni espacios al costado
+    u = con.execute("SELECT * FROM usuario WHERE lower(usuario) = lower(?)",
+                    ((usuario or "").strip(),)).fetchone()
     if u is None or not u["activo"] or not verificar_clave(clave, u["clave_hash"]):
         auditar(con, "login_fallido", "usuario", None, usuario, usuario)
         con.commit()

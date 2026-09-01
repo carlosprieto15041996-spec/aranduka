@@ -57,6 +57,10 @@ def test_login_y_token(con):
     seguridad.logout(con, r["token"])
     with pytest.raises(seguridad.ErrorSeguridad):
         seguridad.usuario_de_token(con, r["token"])
+    # el nombre de usuario no distingue mayúsculas ni espacios
+    assert seguridad.login(con, "  JPerez ", "clave-fuerte")["rol"] == "CONTADOR"
+    with pytest.raises(seguridad.ErrorSeguridad):
+        seguridad.crear_usuario(con, "JPEREZ", "Otro", "x", rol="AUDITOR")
 
 
 def test_desactivar_revoca_sesiones(con):
