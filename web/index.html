@@ -1342,7 +1342,9 @@ async function viewFacturas(view){
           <span class="badge ${ocr.aviso?'warn':'ok'}" title="${(ocr.aviso||'').replace(/"/g,'')}">${ocr.aviso?'No se pudo leer — completá a mano':((ocr.motor==='ExtractorVision'||ocr.motor==='Gemini')?'Leída con IA':'Datos leídos')+' · confianza '+Math.round((ocr.campos.confianza||0)*100)+'%'}</span>
           <span class="badge mut">Detectado: ${tipo}</span>
           ${ocr.tercero?`<span class="badge ok">${tipo==='VENTA'?'Cliente':'Proveedor'}: ${ocr.tercero.nombre}</span>`:
-            (ocr.ruc_tercero?`<span class="badge warn">RUC ${ocr.ruc_tercero} — ${ocr.campos.nombre_tercero_sugerido?('crear «'+ocr.campos.nombre_tercero_sugerido+'»'):'no registrado'}</span>`:"")}</div>`:""}
+            (ocr.ruc_tercero?`<span class="badge warn">RUC ${ocr.ruc_tercero} — ${ocr.campos.nombre_tercero_sugerido?('crear «'+ocr.campos.nombre_tercero_sugerido+'»'):'no registrado'}</span>`:"")}
+          <button class="gh" id="ff-reanalizar" type="button" title="Volver a leer la misma foto">↻ Analizar de nuevo</button>
+          <button class="gh" id="ff-otrafoto" type="button">📷 Otra foto</button></div>`:""}
         <div class="row">
           <label>${tipo==="VENTA"?"Cliente":"Proveedor"}
             <select id="ff-t">${opts.map(o=>`<option value="${o.id}" ${(ocr?.tercero&&ocr.tercero.id===o.id)||(edit&&edit.tercero_id===o.id)?'selected':''}>${o.nombre}${o.nif?" · "+o.nif:""}</option>`).join("")}</select></label>
@@ -1420,6 +1422,19 @@ async function viewFacturas(view){
         cuentaTocada = true;
       }catch(e){ showErr(e); }
     };
+
+    const reanal = document.getElementById("ff-reanalizar");
+    if(reanal) reanal.onclick = async ()=>{
+      reanal.textContent = "↻ Analizando…"; reanal.disabled = true;
+      try{
+        const blob = await fetch(`${API}/facturas-imagen/${ocr.imagen}?token=${encodeURIComponent(TOKEN||'')}`).then(r=>r.blob());
+        const fd = new FormData(); fd.append("archivo", blob, ocr.imagen);
+        const r = await api("/facturas/ocr", {method:"POST", body:fd});
+        form(r.tipo || tipo, r);
+      }catch(err){ showErr(err); reanal.textContent = "↻ Analizar de nuevo"; reanal.disabled = false; }
+    };
+    const otra = document.getElementById("ff-otrafoto");
+    if(otra) otra.onclick = ()=>document.getElementById("fb-file").click();
 
     const crearT = document.getElementById("ff-crear-t");
     if(crearT) crearT.onclick = async ()=>{

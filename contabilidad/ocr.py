@@ -146,8 +146,14 @@ con máxima precisión. Devolvé ÚNICAMENTE un objeto JSON (sin texto adicional
 - "fecha": fecha en formato "AAAA-MM-DD" o null
 - "condicion": "CONTADO" o "CREDITO" o null
 - "cdc": los 44 dígitos del CDC si es factura electrónica, o null
-- "items": lista de renglones, cada uno { "descripcion", "cantidad" (número), \
-"precio_unitario" (número, PRECIO CON IVA INCLUIDO por unidad), "iva_tasa" (0.1, 0.05 o 0) }
+- "items": lista con TODOS los renglones del detalle, uno por línea, cada uno:
+    { "descripcion",
+      "cantidad" (número; si no figura, 1),
+      "precio_unitario" (número, PRECIO CON IVA INCLUIDO por unidad; si la factura solo \
+muestra el importe del renglón, poné null),
+      "importe" (número, el TOTAL de ese renglón con IVA incluido tal cual figura),
+      "iva_tasa" (0.1, 0.05 o 0 según la columna del renglón) }
+  Copiá cada renglón visible aunque falte algún dato. No inventes ni resumas.
 - "gravado_10": base gravada al 10% (sin IVA), número
 - "iva_10": IVA 10%, número
 - "gravado_5": base gravada al 5% (sin IVA), número
@@ -303,15 +309,32 @@ def _normalizar_vision(d: dict) -> dict:
     for it in (g("items") or []):
         if not isinstance(it, dict):
             continue
+        desc = str(it.get("descripcion") or "").strip()
+        cant = _num(str(it.get("cantidad", 1))) or 1
         pu = _num(str(it.get("precio_unitario", 0)))
-        if pu <= 0:
-            continue
+        imp = _num(str(it.get("importe", 0)))
+        # si vino el total del renglón pero no el unitario, lo derivo
+        if pu <= 0 and imp > 0:
+            pu = round(imp / cant, 2) if cant else imp
+        if pu <= 0 and not desc:
+            continue          # renglón vacío -> descartar
         tasa = _num(str(it.get("iva_tasa", 0.1)))
         tasa = 0.10 if tasa in (10, 0.1) else (0.05 if tasa in (5, 0.05) else (tasa if tasa in (0, 0.1, 0.05) else 0.10))
         campos["items"].append({
-            "descripcion": str(it.get("descripcion") or "Ítem")[:120],
-            "cantidad": _num(str(it.get("cantidad", 1))) or 1,
+            "descripcion": (desc or "Ítem")[:120],
+            "cantidad": cant,
             "precio_unitario": pu, "iva_tasa": tasa})
+    # ítems vs total: si suman parecido, escalarlos para que cuadren exacto;
+    # si no hay total, tomarlo de los ítems
+    suma_it = sum(i["cantidad"] * i["precio_unitario"] for i in campos["items"])
+    if campos["items"] and suma_it > 0:
+        if not campos["total"]:
+            campos["total"] = round(suma_it, 2)
+        elif abs(suma_it - campos["total"]) <= campos["total"] * 0.15:
+            factor = campos["total"] / suma_it
+            for i in campos["items"]:
+                i["precio_unitario"] = round(i["precio_unitario"] * factor, 2)
+
     # coherencia del desglose
     desg = sum(campos[k] for k in ("gravado_10", "iva_10", "gravado_5", "iva_5", "exento"))
     if campos["total"] and (not desg or abs(desg - campos["total"]) > campos["total"] * 0.02):
