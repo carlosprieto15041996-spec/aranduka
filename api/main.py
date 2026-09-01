@@ -1733,7 +1733,7 @@ async def factura_ocr(archivo: UploadFile = File(...)):
                                   config.get(con, "ocr_ia_modelo", "claude-sonnet-5"),
                                   os.environ.get("ARANDUKA_OCR_WORKSPACE", ""))
         ocr_mod.configurar_gemini(_gem_key if _ia else "",
-                                  config.get(con, "ocr_gemini_modelo", "gemini-2.0-flash"))
+                                  config.get(con, "ocr_gemini_modelo", "gemini-flash-latest"))
         try:
             r = ocr_mod.extraer(str(destino))
             campos, motor, aviso = r["campos"], r["motor"], None

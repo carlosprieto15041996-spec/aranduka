@@ -30,9 +30,10 @@ _VISION_KEY: str | None = None
 _VISION_MODELO = "claude-sonnet-5"
 _VISION_WORKSPACE: str | None = None   # solo hace falta para claves ligadas a la identidad
 
-# modelo de visión gratis (Google Gemini)
+# modelo de visión gratis (Google Gemini). "flash-latest" apunta siempre al
+# flash estable vigente sin tener que actualizar el nombre.
 _GEMINI_KEY: str | None = None
-_GEMINI_MODELO = "gemini-2.0-flash"
+_GEMINI_MODELO = "gemini-flash-latest"
 
 
 def configurar_vision(api_key: str | None, modelo: str | None = None,
@@ -225,12 +226,29 @@ def _gemini_campos(ruta: str) -> dict:
         ]}],
         "generationConfig": {"temperature": 0, "responseMimeType": "application/json"},
     }
-    req = urllib.request.Request(url, data=json.dumps(cuerpo).encode(),
-                                 headers={"Content-Type": "application/json"}, method="POST")
-    try:
-        resp = json.loads(urllib.request.urlopen(req, timeout=60).read())
-    except Exception as e:  # noqa: BLE001
-        raise ErrorOCR(f"Gemini: {e}") from e
+    import time as _t
+    data = json.dumps(cuerpo).encode()
+    ult = None
+    for intento in range(3):
+        req = urllib.request.Request(url, data=data,
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            resp = json.loads(urllib.request.urlopen(req, timeout=60).read())
+            break
+        except urllib.error.HTTPError as e:
+            ult = e
+            if e.code in (429, 500, 503) and intento < 2:
+                _t.sleep(2 * (intento + 1))
+                continue
+            raise ErrorOCR(f"Gemini: HTTP {e.code} {e.read()[:120].decode(errors='replace')}") from e
+        except Exception as e:  # noqa: BLE001
+            ult = e
+            if intento < 2:
+                _t.sleep(2)
+                continue
+            raise ErrorOCR(f"Gemini: {e}") from e
+    else:
+        raise ErrorOCR(f"Gemini: {ult}")
     try:
         txt = resp["candidates"][0]["content"]["parts"][0]["text"]
     except (KeyError, IndexError) as e:
