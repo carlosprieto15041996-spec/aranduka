@@ -70,3 +70,24 @@ def test_hechauka_paquete_zip(datos):
     import io, zipfile
     z = zipfile.ZipFile(io.BytesIO(he.paquete_hechauka(datos, "2026-03")))
     assert sorted(n.split("_")[1] for n in z.namelist()) == ["211", "221"]
+
+
+def test_endpoints_hechauka_y_reimputar(con):
+    """Las rutas /hechauka/{p}/paquete.zip y /hechauka/{p}/{libro} no se pisan;
+    PATCH /facturas/{id}/cuenta responde."""
+    from fastapi.testclient import TestClient
+    from api.main import app
+    from contabilidad import terceros, facturas
+    from contabilidad.facturas import Item
+    config.set(con, "fe_ruc", "80017578")
+    prov = terceros.crear(con, "PROVEEDOR", "Prov Librería")
+    fid = facturas.registrar(con, "COMPRA", prov, "001-001-0000001", "2026-03-05",
+                             [Item("x", 1_100_000, 1, 0.10)], condicion="CREDITO", cuenta="6000")
+    c = TestClient(app)
+    assert c.get("/hechauka/2026-03/paquete.zip").headers["content-type"] == "application/zip"
+    assert c.get("/hechauka/2026-03/compras/archivo").status_code == 200
+    assert c.get("/hechauka/2026-03/ventas").status_code == 200
+    assert c.get("/hechauka/2026-03/xxx").status_code == 404
+    r = c.patch(f"/facturas/{fid}/cuenta", json={"cuenta": "6240"})
+    assert r.status_code == 200 and r.json()["cuenta"] == "6240"
+    assert c.patch(f"/facturas/{fid}/cuenta", json={"cuenta": "4000"}).status_code == 400

@@ -2621,15 +2621,15 @@ def post_reabrir(anio: int):
 
 
 # ---------- Hechauka (agentes de información: F211 compras / F221 ventas) ----------
-@app.get("/hechauka/{periodo}/{libro}")
-def hechauka_libro(periodo: str, libro: str):
+# el orden importa: las rutas literales van antes que /{periodo}/{libro}
+@app.get("/hechauka/{periodo}/paquete.zip")
+def hechauka_paquete(periodo: str):
+    from fastapi.responses import Response
     con = db()
     try:
-        if libro == "ventas":
-            return he_mod.libro_ventas(con, periodo)
-        if libro == "compras":
-            return he_mod.libro_compras(con, periodo)
-        raise HTTPException(404, "libro debe ser 'ventas' o 'compras'")
+        data = he_mod.paquete_hechauka(con, periodo)
+        return Response(data, media_type="application/zip", headers={"Content-Disposition":
+                        f'attachment; filename="hechauka_{periodo.replace("-", "")}.zip"'})
     except ErrorMarangatu as e:
         raise HTTPException(400, str(e))
     finally:
@@ -2655,14 +2655,15 @@ def hechauka_archivo(periodo: str, libro: str):
         con.close()
 
 
-@app.get("/hechauka/{periodo}/paquete.zip")
-def hechauka_paquete(periodo: str):
-    from fastapi.responses import Response
+@app.get("/hechauka/{periodo}/{libro}")
+def hechauka_libro(periodo: str, libro: str):
     con = db()
     try:
-        data = he_mod.paquete_hechauka(con, periodo)
-        return Response(data, media_type="application/zip", headers={"Content-Disposition":
-                        f'attachment; filename="hechauka_{periodo.replace("-", "")}.zip"'})
+        if libro == "ventas":
+            return he_mod.libro_ventas(con, periodo)
+        if libro == "compras":
+            return he_mod.libro_compras(con, periodo)
+        raise HTTPException(404, "libro debe ser 'ventas' o 'compras'")
     except ErrorMarangatu as e:
         raise HTTPException(400, str(e))
     finally:

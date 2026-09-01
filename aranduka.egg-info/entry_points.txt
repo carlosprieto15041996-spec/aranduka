@@ -1,0 +1,3 @@
+[console_scripts]
+aranduka = scripts.cli:main
+contable = scripts.cli:main
