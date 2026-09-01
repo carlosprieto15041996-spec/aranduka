@@ -1138,7 +1138,9 @@ function renderNav(){
   const nav = document.getElementById("nav");
   nav.innerHTML = "";
   let grupo = null;
+  const esAdmin = !USR || USR.rol === "ADMIN";
   TABS.forEach(([id,label,,icon,g])=>{
+    if(g === "Sistema" && !esAdmin) return;   // Usuarios, Auditoría, Importar, Integraciones → solo ADMIN
     if(g !== grupo){ grupo = g;
       const gd = el(`<div class="navgrp"><div class="gh">${g}</div></div>`);
       if(GRUPO_COLOR[g]) gd.style.setProperty("--sec", GRUPO_COLOR[g]);
@@ -1158,7 +1160,8 @@ function renderNav(){
 }
 async function route(){
   clrErr();
-  const tab = TABS.find(t=>t[0]===current);
+  let tab = TABS.find(t=>t[0]===current);
+  if(tab && tab[4]==="Sistema" && USR && USR.rol!=="ADMIN"){ current="dashboard"; tab=TABS[0]; renderNav(); }
   document.getElementById("pt").textContent = tab[1];
   aplicarSeccion(tab[4]);
   document.getElementById("periodo").style.display = TABS_PERIODO.has(current) ? "flex" : "none";

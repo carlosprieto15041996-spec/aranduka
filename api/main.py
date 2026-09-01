@@ -134,6 +134,10 @@ _PERMISOS_RUTA = [
     # para los demás); reasignar sigue siendo solo del ADMIN
     ("POST", r"/empresas/[^/]+/reclamar$", "cliente.tomar"),
     ("POST", r"/empresas$", "cliente.tomar"),
+    # pantallas de sistema (usuarios del estudio, auditoría global) -> solo ADMIN
+    ("GET", r"/usuarios", "*"),
+    ("GET", r"/roles$", "*"),
+    ("GET", r"/auditoria", "*"),
 ]
 _ABIERTAS = ("/ui", "/docs", "/openapi.json", "/redoc", "/auth/login", "/",
              "/favicon.ico", "/config/publico", "/version",

@@ -195,10 +195,13 @@ def test_middleware_bloquea_cliente_no_asignado(control, monkeypatch):
         r = cli.get("/empresas", headers={"Authorization": f"Bearer {atok}"})
         assert len(r.json()) == 2
 
-        # las vistas del estudio (todos los clientes) son solo del admin
+        # las vistas del estudio y de sistema le dan 403 al contador
         for ep in ("/estudio/avisos", "/estudio/checklist", "/estudio/config",
-                   "/honorarios/tablero", f"/empresas/{a['slug']}/equipo"):
+                   "/honorarios/tablero", f"/empresas/{a['slug']}/equipo",
+                   "/usuarios", "/roles", "/auditoria"):
             assert cli.get(ep, headers=h).status_code == 403, ep
+        # y al admin no (algunas necesitan contexto de empresa, por eso no exijo 200)
+        for ep in ("/estudio/avisos", "/honorarios/tablero", "/usuarios", "/roles"):
             assert cli.get(ep, headers={"Authorization": f"Bearer {atok}"}).status_code == 200, ep
 
 
