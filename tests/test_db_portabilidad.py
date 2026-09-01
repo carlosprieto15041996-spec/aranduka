@@ -53,6 +53,12 @@ def test_migracion_lista_fks():
     assert any("REFERENCES ejercicio(id)" in f for f in fks)
 
 
+def test_cursor_pg_tiene_rowcount():
+    # regresión: reimputar() usa .rowcount; el wrapper PG debe exponerlo
+    from contabilidad.db import _CursorPG
+    assert hasattr(_CursorPG, "rowcount")
+
+
 def test_esquema_postgres():
     pg = _a_postgres(ESQUEMA.read_text(encoding="utf-8"))
     assert "BIGSERIAL PRIMARY KEY" in pg

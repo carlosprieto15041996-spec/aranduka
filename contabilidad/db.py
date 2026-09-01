@@ -138,6 +138,10 @@ class _CursorPG:
     def fetchall(self):
         return self._c.fetchall()
 
+    @property
+    def rowcount(self):
+        return self._c.rowcount
+
 
 def _fila_factory(cur):
     cols = [d.name for d in cur.description] if cur.description else []
