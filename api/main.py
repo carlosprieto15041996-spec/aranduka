@@ -912,6 +912,10 @@ def salud_ocr():
     try:
         import pytesseract
         out["tesseract"] = str(pytesseract.get_tesseract_version())
+        try:
+            out["idiomas"] = sorted(pytesseract.get_languages(config=""))
+        except Exception as e:
+            out["idiomas"] = f"? — {e}"
     except Exception as e:
         out["tesseract"] = f"NO — {e}"
     try:

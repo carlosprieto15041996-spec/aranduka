@@ -76,16 +76,31 @@ class ExtractorPDF(Extractor):
 
 class ExtractorTesseract(Extractor):
     def __init__(self):
+        self._lang = None
         try:
             import pytesseract
             from PIL import Image  # noqa: F401
             pytesseract.get_tesseract_version()
+            try:
+                langs = set(pytesseract.get_languages(config=""))
+            except Exception:
+                langs = set()
+            self._lang = "spa" if "spa" in langs else ("eng" if "eng" in langs else None)
             self.disponible = True
         except Exception:
             self.disponible = False
 
-    def texto(self, ruta: str) -> str:
+    def _ocr(self, img) -> str:
         import pytesseract
+        for lang in ([self._lang] if self._lang else []) + [None]:
+            try:
+                return pytesseract.image_to_string(img, lang=lang) if lang \
+                    else pytesseract.image_to_string(img)
+            except Exception:
+                continue
+        return ""
+
+    def texto(self, ruta: str) -> str:
         from PIL import Image
         if ruta.lower().endswith(".pdf"):
             try:
@@ -93,8 +108,8 @@ class ExtractorTesseract(Extractor):
                 paginas = convert_from_path(ruta, dpi=200)
             except Exception:
                 return ""
-            return "\n".join(pytesseract.image_to_string(p, lang="spa") for p in paginas)
-        return pytesseract.image_to_string(Image.open(ruta), lang="spa")
+            return "\n".join(self._ocr(p) for p in paginas)
+        return self._ocr(Image.open(ruta))
 
 
 _MEDIA = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
