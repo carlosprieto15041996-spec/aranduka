@@ -141,6 +141,22 @@ def test_factura_recuerda_cuenta_del_tercero(con):
     assert facturas.sugerir_cuenta(con, "COMPRA", prov) == "6210"
 
 
+def test_reimputar_factura_desde_la_lista(con):
+    prov = terceros.crear(con, "PROVEEDOR", "Cartones Yaguareté SA")
+    fid = facturas.registrar(con, "COMPRA", prov, "006-017-0021456", "2026-02-20",
+                             [Item("Cajas", 1_133_000, 1, 0.10)], condicion="CREDITO",
+                             cuenta="6000")
+    facturas.reimputar(con, fid, "6240")
+    assert facturas.obtener(con, fid)["cuenta"] == "6240"
+    a = asientos.obtener(con, facturas.obtener(con, fid)["asiento_id"])
+    movs = {m["cuenta"] for m in a["movimientos"]}
+    assert "6240" in movs and "6000" not in movs
+    assert facturas.listar(con)[0]["cuenta"] == "6240"
+    assert facturas.sugerir_cuenta(con, "COMPRA", prov) == "6240"   # se recordó
+    with pytest.raises(ErrorFactura):
+        facturas.reimputar(con, fid, "4000")                        # reservada
+
+
 def test_factura_rechaza_cuenta_reservada_o_titulo(con):
     prov = terceros.crear(con, "PROVEEDOR", "Prov Z")
     with pytest.raises(ErrorFactura):

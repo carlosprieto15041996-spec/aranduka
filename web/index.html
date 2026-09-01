@@ -1153,17 +1153,18 @@ async function viewFacturas(view){
     api("/facturas"+qsPer("orden="+orden)), api("/terceros"), api("/notas"+qsPer("orden="+orden)),
     api("/cuentas")]);
   // desplegable de cuenta de resultado: ingresos para venta, gastos+activo+pasivo para compra
-  const cuentaSelect = (id, sel, tipo)=>{
+  const cuentaOptions = (sel, tipo)=>{
     const grupos = tipo==="VENTA" ? ["INGRESO"] : ["GASTO","ACTIVO","PASIVO"];
     const nomNat = {INGRESO:"Ingresos",GASTO:"Gastos",ACTIVO:"Activo (bienes / anticipos)",PASIVO:"Pasivo (documentos a pagar)"};
-    const og = grupos.map(nat=>{
+    return grupos.map(nat=>{
       const cs = cuentas.filter(c=>c.naturaleza===nat && c.imputable);
       if(!cs.length) return "";
       return `<optgroup label="${nomNat[nat]}">`+cs.map(c=>
         `<option value="${c.codigo}" ${c.codigo===sel?'selected':''}>${c.codigo} · ${c.nombre}</option>`).join("")+`</optgroup>`;
     }).join("");
-    return `<select id="${id}">${og}</select>`;
   };
+  const cuentaSelect = (id, sel, tipo)=>`<select id="${id}">${cuentaOptions(sel, tipo)}</select>`;
+  const cuentaNombre = cod=>{ const c = cuentas.find(x=>x.codigo===cod); return c?`${c.codigo} · ${c.nombre}`:(cod||"—"); };
   view.innerHTML = `
     <div class="cta"><h2><span>Cargar factura</span></h2>
       <p class="muted" style="margin:0 0 12px">Sacá una foto de la factura y el sistema lee los datos, o cargala a mano.</p>
@@ -1193,11 +1194,21 @@ async function viewFacturas(view){
     {t:"Número",k:"numero"},{t:"Tercero",k:"tercero"},
     {t:"Condición",k:"condicion"},
     {t:"IVA",num:1,f:r=>num(r.iva_10+r.iva_5)},{t:"Total",num:1,f:r=>num(r.total)},
+    {t:"Cuenta",f:r=>r.estado==='ANULADA'?cuentaNombre(r.cuenta)
+      :`<select class="fac-cta" data-id="${r.id}" data-actual="${r.cuenta||''}">${cuentaOptions(r.cuenta, r.tipo)}</select>`},
     {t:"Estado",f:r=>r.estado==='ANULADA'?'<span class="badge bad">ANULADA</span>':(r.de_id?'<span class="badge ok">e-Factura</span>':'')},
     {t:"",f:r=>r.estado==='ANULADA'?'':`<span class="tools">
       <button class="gh" data-edit="${r.id}">Editar</button>
       <button class="gh" data-del="${r.id}">Borrar</button></span>`},
   ], lista) : '<p class="muted">Sin facturas en el período.</p>';
+
+  document.querySelectorAll("#fb-lista .fac-cta").forEach(s=>s.onchange = async ()=>{
+    clrErr();
+    try{
+      await apiJson("/facturas/"+s.dataset.id+"/cuenta", {cuenta: s.value}, "PATCH");
+      s.dataset.actual = s.value;
+    }catch(e){ s.value = s.dataset.actual; showErr(e); }
+  });
 
   document.getElementById("fb-orden").onclick = ()=>{
     viewFacturas._orden = orden==='asc' ? 'desc' : 'asc'; route();

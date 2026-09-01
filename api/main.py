@@ -78,6 +78,7 @@ _PERMISOS_RUTA = [
     ("POST", r"/facturas/ocr$", "cartera.documento"),
     ("POST", r"/facturas/\d+/anular$", "cartera.documento"),
     ("PUT", r"/facturas/\d+$", "cartera.documento"),
+    ("PATCH", r"/facturas/\d+/cuenta$", "cartera.documento"),
     ("DELETE", r"/facturas/\d+$", "cartera.documento"),
     ("POST", r"/notas$", "cartera.documento"),
     ("POST", r"/notas/\d+/anular$", "cartera.documento"),
@@ -1534,6 +1535,22 @@ def editar_factura(factura_id: int, f: FacturaIn):
             items=[Item(**i.model_dump()) for i in f.items], timbrado=f.timbrado,
             condicion=f.condicion, cuenta=f.cuenta, emitir_de=f.emitir_de)
         return facturas_mod.obtener(con, fid)
+    except ErrorFactura as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+class CuentaFacturaIn(BaseModel):
+    cuenta: str
+
+
+@app.patch("/facturas/{factura_id}/cuenta")
+def reimputar_factura(factura_id: int, c: CuentaFacturaIn):
+    con = db()
+    try:
+        facturas_mod.reimputar(con, factura_id, c.cuenta)
+        return {"ok": True, "cuenta": c.cuenta}
     except ErrorFactura as e:
         raise HTTPException(400, str(e))
     finally:

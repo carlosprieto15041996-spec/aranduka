@@ -425,6 +425,15 @@ def inicializar(con) -> None:
     con.commit()
     from . import config
     config.poblar_defaults(con)
+    # sincronizar el plan de cuentas base: agrega las cuentas nuevas a las
+    # empresas ya creadas (cargar_plan solo inserta las que faltan)
+    try:
+        if con.execute("SELECT 1 FROM cuenta LIMIT 1").fetchone():
+            from .plan_base import PLAN_BASE
+            from . import cuentas
+            cuentas.cargar_plan(con, PLAN_BASE)
+    except Exception:
+        pass
     if clave:
         _INICIALIZADAS.add(clave)
 

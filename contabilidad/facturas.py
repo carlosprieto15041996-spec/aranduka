@@ -246,7 +246,7 @@ def listar(con: sqlite3.Connection, tipo: str | None = None, desde: str | None =
     """Lista las facturas ordenadas por fecha (cronológico, como un libro).
     `orden='desc'` para ver primero las más recientes."""
     sql = ("SELECT f.id, f.tipo, f.numero, f.fecha, f.condicion, f.total, f.iva_10, f.iva_5, "
-           "f.estado, f.origen, f.de_id, t.nombre AS tercero "
+           "f.estado, f.origen, f.de_id, f.cuenta, t.nombre AS tercero "
            "FROM factura f JOIN tercero t ON t.id = f.tercero_id WHERE 1=1")
     params: list = []
     if tipo:
@@ -284,6 +284,37 @@ def _sin_movimientos(con, f) -> None:
         raise ErrorFactura("La factura ya tiene documento electrónico emitido; anulala y emití una nueva")
     if con.execute("SELECT 1 FROM aplicacion WHERE documento_id = ?", (f["documento_id"],)).fetchone():
         raise ErrorFactura("La factura tiene cobros/pagos aplicados; quitalos antes de editar o borrar")
+
+
+def reimputar(con: sqlite3.Connection, factura_id: int, cuenta: str,
+              usuario: str = "sistema") -> None:
+    """Cambia la cuenta de ingreso/gasto de una factura ya registrada.
+
+    Solo toca la línea de resultado del asiento (no el cliente/proveedor ni el
+    IVA), así que funciona aunque la factura ya tenga cobros o pagos aplicados.
+    """
+    f = con.execute("SELECT * FROM factura WHERE id = ?", (factura_id,)).fetchone()
+    if f is None:
+        raise ErrorFactura(f"Factura {factura_id} no existe")
+    if f["estado"] == "ANULADA":
+        raise ErrorFactura("La factura está anulada")
+    if cuenta in CUENTAS_RESERVADAS:
+        raise ErrorFactura(f"La cuenta {cuenta} es una pata fija del asiento; elegí otra")
+    cta = con.execute("SELECT imputable FROM cuenta WHERE codigo = ? AND activa = 1", (cuenta,)).fetchone()
+    if cta is None:
+        raise ErrorFactura(f"La cuenta {cuenta} no existe o está inactiva")
+    if not cta["imputable"]:
+        raise ErrorFactura(f"La cuenta {cuenta} es un título; elegí una subcuenta")
+    if cuenta == f["cuenta"]:
+        return
+    n = con.execute("UPDATE movimiento SET cuenta = ? WHERE asiento_id = ? AND cuenta = ?",
+                    (cuenta, f["asiento_id"], f["cuenta"])).rowcount
+    if not n:
+        raise ErrorFactura("No se encontró la línea contable a reimputar")
+    con.execute("UPDATE factura SET cuenta = ? WHERE id = ?", (cuenta, factura_id))
+    con.execute("UPDATE tercero SET cuenta_resultado = ? WHERE id = ?", (cuenta, f["tercero_id"]))
+    auditar(con, "reimputar", "factura", factura_id, f"{f['cuenta']} -> {cuenta}", usuario)
+    con.commit()
 
 
 def eliminar(con: sqlite3.Connection, factura_id: int, usuario: str = "sistema") -> None:
