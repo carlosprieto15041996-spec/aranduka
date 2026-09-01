@@ -123,6 +123,13 @@ _PERMISOS_RUTA = [
     ("POST", r"/cierre/\d+/reabrir$", "*"),
     ("POST", r"/usuarios", "*"),
     ("POST", r"/backups", "*"),
+    # vistas del estudio (agregan TODOS los clientes) -> solo ADMIN.
+    # los contadores ven cada uno lo suyo por el filtro de empresa_usuario.
+    ("GET", r"/estudio/", "*"),
+    ("PUT", r"/estudio/", "*"),
+    ("POST", r"/estudio/", "*"),
+    ("GET", r"/honorarios($|/)", "*"),
+    ("GET", r"/empresas/[^/]+/equipo$", "*"),
 ]
 _ABIERTAS = ("/ui", "/docs", "/openapi.json", "/redoc", "/auth/login", "/",
              "/favicon.ico", "/config/publico", "/version",

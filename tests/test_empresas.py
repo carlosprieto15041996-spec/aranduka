@@ -148,6 +148,12 @@ def test_middleware_bloquea_cliente_no_asignado(control, monkeypatch):
         r = cli.get("/empresas", headers={"Authorization": f"Bearer {atok}"})
         assert len(r.json()) == 2
 
+        # las vistas del estudio (todos los clientes) son solo del admin
+        for ep in ("/estudio/avisos", "/estudio/checklist", "/estudio/config",
+                   "/honorarios/tablero", f"/empresas/{a['slug']}/equipo"):
+            assert cli.get(ep, headers=h).status_code == 403, ep
+            assert cli.get(ep, headers={"Authorization": f"Bearer {atok}"}).status_code == 200, ep
+
 
 def test_ficha_cliente(control):
     e = empresas.crear(control, "Juana Pérez", "4785302-6",
