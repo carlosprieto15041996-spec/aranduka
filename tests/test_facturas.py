@@ -119,6 +119,21 @@ def test_no_editar_factura_con_pago(con):
         facturas.eliminar(con, fid)
 
 
+def test_no_borrar_factura_con_retencion(con):
+    from contabilidad import retenciones
+    prov = terceros.crear(con, "PROVEEDOR", "Prov R")
+    fid = facturas.registrar(con, "COMPRA", prov, "C1", "2026-01-10",
+                             [Item("x", 1_100_000, 1, 0.10)], condicion="CREDITO", cuenta="6000")
+    doc = facturas.obtener(con, fid)["documento_id"]
+    retenciones.registrar(con, "SUFRIDA", prov, "2026-01-10", ret_iva=30_000,
+                          base=1_000_000, factura_id=fid, documento_id=doc)
+    with pytest.raises(ErrorFactura):
+        facturas.eliminar(con, fid)
+    with pytest.raises(ErrorFactura):
+        facturas.editar(con, fid, tercero_id=prov, numero="C1", fecha="2026-01-10",
+                        items=[Item("x", 1_100_000, 1, 0.10)])
+
+
 def test_sugerir_cuenta_por_palabra_clave(con):
     prov = terceros.crear(con, "PROVEEDOR", "ANDE - Administración Nacional de Electricidad")
     assert facturas.sugerir_cuenta(con, "COMPRA", prov) == "6280"

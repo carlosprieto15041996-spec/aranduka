@@ -1275,7 +1275,10 @@ async function viewFacturas(view){
       <td><input class="i-p num" type="number" step="any" value="${pr||''}" style="width:120px"></td>
       <td><select class="i-iva"><option value="0.10">10%</option><option value="0.05">5%</option><option value="0">Exenta</option></select></td>
       <td class="num i-imp">0</td></tr>`));
-      if(iva!=null) body.lastChild.querySelector(".i-iva").value = String(iva);
+      if(iva!=null){
+        const t = +iva;   // normalizar 0.1 -> "0.10", 5 -> "0.05", etc.
+        body.lastChild.querySelector(".i-iva").value = (t===0.05||t===5)?"0.05":((t===0||t===0.0)?"0":"0.10");
+      }
       recalc();
     };
     const recalc = ()=>{
@@ -1304,6 +1307,7 @@ async function viewFacturas(view){
       }catch(e){}
     };
     document.getElementById("ff-t").addEventListener("change", sugerirCuenta);
+    if(!edit && !ocr) sugerirCuenta();   // al abrir el form, usar la cuenta habitual del tercero pre-elegido
     document.getElementById("ff-cuenta-new").onclick = async ()=>{
       const codigo = prompt("Código de la cuenta nueva (ej. 6245):"); if(!codigo) return;
       const nombre = prompt("Nombre de la cuenta:"); if(!nombre) return;
@@ -1335,7 +1339,8 @@ async function viewFacturas(view){
       edit.items.forEach(it=>addRow(it.descripcion, it.cantidad||1, it.precio_unitario||0, String(it.iva_tasa)));
     } else if(c && Array.isArray(c.items) && c.items.length){
       // el OCR reconoció el detalle línea por línea
-      c.items.forEach(it=>addRow(it.descripcion, it.cantidad||1, Math.round(it.precio_unitario||0), "0.10"));
+      c.items.forEach(it=>addRow(it.descripcion, it.cantidad||1, Math.round(it.precio_unitario||0),
+        it.iva_tasa!=null ? String(it.iva_tasa) : "0.10"));
     } else if(c && c.total){
       if(c.gravado_10||c.iva_10) addRow("Gravado 10% (según factura)",1,Math.round((c.gravado_10||0)+(c.iva_10||0)),"0.10");
       if(c.gravado_5||c.iva_5) addRow("Gravado 5%",1,Math.round((c.gravado_5||0)+(c.iva_5||0)),"0.05");

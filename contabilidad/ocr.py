@@ -138,7 +138,8 @@ def _vision_campos(ruta: str) -> dict:
 
     ext = os.path.splitext(ruta)[1].lower()
     media = _MEDIA.get(ext)
-    datos = open(ruta, "rb").read()
+    with open(ruta, "rb") as fh:
+        datos = fh.read()
     if media is None:  # formato raro -> convertir a PNG
         try:
             import io

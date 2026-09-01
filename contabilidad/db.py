@@ -428,8 +428,12 @@ def inicializar(con) -> None:
     # sincronizar el plan de cuentas base: agrega las cuentas nuevas a las
     # empresas ya creadas (cargar_plan solo inserta las que faltan)
     try:
-        if con.execute("SELECT 1 FROM cuenta LIMIT 1").fetchone():
-            from .plan_base import PLAN_BASE
+        from .plan_base import PLAN_BASE
+        codigos = [x[0] for x in PLAN_BASE]
+        marcas = ",".join("?" for _ in codigos)
+        hay = {r[0] for r in con.execute(
+            f"SELECT codigo FROM cuenta WHERE codigo IN ({marcas})", codigos)}
+        if hay and len(hay) < len(codigos):   # empresa sembrada a la que le faltan cuentas nuevas
             from . import cuentas
             cuentas.cargar_plan(con, PLAN_BASE)
     except Exception:

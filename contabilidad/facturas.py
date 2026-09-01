@@ -284,6 +284,11 @@ def _sin_movimientos(con, f) -> None:
         raise ErrorFactura("La factura ya tiene documento electrónico emitido; anulala y emití una nueva")
     if con.execute("SELECT 1 FROM aplicacion WHERE documento_id = ?", (f["documento_id"],)).fetchone():
         raise ErrorFactura("La factura tiene cobros/pagos aplicados; quitalos antes de editar o borrar")
+    if con.execute("SELECT 1 FROM retencion WHERE factura_id = ? OR documento_id = ?",
+                   (f["id"], f["documento_id"])).fetchone():
+        raise ErrorFactura("La factura tiene retenciones asociadas; anulalas antes de editar o borrar")
+    if con.execute("SELECT 1 FROM nota WHERE factura_id = ?", (f["id"],)).fetchone():
+        raise ErrorFactura("La factura tiene notas de crédito/débito asociadas; anulalas primero")
 
 
 def reimputar(con: sqlite3.Connection, factura_id: int, cuenta: str,
