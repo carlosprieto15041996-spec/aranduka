@@ -190,6 +190,10 @@ def test_middleware_bloquea_cliente_no_asignado(control, monkeypatch):
         # y no puede tocar datos del cliente B
         assert cli.get("/dashboard", headers={**h, "X-Empresa": b["slug"]}).status_code == 403
         assert cli.get("/dashboard", headers={**h, "X-Empresa": a["slug"]}).status_code == 200
+        # regresión: /auth/me y /empresas NO deben 403 aunque venga un X-Empresa
+        # ajeno en la cabecera (queda uno viejo guardado en el navegador)
+        assert cli.get("/auth/me", headers={**h, "X-Empresa": b["slug"]}).status_code == 200
+        assert cli.get("/empresas", headers={**h, "X-Empresa": b["slug"]}).status_code == 200
         # el admin sí ve las dos
         atok = cli.post("/auth/login", json={"usuario": "admin", "clave": "clave-larga-123"}).json()["token"]
         r = cli.get("/empresas", headers={"Authorization": f"Bearer {atok}"})

@@ -203,8 +203,15 @@ async def guardia_seguridad(request: Request, call_next):
             return JSONResponse(
                 {"detail": f"El rol {usr['rol']} no tiene el permiso '{permiso}'"},
                 status_code=403)
-        # cada usuario solo ve los clientes que tiene asignados (el ADMIN, todos)
-        if slug and not empresas_mod.puede_ver(con, slug, usr["usuario"], usr["rol"]):
+        # cada usuario solo ve los clientes que tiene asignados (el ADMIN, todos).
+        # las rutas del "plano de control" (auth, directorio de empresas, config,
+        # usuarios) usan la base de control, no la de la empresa: no exigen acceso
+        # al slug aunque venga en la cabecera (puede quedar uno viejo en el cliente).
+        _control = ("/auth/", "/empresas", "/config/", "/usuarios", "/roles",
+                    "/estudio/", "/honorarios", "/version")
+        empresa_scoped = not any(path == p or path.startswith(p) for p in _control)
+        if slug and empresa_scoped and not empresas_mod.puede_ver(
+                con, slug, usr["usuario"], usr["rol"]):
             return JSONResponse(
                 {"detail": "No tenés acceso a este cliente. Pedile al administrador que te asigne."},
                 status_code=403)
