@@ -41,7 +41,7 @@ from contabilidad import hechauka as he_mod
 from contabilidad.importar import ErrorImportacion
 from contabilidad.notas import ErrorNota
 from contabilidad.marangatu import ErrorMarangatu
-from contabilidad.db import USUARIO_ACTUAL, EMPRESA_ACTUAL, conectar_empresa
+from contabilidad.db import USUARIO_ACTUAL, EMPRESA_ACTUAL, ROL_ACTUAL, conectar_empresa
 from contabilidad import empresas as empresas_mod
 from contabilidad.empresas import ErrorEmpresa
 
@@ -188,11 +188,18 @@ async def guardia_seguridad(request: Request, call_next):
             return JSONResponse(
                 {"detail": f"El rol {usr['rol']} no tiene el permiso '{permiso}'"},
                 status_code=403)
+        # cada usuario solo ve los clientes que tiene asignados (el ADMIN, todos)
+        if slug and not empresas_mod.puede_ver(con, slug, usr["usuario"], usr["rol"]):
+            return JSONResponse(
+                {"detail": "No tenés acceso a este cliente. Pedile al administrador que te asigne."},
+                status_code=403)
         tok = USUARIO_ACTUAL.set(usr["usuario"])
+        tok_r = ROL_ACTUAL.set(usr["rol"])
         try:
             return await call_next(request)
         finally:
             USUARIO_ACTUAL.reset(tok)
+            ROL_ACTUAL.reset(tok_r)
     finally:
         if tok_e is not None:
             EMPRESA_ACTUAL.reset(tok_e)
@@ -921,6 +928,7 @@ class EmpresaIn(BaseModel):
     telefono: Optional[str] = None
     notas: Optional[str] = None
     plan_base: bool = True
+    encargado: Optional[str] = None      # usuario del estudio a cargo del cliente
 
 
 class EmpresaEdit(BaseModel):
@@ -936,11 +944,21 @@ class EmpresaEdit(BaseModel):
     notas: Optional[str] = None
 
 
+def _ctx_usuario():
+    """(usuario, rol) del request. ('' , 'ADMIN') si la seguridad está desactivada."""
+    u = USUARIO_ACTUAL.get()
+    r = ROL_ACTUAL.get()
+    if u in ("", "sistema") and not r:
+        return "", "ADMIN"
+    return u, (r or "AUDITOR")
+
+
 @app.get("/empresas")
 def empresas_listar():
     con = db_control()
     try:
-        return empresas_mod.listar(con)
+        usuario, rol = _ctx_usuario()
+        return empresas_mod.listar(con, usuario=usuario, solo_asignadas=(rol != "ADMIN"))
     finally:
         con.close()
 
@@ -949,12 +967,54 @@ def empresas_listar():
 def empresas_crear(e: EmpresaIn):
     con = db_control()
     try:
-        ficha = e.model_dump(exclude={"plan_base"}, exclude_none=True)
-        r = empresas_mod.crear(con, e.nombre, ficha=ficha, plan_base=e.plan_base)
+        ficha = e.model_dump(exclude={"plan_base", "encargado"}, exclude_none=True)
+        actor = USUARIO_ACTUAL.get() or "sistema"
+        r = empresas_mod.crear(con, e.nombre, ficha=ficha, plan_base=e.plan_base,
+                               encargado=e.encargado, usuario=actor)
         _SLUGS_CACHE["t"] = 0.0
         return r
     except ErrorEmpresa as ex:
         raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.get("/empresas/{slug}/equipo")
+def empresa_equipo(slug: str):
+    con = db_control()
+    try:
+        if not empresas_mod.existe(con, slug):
+            raise HTTPException(404, "La empresa no existe")
+        return {"equipo": empresas_mod.equipo(con, slug),
+                "usuarios": [dict(u) for u in seguridad.listar_usuarios(con)]}
+    finally:
+        con.close()
+
+
+class AsignacionIn(BaseModel):
+    usuario: str
+    encargado: bool = False
+
+
+@app.post("/empresas/{slug}/equipo", status_code=201)
+def empresa_asignar(slug: str, a: AsignacionIn):
+    con = db_control()
+    try:
+        empresas_mod.asignar(con, slug, a.usuario, encargado=a.encargado,
+                             actor=USUARIO_ACTUAL.get() or "sistema")
+        return {"ok": True, "equipo": empresas_mod.equipo(con, slug)}
+    except ErrorEmpresa as ex:
+        raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.delete("/empresas/{slug}/equipo/{usuario}")
+def empresa_desasignar(slug: str, usuario: str):
+    con = db_control()
+    try:
+        empresas_mod.desasignar(con, slug, usuario, actor=USUARIO_ACTUAL.get() or "sistema")
+        return {"ok": True, "equipo": empresas_mod.equipo(con, slug)}
     finally:
         con.close()
 

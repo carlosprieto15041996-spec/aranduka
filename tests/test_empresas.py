@@ -89,6 +89,66 @@ def test_login_funciona_con_empresas_cargadas(control, monkeypatch):
         assert r2.status_code == 200
 
 
+def test_asignacion_de_clientes_por_usuario(control):
+    from contabilidad import seguridad
+    seguridad.crear_usuario(control, "juan", "Juan", "clave-larga-123", rol="CONTADOR", actor="setup")
+    seguridad.crear_usuario(control, "ana", "Ana", "clave-larga-123", rol="CONTADOR", actor="setup")
+    control.commit()
+    a = empresas.crear(control, "Cliente A")
+    b = empresas.crear(control, "Cliente B")
+    empresas.asignar(control, a["slug"], "juan", encargado=True)
+    empresas.asignar(control, a["slug"], "ana")
+    empresas.asignar(control, b["slug"], "ana", encargado=True)
+
+    # juan solo ve A; ana ve A y B; el admin ve todo
+    assert [e["slug"] for e in empresas.listar(control, usuario="juan", solo_asignadas=True)] == [a["slug"]]
+    assert sorted(e["slug"] for e in empresas.listar(control, usuario="ana", solo_asignadas=True)) == \
+        sorted([a["slug"], b["slug"]])
+    assert len(empresas.listar(control)) == 2
+
+    la = next(e for e in empresas.listar(control) if e["slug"] == a["slug"])
+    assert la["encargado"] == "Juan" and len(la["equipo"]) == 2
+
+    assert empresas.puede_ver(control, a["slug"], "juan", "CONTADOR")
+    assert not empresas.puede_ver(control, b["slug"], "juan", "CONTADOR")
+    assert empresas.puede_ver(control, b["slug"], "juan", "ADMIN")
+
+    # cambiar el encargado: solo uno a la vez
+    empresas.asignar(control, a["slug"], "ana", encargado=True)
+    la = next(e for e in empresas.listar(control) if e["slug"] == a["slug"])
+    assert la["encargado_usuario"] == "ana"
+
+    empresas.desasignar(control, a["slug"], "juan")
+    assert not empresas.puede_ver(control, a["slug"], "juan", "CONTADOR")
+
+
+def test_middleware_bloquea_cliente_no_asignado(control, monkeypatch):
+    monkeypatch.setenv("ARANDUKA_SEGURIDAD_ACTIVA", "1")
+    from contabilidad import seguridad
+    seguridad.crear_primer_admin(control, "admin", "Jefa", "clave-larga-123")
+    seguridad.crear_usuario(control, "juan", "Juan", "clave-larga-123", rol="CONTADOR", actor="admin")
+    control.commit()
+    a = empresas.crear(control, "Cliente A")
+    b = empresas.crear(control, "Cliente B")
+    empresas.asignar(control, a["slug"], "juan")
+
+    from fastapi.testclient import TestClient
+    from api import main
+    with TestClient(main.app) as cli:
+        tok = cli.post("/auth/login", json={"usuario": "juan", "clave": "clave-larga-123"}).json()["token"]
+        h = {"Authorization": f"Bearer {tok}"}
+        # juan ve solo su cliente en la lista
+        r = cli.get("/empresas", headers=h)
+        assert [e["slug"] for e in r.json()] == [a["slug"]]
+        # y no puede tocar datos del cliente B
+        assert cli.get("/dashboard", headers={**h, "X-Empresa": b["slug"]}).status_code == 403
+        assert cli.get("/dashboard", headers={**h, "X-Empresa": a["slug"]}).status_code == 200
+        # el admin sí ve las dos
+        atok = cli.post("/auth/login", json={"usuario": "admin", "clave": "clave-larga-123"}).json()["token"]
+        r = cli.get("/empresas", headers={"Authorization": f"Bearer {atok}"})
+        assert len(r.json()) == 2
+
+
 def test_ficha_cliente(control):
     e = empresas.crear(control, "Juana Pérez", "4785302-6",
                        ficha={"tipo_persona": "fisica", "regimen_renta": "irp", "mes_cierre": 12})

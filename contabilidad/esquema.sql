@@ -535,6 +535,18 @@ CREATE TABLE IF NOT EXISTS empresa (
     creado_en     TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Asignación de usuarios del estudio a cada cliente. El ADMIN ve todo;
+-- los demás solo ven los clientes en los que están asignados.
+-- encargado = 1 marca al contador responsable principal (uno por cliente).
+CREATE TABLE IF NOT EXISTS empresa_usuario (
+    empresa_slug  TEXT NOT NULL,
+    usuario       TEXT NOT NULL,
+    encargado     INTEGER NOT NULL DEFAULT 0,
+    creado_en     TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (empresa_slug, usuario)
+);
+CREATE INDEX IF NOT EXISTS ix_emp_usuario ON empresa_usuario(usuario);
+
 -- ---------- Seguridad: usuarios, roles y sesiones ----------
 -- Padrón RUC (DNIT): caché local para autocompletar razón social al tipear un RUC.
 -- Vive en la base de CONTROL (lo comparte todo el estudio).

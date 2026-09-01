@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 data/*.db
 data/*.db-*
+data/empresas/
 data/backups/
 data/facturas/
 .venv/

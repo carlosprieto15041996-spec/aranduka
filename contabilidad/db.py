@@ -30,6 +30,8 @@ ESQUEMA = Path(__file__).resolve().parent / "esquema.sql"
 USUARIO_ACTUAL: contextvars.ContextVar[str] = contextvars.ContextVar("usuario_actual", default="sistema")
 # Empresa (cliente del estudio contable) sobre la que opera el request; None = base única.
 EMPRESA_ACTUAL: contextvars.ContextVar[str | None] = contextvars.ContextVar("empresa_actual", default=None)
+# Rol del usuario efectivo ("" si no hay seguridad activa).
+ROL_ACTUAL: contextvars.ContextVar[str] = contextvars.ContextVar("rol_actual", default="")
 
 
 # ---------------------------------------------------------------- selección de motor

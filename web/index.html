@@ -721,14 +721,16 @@ async function pantallaEmpresas(msg, editar){
   let lista = [];
   try{ lista = await api("/empresas"); }catch(e){ lista = []; }
   const ed = (typeof editar === "string") ? lista.find(e=>e.slug===editar) : null;
+  const esAdmin = !USR || USR.rol === "ADMIN";
   const RENTA = {ire_general:"IRE general", ire_simple:"IRE SIMPLE", resimple:"RESIMPLE", irp:"IRP (persona física)", ninguno:"sin renta"};
   const filas = lista.map(e=>`<div class="emp-item">
       <button class="emp-row${e.slug===EMPRESA?' on':''}" data-slug="${e.slug}" ${e.activa?'':'data-off'}>
         <span class="emp-n">${e.nombre}</span>
-        <span class="emp-m">${e.ruc?('RUC '+e.ruc+(e.dv!=null?'-'+e.dv:'')):'sin RUC'} · ${RENTA[e.regimen_renta]||e.regimen_renta||'—'}${e.activa?'':' · archivada'}</span>
+        <span class="emp-m">${e.ruc?('RUC '+e.ruc+(e.dv!=null?'-'+e.dv:'')):'sin RUC'} · ${RENTA[e.regimen_renta]||e.regimen_renta||'—'}${e.activa?'':' · archivada'}${e.encargado?' · 👤 '+e.encargado:(esAdmin?' · <span style="color:#b45309">sin encargado</span>':'')}</span>
       </button>
+      ${esAdmin?`<button class="emp-eq" data-eq="${e.slug}" title="Equipo a cargo de este cliente">👥</button>
       <button class="emp-ed" data-ed="${e.slug}" title="Editar ficha">✎</button>
-      <button class="emp-del" data-del="${e.slug}" title="Eliminar esta empresa y su base">🗑</button>
+      <button class="emp-del" data-del="${e.slug}" title="Eliminar esta empresa y su base">🗑</button>`:""}
     </div>`).join("");
   const v = (k,d)=> ed && ed[k]!=null ? ed[k] : (d||"");
   const opt = (val,txt,sel)=>`<option value="${val}"${sel===val?' selected':''}>${txt}</option>`;
@@ -741,18 +743,18 @@ async function pantallaEmpresas(msg, editar){
     <p>${ed?"Datos del cliente "+ed.nombre:"Cada cliente del estudio tiene su contabilidad separada."}</p>
     <div class="err" id="err" style="${msg?'display:block':''}">${msg||""}</div>
     ${ed?"":'<div id="avisos-banner"></div>'}
-    ${ed?"":`<div class="estudio-acc">
+    ${ed||!esAdmin?"":`<div class="estudio-acc">
       ${lista.length?'<button class="gh" id="ver-tablero">📊 Tablero del estudio</button><button class="gh" id="ver-checklist">✅ Checklist mensual</button><button class="gh" id="ver-honorarios">💰 Honorarios</button>':""}
       <button class="gh" id="cfg-avisos">🔔 Recordatorios por email</button>
       <button class="gh" id="act-padron">🔄 Actualizar padrón RUC</button>
     </div>
     <div class="muted" id="padron-estado" style="font-size:12px;margin:4px 0"></div>`}
-    ${ed?"":`<div class="emp-list">${filas||'<p class="muted">Todavía no hay empresas cargadas.</p>'}</div>`}
-    <form id="emp-new">
+    ${ed?"":`<div class="emp-list">${filas||`<p class="muted">${esAdmin?'Todavía no hay empresas cargadas.':'Todavía no te asignaron ningún cliente. Pedile al administrador que te asigne.'}</p>`}</div>`}
+    ${(esAdmin||ed)?`<form id="emp-new">
       <label for="en-nom">${ed?"Razón social":"Nueva empresa"}</label>
-      <input id="en-nom" placeholder="Razón social del cliente" autocomplete="off" value="${v("nombre").replace(/"/g,'&quot;')}">
+      <input id="en-nom" placeholder="Razón social del cliente" autocomplete="off" value="${v("nombre").replace(/"/g,"&quot;")}">
       <label for="en-ruc">RUC <span class="muted">(el sistema completa el DV y la razón social)</span></label>
-      <input id="en-ruc" placeholder="80012345" autocomplete="off" value="${v("ruc")}${ed&&ed.dv!=null?'-'+ed.dv:''}">
+      <input id="en-ruc" placeholder="80012345" autocomplete="off" value="${v("ruc")}${ed&&ed.dv!=null?"-"+ed.dv:""}">
       <div class="muted" id="en-ruc-hint" style="font-size:12px;margin:-2px 0 6px"></div>
       <label>Tipo de contribuyente</label>${selPersona}
       <label>Régimen de renta</label>${selRenta}
@@ -760,9 +762,9 @@ async function pantallaEmpresas(msg, editar){
       <label for="en-mc">Mes de cierre</label>
       <input id="en-mc" type="number" min="1" max="12" value="${v("mes_cierre",12)}">
       <label for="en-ac">Actividad económica <span class="muted">(opcional)</span></label>
-      <input id="en-ac" autocomplete="off" value="${v("actividad").replace(/"/g,'&quot;')}">
+      <input id="en-ac" autocomplete="off" value="${v("actividad").replace(/"/g,"&quot;")}">
       <button class="act" type="submit">${ed?"Guardar cambios":"Crear empresa"}</button>
-    </form>
+    </form>`:""}
     <div class="login-foot">${ed?'<a href="#" id="emp-cancel">← Cancelar</a>':(EMPRESA?'<a href="#" id="emp-cancel">← Volver</a>':'')}</div>`);
   document.querySelectorAll(".emp-row").forEach(b=>b.onclick=()=>{
     setEmpresa(b.dataset.slug);
@@ -802,7 +804,11 @@ async function pantallaEmpresas(msg, editar){
   if(ap) ap.onclick = ()=>confirmar(
     "Descargar el padrón de la DNIT (~2 millones de contribuyentes, unos minutos y ~300 MB en la base). ¿Seguir?",
     "Sí, actualizar", actualizarPadron);
+  document.querySelectorAll(".emp-eq").forEach(b=>b.onclick=()=>pantallaEquipo(b.dataset.eq));
+  const cx0 = document.getElementById("emp-cancel");
+  if(cx0) cx0.onclick = (e)=>{ e.preventDefault(); ed ? pantallaEmpresas() : arrancar(); };
   const rucInp = document.getElementById("en-ruc"), rucHint = document.getElementById("en-ruc-hint");
+  if(!rucInp) return;   // no admin / sin formulario de alta
   rucInp.onblur = async ()=>{
     const raw = rucInp.value.trim().replace(/[^\d-]/g,"");
     if(!raw){ rucHint.textContent=""; return; }
@@ -843,6 +849,62 @@ async function pantallaEmpresas(msg, editar){
       }
     }catch(err){ pantallaEmpresas(String(err.message||err).replace(/^\d+\s*/,""), ed?ed.slug:undefined); }
   };
+}
+async function pantallaEquipo(slug){
+  let data, emp;
+  try{
+    [data, emp] = await Promise.all([
+      api("/empresas/"+encodeURIComponent(slug)+"/equipo"),
+      api("/empresas").then(l=>l.find(e=>e.slug===slug))]);
+  }catch(e){ return pantallaEmpresas(String(e.message||e).replace(/^\d+\s*/,"")); }
+  const asignados = new Set(data.equipo.map(m=>m.usuario));
+  const libres = (data.usuarios||[]).filter(u=>u.activo && !asignados.has(u.usuario));
+  const filas = data.equipo.map(m=>`<tr>
+    <td><strong>${m.nombre}</strong> <span class="muted">${m.usuario}</span></td>
+    <td class="r"><label style="font-weight:400"><input type="checkbox" class="eq-enc" data-u="${m.usuario}" ${m.encargado?"checked":""}> encargado</label></td>
+    <td class="r"><button class="gh eq-del" data-u="${m.usuario}">quitar</button></td>
+  </tr>`).join("");
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>Equipo · ${emp?emp.nombre:slug}</h1>
+    <p>Quién puede ver y trabajar la contabilidad de este cliente. El ADMIN siempre ve todo.</p>
+    <div class="err" id="err" style="display:none"></div>
+    <div style="overflow-x:auto"><table class="tbl-estudio">
+      <thead><tr><th>Persona</th><th class="r">Rol en el cliente</th><th></th></tr></thead>
+      <tbody>${filas||'<tr><td colspan="3" class="muted">Nadie asignado todavía.</td></tr>'}</tbody>
+    </table></div>
+    <div style="margin:12px 0 4px"><label for="eq-add">Asignar persona</label>
+      <select id="eq-add" style="min-width:200px">
+        <option value="">— elegí —</option>
+        ${libres.map(u=>`<option value="${u.usuario}">${u.nombre} (${u.rol})</option>`).join("")}
+      </select>
+      <label style="font-weight:400;margin-left:8px"><input type="checkbox" id="eq-add-enc"> como encargado</label>
+      <button class="act" id="eq-add-btn" style="padding:6px 12px;margin-left:8px">Asignar</button></div>
+    <div class="login-foot"><a href="#" id="eq-volver">← Volver a empresas</a></div>`);
+  document.getElementById("eq-volver").onclick = (e)=>{ e.preventDefault(); pantallaEmpresas(); };
+  document.getElementById("eq-add-btn").onclick = async ()=>{
+    const u = document.getElementById("eq-add").value;
+    if(!u){ showErr("Elegí una persona."); return; }
+    try{
+      await apiJson("/empresas/"+encodeURIComponent(slug)+"/equipo",
+        {usuario:u, encargado:document.getElementById("eq-add-enc").checked});
+      pantallaEquipo(slug);
+    }catch(e){ showErr(e); }
+  };
+  document.querySelectorAll(".eq-enc").forEach(c=>c.onchange=async ()=>{
+    try{
+      await apiJson("/empresas/"+encodeURIComponent(slug)+"/equipo",
+        {usuario:c.dataset.u, encargado:c.checked});
+      pantallaEquipo(slug);
+    }catch(e){ showErr(e); pantallaEquipo(slug); }
+  });
+  document.querySelectorAll(".eq-del").forEach(b=>b.onclick=async ()=>{
+    try{
+      await api("/empresas/"+encodeURIComponent(slug)+"/equipo/"+encodeURIComponent(b.dataset.u),
+        {method:"DELETE"});
+      pantallaEquipo(slug);
+    }catch(e){ showErr(e); }
+  });
 }
 async function actualizarPadron(){
   const est = document.getElementById("padron-estado");
@@ -2247,8 +2309,11 @@ async function viewUsuarios(view){
     view.innerHTML = '<div class="panel"><p class="muted">Solo un usuario ADMIN puede gestionar accesos.</p></div>';
     return;
   }
-  const [usuarios, roles] = await Promise.all([api("/usuarios"), api("/roles").catch(()=>({}))]);
+  const [usuarios, roles, empresas] = await Promise.all([
+    api("/usuarios"), api("/roles").catch(()=>({})), api("/empresas").catch(()=>[])]);
   const ROLES = Object.keys(roles).length ? Object.keys(roles) : Object.keys(ROL_DESC);
+  const clientesDe = u => empresas.filter(e=>(e.equipo||[]).some(m=>m.usuario===u))
+    .map(e=>(e.encargado_usuario===u?"★ ":"")+e.nombre);
   const selRol = (id,actual)=>`<select data-rol="${id}">${ROLES.map(r=>`<option value="${r}"${r===actual?' selected':''}>${r}</option>`).join("")}</select>`;
   view.innerHTML = `
     <div class="cta"><h2><span>Usuarios y accesos</span></h2>
@@ -2256,6 +2321,7 @@ async function viewUsuarios(view){
     <div class="panel"><h2>Usuarios (${usuarios.length})</h2>` + tbl(
       [{t:"Usuario",k:"usuario"},{t:"Nombre",k:"nombre"},{t:"Email",f:u=>u.email||"—"},
        {t:"Rol",f:u=>u.usuario===USR.usuario?`<b>${u.rol}</b>`:selRol(u.id,u.rol)},
+       {t:"Clientes",f:u=>{const c=clientesDe(u.usuario); return u.rol==="ADMIN"?'<span class="muted">todos</span>':(c.length?c.join(", "):'<span class="muted">—</span>');}},
        {t:"Estado",f:u=>u.activo?'<span class="ok">activo</span>':'<span class="muted">inactivo</span>'},
        {t:"",f:u=>u.usuario===USR.usuario?'<span class="muted">tu cuenta</span>':
          `<button class="gh" data-clave="${u.id}">clave</button>
@@ -2543,7 +2609,12 @@ async function arrancar(){
   if(CFG.multiempresa){
     let lista = [];
     try{ lista = await api("/empresas"); }catch(e){}
-    const activa = lista.find(e=>e.slug===EMPRESA && e.activa);
+    let activa = lista.find(e=>e.slug===EMPRESA && e.activa);
+    // no-admin con un solo cliente: entrar directo
+    if(!activa && USR && USR.rol!=="ADMIN"){
+      const solo = lista.filter(e=>e.activa);
+      if(solo.length===1){ activa = solo[0]; setEmpresa(activa.slug); }
+    }
     if(!activa){ if(EMPRESA) setEmpresa(null); return pantallaEmpresas(); }
     EMP_NOMBRE = activa.nombre;
     try{ CFG = Object.assign(CFG, await api("/config/publico")); }catch(e){}

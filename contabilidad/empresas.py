@@ -82,9 +82,78 @@ def _normalizar_ficha(datos: dict) -> dict:
     return out
 
 
-def listar(con_control) -> list[dict]:
-    return [dict(r) for r in con_control.execute(
-        f"SELECT {_COLS} FROM empresa ORDER BY activa DESC, nombre")]
+def _equipos(con_control) -> dict[str, list[dict]]:
+    """{slug: [{usuario, nombre, encargado}]} para todas las empresas, en 1 consulta."""
+    out: dict[str, list[dict]] = {}
+    for r in con_control.execute(
+            "SELECT eu.empresa_slug, eu.usuario, eu.encargado, u.nombre "
+            "FROM empresa_usuario eu LEFT JOIN usuario u ON u.usuario = eu.usuario "
+            "ORDER BY eu.encargado DESC, eu.usuario"):
+        out.setdefault(r["empresa_slug"], []).append(
+            {"usuario": r["usuario"], "nombre": r["nombre"] or r["usuario"],
+             "encargado": bool(r["encargado"])})
+    return out
+
+
+def listar(con_control, *, usuario: str | None = None, solo_asignadas: bool = False) -> list[dict]:
+    sql = f"SELECT {_COLS} FROM empresa"
+    params: list = []
+    if solo_asignadas:
+        sql += (" WHERE slug IN (SELECT empresa_slug FROM empresa_usuario WHERE usuario = ?)")
+        params.append(usuario or "")
+    sql += " ORDER BY activa DESC, nombre"
+    filas = [dict(r) for r in con_control.execute(sql, params)]
+    equipos = _equipos(con_control)
+    for e in filas:
+        eq = equipos.get(e["slug"], [])
+        e["equipo"] = eq
+        enc = next((m for m in eq if m["encargado"]), None)
+        e["encargado"] = enc["nombre"] if enc else None
+        e["encargado_usuario"] = enc["usuario"] if enc else None
+    return filas
+
+
+def equipo(con_control, slug: str) -> list[dict]:
+    return _equipos(con_control).get(slug, [])
+
+
+def puede_ver(con_control, slug: str, usuario: str | None, rol: str | None) -> bool:
+    if (rol or "").upper() == "ADMIN":
+        return True
+    if not usuario:
+        return True   # seguridad desactivada
+    return con_control.execute(
+        "SELECT 1 FROM empresa_usuario WHERE empresa_slug = ? AND usuario = ?",
+        (slug, usuario)).fetchone() is not None
+
+
+def asignar(con_control, slug: str, usuario: str, *, encargado: bool = False,
+            actor: str = "sistema") -> None:
+    if not existe(con_control, slug):
+        raise ErrorEmpresa("La empresa no existe")
+    if con_control.execute("SELECT 1 FROM usuario WHERE usuario = ?", (usuario,)).fetchone() is None:
+        raise ErrorEmpresa(f"El usuario '{usuario}' no existe")
+    ya = con_control.execute(
+        "SELECT 1 FROM empresa_usuario WHERE empresa_slug = ? AND usuario = ?", (slug, usuario)).fetchone()
+    if ya:
+        con_control.execute("UPDATE empresa_usuario SET encargado = ? WHERE empresa_slug = ? AND usuario = ?",
+                            (int(encargado), slug, usuario))
+    else:
+        con_control.execute("INSERT INTO empresa_usuario (empresa_slug, usuario, encargado) VALUES (?, ?, ?)",
+                            (slug, usuario, int(encargado)))
+    if encargado:   # un solo encargado principal por cliente
+        con_control.execute("UPDATE empresa_usuario SET encargado = 0 "
+                            "WHERE empresa_slug = ? AND usuario <> ?", (slug, usuario))
+    auditar(con_control, "asignar", "empresa", slug,
+            f"{usuario}{' (encargado)' if encargado else ''}", actor)
+    con_control.commit()
+
+
+def desasignar(con_control, slug: str, usuario: str, actor: str = "sistema") -> None:
+    con_control.execute("DELETE FROM empresa_usuario WHERE empresa_slug = ? AND usuario = ?",
+                        (slug, usuario))
+    auditar(con_control, "desasignar", "empresa", slug, usuario, actor)
+    con_control.commit()
 
 
 def obtener(con_control, slug: str):
@@ -119,7 +188,8 @@ def _sembrar_base(slug: str, ficha: dict, plan_base: bool) -> None:
 
 
 def crear(con_control, nombre: str, ruc: str | None = None, *,
-          ficha: dict | None = None, plan_base: bool = True, usuario: str = "sistema") -> dict:
+          ficha: dict | None = None, plan_base: bool = True, encargado: str | None = None,
+          usuario: str = "sistema") -> dict:
     datos = dict(ficha or {})
     datos.setdefault("nombre", nombre)
     if ruc is not None and "ruc" not in datos:
@@ -144,6 +214,11 @@ def crear(con_control, nombre: str, ruc: str | None = None, *,
     _sembrar_base(slug, f, plan_base)
     auditar(con_control, "crear", "empresa", cur.lastrowid, f"{f['nombre']} ({slug})", usuario)
     con_control.commit()
+    if encargado:
+        try:
+            asignar(con_control, slug, encargado, encargado=True, actor=usuario)
+        except ErrorEmpresa:
+            pass
     return dict(obtener(con_control, slug))
 
 
@@ -200,6 +275,7 @@ def eliminar(con_control, slug: str, usuario: str = "sistema") -> None:
     if not existe(con_control, slug):
         raise ErrorEmpresa("La empresa no existe")
     eliminar_base_empresa(slug)
+    con_control.execute("DELETE FROM empresa_usuario WHERE empresa_slug = ?", (slug,))
     con_control.execute("DELETE FROM empresa WHERE slug = ?", (slug,))
     auditar(con_control, "eliminar", "empresa", slug, None, usuario)
     con_control.commit()
