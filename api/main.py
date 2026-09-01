@@ -130,6 +130,10 @@ _PERMISOS_RUTA = [
     ("POST", r"/estudio/", "*"),
     ("GET", r"/honorarios($|/)", "*"),
     ("GET", r"/empresas/[^/]+/equipo$", "*"),
+    # los operadores pueden crear un cliente y tomar uno libre (queda bloqueado
+    # para los demás); reasignar sigue siendo solo del ADMIN
+    ("POST", r"/empresas/[^/]+/reclamar$", "cliente.tomar"),
+    ("POST", r"/empresas$", "cliente.tomar"),
 ]
 _ABIERTAS = ("/ui", "/docs", "/openapi.json", "/redoc", "/auth/login", "/",
              "/favicon.ico", "/config/publico", "/version",
@@ -974,10 +978,39 @@ def empresas_listar():
 def empresas_crear(e: EmpresaIn):
     con = db_control()
     try:
+        usuario, rol = _ctx_usuario()
         ficha = e.model_dump(exclude={"plan_base", "encargado"}, exclude_none=True)
-        actor = USUARIO_ACTUAL.get() or "sistema"
+        actor = usuario or "sistema"
+        # un operador que crea un cliente queda como encargado de ese cliente;
+        # el ADMIN puede indicar otro encargado (o ninguno)
+        encargado = e.encargado if rol == "ADMIN" else actor
         r = empresas_mod.crear(con, e.nombre, ficha=ficha, plan_base=e.plan_base,
-                               encargado=e.encargado, usuario=actor)
+                               encargado=encargado, usuario=actor)
+        _SLUGS_CACHE["t"] = 0.0
+        return r
+    except ErrorEmpresa as ex:
+        raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.get("/empresas/disponibles")
+def empresas_disponibles():
+    con = db_control()
+    try:
+        return empresas_mod.disponibles(con)
+    finally:
+        con.close()
+
+
+@app.post("/empresas/{slug}/reclamar", status_code=201)
+def empresa_reclamar(slug: str):
+    con = db_control()
+    try:
+        usuario, _ = _ctx_usuario()
+        if not usuario:
+            raise HTTPException(400, "No hay un usuario en sesión")
+        r = empresas_mod.reclamar(con, slug, usuario, actor=usuario)
         _SLUGS_CACHE["t"] = 0.0
         return r
     except ErrorEmpresa as ex:

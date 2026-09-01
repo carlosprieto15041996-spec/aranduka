@@ -122,6 +122,53 @@ def test_asignacion_de_clientes_por_usuario(control):
     assert not empresas.puede_ver(control, a["slug"], "juan", "CONTADOR")
 
 
+def test_operador_toma_cliente_libre(control):
+    from contabilidad import seguridad
+    seguridad.crear_usuario(control, "juan", "Juan", "clave-larga-123", rol="CONTADOR", actor="setup")
+    seguridad.crear_usuario(control, "ana", "Ana", "clave-larga-123", rol="CONTADOR", actor="setup")
+    control.commit()
+    a = empresas.crear(control, "Cliente A")
+    b = empresas.crear(control, "Cliente B")
+
+    # ambos aparecen en el pool libre
+    assert sorted(e["slug"] for e in empresas.disponibles(control)) == sorted([a["slug"], b["slug"]])
+
+    empresas.reclamar(control, a["slug"], "juan")
+    # A sale del pool; juan queda de encargado
+    assert [e["slug"] for e in empresas.disponibles(control)] == [b["slug"]]
+    la = next(e for e in empresas.listar(control) if e["slug"] == a["slug"])
+    assert la["encargado_usuario"] == "juan"
+    assert [e["slug"] for e in empresas.listar(control, usuario="juan", solo_asignadas=True)] == [a["slug"]]
+
+    # ana no puede robarlo
+    with pytest.raises(empresas.ErrorEmpresa):
+        empresas.reclamar(control, a["slug"], "ana")
+    # pero juan re-reclamando es no-op
+    empresas.reclamar(control, a["slug"], "juan")
+
+
+def test_operador_crea_cliente_y_queda_de_encargado(control, monkeypatch):
+    monkeypatch.setenv("ARANDUKA_SEGURIDAD_ACTIVA", "1")
+    from contabilidad import seguridad
+    seguridad.crear_primer_admin(control, "admin", "Jefa", "clave-larga-123")
+    seguridad.crear_usuario(control, "juan", "Juan", "clave-larga-123", rol="CONTADOR", actor="admin")
+    control.commit()
+
+    from fastapi.testclient import TestClient
+    from api import main
+    with TestClient(main.app) as cli:
+        tok = cli.post("/auth/login", json={"usuario": "juan", "clave": "clave-larga-123"}).json()["token"]
+        h = {"Authorization": f"Bearer {tok}"}
+        r = cli.post("/empresas", headers=h, json={"nombre": "Panadería Juan", "plan_base": False})
+        assert r.status_code == 201
+        slug = r.json()["slug"]
+        # queda asignado a juan y solo él lo ve
+        assert [e["slug"] for e in cli.get("/empresas", headers=h).json()] == [slug]
+        assert cli.get("/empresas", headers=h).json()[0]["encargado_usuario"] == "juan"
+        # reasignar el equipo sigue siendo solo del ADMIN
+        assert cli.post(f"/empresas/{slug}/equipo", headers=h, json={"usuario": "admin"}).status_code == 403
+
+
 def test_middleware_bloquea_cliente_no_asignado(control, monkeypatch):
     monkeypatch.setenv("ARANDUKA_SEGURIDAD_ACTIVA", "1")
     from contabilidad import seguridad

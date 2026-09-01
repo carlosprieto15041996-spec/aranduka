@@ -117,6 +117,32 @@ def equipo(con_control, slug: str) -> list[dict]:
     return _equipos(con_control).get(slug, [])
 
 
+def disponibles(con_control) -> list[dict]:
+    """Clientes activos que todavía no tomó ningún operador (pool libre)."""
+    filas = [dict(r) for r in con_control.execute(
+        f"SELECT {_COLS} FROM empresa WHERE activa = 1 AND slug NOT IN "
+        "(SELECT empresa_slug FROM empresa_usuario) ORDER BY nombre")]
+    for e in filas:
+        e["equipo"] = []
+        e["encargado"] = e["encargado_usuario"] = None
+    return filas
+
+
+def reclamar(con_control, slug: str, usuario: str, actor: str = "sistema") -> dict:
+    """Un operador se asigna a sí mismo un cliente libre. Falla si ya lo tomó otro."""
+    if not existe(con_control, slug):
+        raise ErrorEmpresa("La empresa no existe")
+    eq = con_control.execute(
+        "SELECT usuario FROM empresa_usuario WHERE empresa_slug = ?", (slug,)).fetchall()
+    if eq:
+        if any(r["usuario"] == usuario for r in eq):
+            return dict(obtener(con_control, slug))
+        nombres = ", ".join(r["usuario"] for r in eq)
+        raise ErrorEmpresa(f"Ese cliente ya lo tomó otro operador ({nombres}). Pedile al administrador si necesitás acceso.")
+    asignar(con_control, slug, usuario, encargado=True, actor=actor)
+    return dict(obtener(con_control, slug))
+
+
 def puede_ver(con_control, slug: str, usuario: str | None, rol: str | None) -> bool:
     if (rol or "").upper() == "ADMIN":
         return True

@@ -718,12 +718,14 @@ function panelAvisos(){
 let EMP_NOMBRE = null;
 async function pantallaEmpresas(msg, editar){
   if(typeof msg !== "string") msg = "";
-  let lista = [];
-  try{ lista = await api("/empresas"); }catch(e){ lista = []; }
-  const ed = (typeof editar === "string") ? lista.find(e=>e.slug===editar) : null;
   const esAdmin = !USR || USR.rol === "ADMIN";
+  let lista = [], libres = [];
+  try{ lista = await api("/empresas"); }catch(e){ lista = []; }
+  if(!esAdmin){ try{ libres = await api("/empresas/disponibles"); }catch(e){} }
+  const ed = (typeof editar === "string") ? lista.find(e=>e.slug===editar) : null;
   const RENTA = {ire_general:"IRE general", ire_simple:"IRE SIMPLE", resimple:"RESIMPLE", irp:"IRP (persona física)", ninguno:"sin renta"};
-  const filas = lista.map(e=>`<div class="emp-item" data-buscar="${((e.nombre||'')+' '+(e.ruc||'')+' '+(e.encargado||'')).toLowerCase().replace(/"/g,'')}">
+  const buscTxt = e=>((e.nombre||'')+' '+(e.ruc||'')+' '+(e.encargado||'')).toLowerCase().replace(/"/g,'');
+  const filas = lista.map(e=>`<div class="emp-item" data-buscar="${buscTxt(e)}">
       <button class="emp-row${e.slug===EMPRESA?' on':''}" data-slug="${e.slug}" ${e.activa?'':'data-off'}>
         <span class="emp-n">${e.nombre}</span>
         <span class="emp-m">${e.ruc?('RUC '+e.ruc+(e.dv!=null?'-'+e.dv:'')):'sin RUC'} · ${RENTA[e.regimen_renta]||e.regimen_renta||'—'}${e.activa?'':' · archivada'}${e.encargado?' · 👤 '+e.encargado:(esAdmin?' · <span style="color:#b45309">sin encargado</span>':'')}</span>
@@ -731,6 +733,13 @@ async function pantallaEmpresas(msg, editar){
       ${esAdmin?`<button class="emp-eq" data-eq="${e.slug}" title="Equipo a cargo de este cliente">👥</button>
       <button class="emp-ed" data-ed="${e.slug}" title="Editar ficha">✎</button>
       <button class="emp-del" data-del="${e.slug}" title="Eliminar esta empresa y su base">🗑</button>`:""}
+    </div>`).join("");
+  const filasLibres = libres.map(e=>`<div class="emp-item" data-buscar="${buscTxt(e)}">
+      <span class="emp-row" style="cursor:default">
+        <span class="emp-n">${e.nombre}</span>
+        <span class="emp-m">${e.ruc?('RUC '+e.ruc+(e.dv!=null?'-'+e.dv:'')):'sin RUC'} · ${RENTA[e.regimen_renta]||e.regimen_renta||'—'}</span>
+      </span>
+      <button class="gh emp-tomar" data-tomar="${e.slug}">Tomar este cliente</button>
     </div>`).join("");
   const v = (k,d)=> ed && ed[k]!=null ? ed[k] : (d||"");
   const opt = (val,txt,sel)=>`<option value="${val}"${sel===val?' selected':''}>${txt}</option>`;
@@ -749,9 +758,12 @@ async function pantallaEmpresas(msg, editar){
       <button class="gh" id="act-padron">🔄 Actualizar padrón RUC</button>
     </div>
     <div class="muted" id="padron-estado" style="font-size:12px;margin:4px 0"></div>`}
-    ${ed||lista.length<=6?"":'<input id="emp-buscar" placeholder="Buscar cliente por nombre o RUC…" autocomplete="off" style="width:100%;margin:4px 0 6px">'}
-    ${ed?"":`<div class="emp-list">${filas||`<p class="muted">${esAdmin?'Todavía no hay empresas cargadas.':'Todavía no te asignaron ningún cliente. Pedile al administrador que te asigne.'}</p>`}<p class="muted" id="emp-nada" style="display:none">Ningún cliente coincide con la búsqueda.</p></div>`}
-    ${(esAdmin||ed)?`<form id="emp-new">
+    ${ed||(lista.length+libres.length)<=6?"":'<input id="emp-buscar" placeholder="Buscar cliente por nombre o RUC…" autocomplete="off" style="width:100%;margin:4px 0 6px">'}
+    ${ed?"":`<div class="emp-list">${filas||`<p class="muted">${esAdmin?'Todavía no hay empresas cargadas.':'Todavía no tomaste ningún cliente.'}</p>`}<p class="muted" id="emp-nada" style="display:none">Ningún cliente coincide con la búsqueda.</p></div>`}
+    ${ed||esAdmin||!libres.length?"":`<h3 style="margin:16px 0 6px;font-size:14px">Clientes sin asignar (${libres.length})</h3>
+      <p class="muted" style="margin:0 0 6px;font-size:12px">Tomá un cliente y queda tuyo — los demás operadores no lo van a ver.</p>
+      <div class="emp-list">${filasLibres}</div>`}
+    ${`<form id="emp-new">
       <label for="en-nom">${ed?"Razón social":"Nueva empresa"}</label>
       <input id="en-nom" placeholder="Razón social del cliente" autocomplete="off" value="${v("nombre").replace(/"/g,"&quot;")}">
       <label for="en-ruc">RUC <span class="muted">(el sistema completa el DV y la razón social)</span></label>
@@ -765,7 +777,7 @@ async function pantallaEmpresas(msg, editar){
       <label for="en-ac">Actividad económica <span class="muted">(opcional)</span></label>
       <input id="en-ac" autocomplete="off" value="${v("actividad").replace(/"/g,"&quot;")}">
       <button class="act" type="submit">${ed?"Guardar cambios":"Crear empresa"}</button>
-    </form>`:""}
+    </form>`}
     <div class="login-foot">${ed?'<a href="#" id="emp-cancel">← Cancelar</a>':(EMPRESA?'<a href="#" id="emp-cancel">← Volver</a>':'')}</div>`);
   document.querySelectorAll(".emp-row").forEach(b=>b.onclick=()=>{
     setEmpresa(b.dataset.slug);
@@ -773,6 +785,16 @@ async function pantallaEmpresas(msg, editar){
     arrancar();
   });
   document.querySelectorAll(".emp-ed").forEach(b=>b.onclick=()=>pantallaEmpresas("", b.dataset.ed));
+  document.querySelectorAll(".emp-tomar").forEach(b=>b.onclick=()=>{
+    const slug = b.dataset.tomar, nom = b.parentElement.querySelector(".emp-n").textContent;
+    confirmar(`Tomar el cliente "${nom}"? Queda asignado a tu usuario y los demás operadores no lo van a ver.`,
+      "Sí, tomarlo", async ()=>{
+        try{
+          const e = await apiJson("/empresas/"+encodeURIComponent(slug)+"/reclamar", {});
+          setEmpresa(e.slug); EMP_NOMBRE = e.nombre; arrancar();
+        }catch(err){ pantallaEmpresas(String(err.message||err).replace(/^\d+\s*/,"")); }
+      });
+  });
   document.querySelectorAll(".emp-del").forEach(b=>b.onclick=()=>{
     const slug = b.dataset.del;
     confirmar(`¿Eliminar la empresa "${slug}" y TODA su contabilidad? No se puede deshacer.`,
