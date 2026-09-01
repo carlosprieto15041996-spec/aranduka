@@ -1727,7 +1727,8 @@ async def factura_ocr(archivo: UploadFile = File(...)):
     try:
         _ocr_key = (os.environ.get("ARANDUKA_OCR_API_KEY") or os.environ.get("ANTHROPIC_API_KEY") or "")
         if _ocr_key and config.get(con, "ocr_ia_activo", "1") == "1":
-            ocr_mod.configurar_vision(_ocr_key, config.get(con, "ocr_ia_modelo", "claude-sonnet-5"))
+            ocr_mod.configurar_vision(_ocr_key, config.get(con, "ocr_ia_modelo", "claude-sonnet-5"),
+                                      os.environ.get("ARANDUKA_OCR_WORKSPACE", ""))
         else:
             ocr_mod.configurar_vision("")
         try:

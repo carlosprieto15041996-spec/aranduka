@@ -28,12 +28,15 @@ IVA_10, IVA_5 = 0.10, 0.05
 # modelo de visión (Anthropic) para facturas manuscritas / de talonario preimpreso
 _VISION_KEY: str | None = None
 _VISION_MODELO = "claude-sonnet-5"
+_VISION_WORKSPACE: str | None = None   # solo hace falta para claves ligadas a la identidad
 
 
-def configurar_vision(api_key: str | None, modelo: str | None = None) -> None:
+def configurar_vision(api_key: str | None, modelo: str | None = None,
+                      workspace: str | None = None) -> None:
     """Activa la lectura con modelo de visión. `api_key` vacío la desactiva."""
-    global _VISION_KEY, _VISION_MODELO
+    global _VISION_KEY, _VISION_MODELO, _VISION_WORKSPACE
     _VISION_KEY = (api_key or "").strip() or None
+    _VISION_WORKSPACE = (workspace or "").strip() or None
     if modelo:
         _VISION_MODELO = modelo
 
@@ -169,7 +172,8 @@ def _vision_campos(ruta: str) -> dict:
     bloque = {"type": tipo_bloque,
               "source": {"type": "base64", "media_type": media, "data": b64}}
 
-    cli = anthropic.Anthropic(api_key=_VISION_KEY)
+    _hdrs = {"anthropic-workspace-id": _VISION_WORKSPACE} if _VISION_WORKSPACE else None
+    cli = anthropic.Anthropic(api_key=_VISION_KEY, default_headers=_hdrs)
     msg = cli.messages.create(
         model=_VISION_MODELO, max_tokens=2000,
         messages=[{"role": "user", "content": [bloque, {"type": "text", "text": _PROMPT_VISION}]}],
