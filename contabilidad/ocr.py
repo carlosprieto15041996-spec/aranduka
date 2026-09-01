@@ -306,20 +306,27 @@ def extraer(ruta: str) -> dict:
         if mejor["motor"]:
             return mejor
         raise
+    corrio = False
     for ext in motores:
         try:
             txt = ext.texto(ruta)
         except Exception as e:  # noqa: BLE001
             err = e
             continue
+        corrio = True
         campos = parsear_texto(txt)
         r = {"texto": txt, "campos": campos, "motor": type(ext).__name__}
         if campos.get("confianza", 0) >= 0.4:
             return r
-        if campos.get("confianza", 0) > mejor["campos"].get("confianza", 0):
+        if mejor["motor"] is None or campos.get("confianza", 0) >= mejor["campos"].get("confianza", 0):
             mejor = r
     if mejor["motor"]:
         return mejor
+    if corrio:
+        # el motor corrió pero no sacó datos útiles: foto borrosa / mala calidad
+        raise ErrorOCR("No se pudieron leer los datos de la foto (imagen borrosa, "
+                       "de baja resolución o mal encuadrada). Cargá la factura a mano, "
+                       "o activá la lectura con IA (variable ARANDUKA_OCR_API_KEY).")
     raise ErrorOCR(f"No se pudo leer el archivo: {err or 'formato no reconocido'}")
 
 
