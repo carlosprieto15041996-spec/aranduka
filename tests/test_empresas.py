@@ -64,9 +64,21 @@ def test_empresas_aisladas(control):
 
 
 def test_slug_no_colisiona(control):
-    a = empresas.crear(control, "Panadería")
-    b = empresas.crear(control, "Panadería")
+    # dos clientes con el mismo nombre pero distinto RUC: slug distinto
+    a = empresas.crear(control, "Panadería", "80069090-7")
+    b = empresas.crear(control, "Panadería", "80012345-0")
     assert a["slug"] != b["slug"] and b["slug"].startswith("panaderia")
+
+
+def test_no_duplica_cliente(control):
+    empresas.crear(control, "Comercial Sur SA", "80069090-7")
+    # mismo RUC -> rechazado
+    with pytest.raises(empresas.ErrorEmpresa):
+        empresas.crear(control, "Comercial Sur", "80069090-7")
+    # mismo nombre sin RUC -> rechazado
+    empresas.crear(control, "Kiosco Doña Ana")
+    with pytest.raises(empresas.ErrorEmpresa):
+        empresas.crear(control, "kiosco doña ana")
 
 
 def test_login_funciona_con_empresas_cargadas(control, monkeypatch):

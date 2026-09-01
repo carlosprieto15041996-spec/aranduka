@@ -225,6 +225,20 @@ def crear(con_control, nombre: str, ruc: str | None = None, *,
     if not f.get("nombre"):
         raise ErrorEmpresa("El nombre de la empresa es obligatorio")
 
+    # evitar clientes duplicados: mismo RUC, o mismo nombre sin RUC
+    if f.get("ruc"):
+        dup = con_control.execute("SELECT nombre FROM empresa WHERE ruc = ?", (f["ruc"],)).fetchone()
+        if dup:
+            raise ErrorEmpresa(
+                f"Ya existe un cliente con el RUC {f['ruc']}: «{dup['nombre']}». "
+                "Buscalo en la lista de clientes o pedile al administrador que te lo asigne.")
+    else:
+        dup = con_control.execute("SELECT 1 FROM empresa WHERE lower(nombre) = lower(?)",
+                                  (f["nombre"],)).fetchone()
+        if dup:
+            raise ErrorEmpresa(f"Ya existe un cliente llamado «{f['nombre']}». "
+                               "Buscalo en la lista o cargale el RUC para diferenciarlo.")
+
     slug = base = slugificar(f["nombre"])
     n = 2
     while existe(con_control, slug):
