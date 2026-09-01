@@ -723,7 +723,7 @@ async function pantallaEmpresas(msg, editar){
   const ed = (typeof editar === "string") ? lista.find(e=>e.slug===editar) : null;
   const esAdmin = !USR || USR.rol === "ADMIN";
   const RENTA = {ire_general:"IRE general", ire_simple:"IRE SIMPLE", resimple:"RESIMPLE", irp:"IRP (persona física)", ninguno:"sin renta"};
-  const filas = lista.map(e=>`<div class="emp-item">
+  const filas = lista.map(e=>`<div class="emp-item" data-buscar="${((e.nombre||'')+' '+(e.ruc||'')+' '+(e.encargado||'')).toLowerCase().replace(/"/g,'')}">
       <button class="emp-row${e.slug===EMPRESA?' on':''}" data-slug="${e.slug}" ${e.activa?'':'data-off'}>
         <span class="emp-n">${e.nombre}</span>
         <span class="emp-m">${e.ruc?('RUC '+e.ruc+(e.dv!=null?'-'+e.dv:'')):'sin RUC'} · ${RENTA[e.regimen_renta]||e.regimen_renta||'—'}${e.activa?'':' · archivada'}${e.encargado?' · 👤 '+e.encargado:(esAdmin?' · <span style="color:#b45309">sin encargado</span>':'')}</span>
@@ -749,7 +749,8 @@ async function pantallaEmpresas(msg, editar){
       <button class="gh" id="act-padron">🔄 Actualizar padrón RUC</button>
     </div>
     <div class="muted" id="padron-estado" style="font-size:12px;margin:4px 0"></div>`}
-    ${ed?"":`<div class="emp-list">${filas||`<p class="muted">${esAdmin?'Todavía no hay empresas cargadas.':'Todavía no te asignaron ningún cliente. Pedile al administrador que te asigne.'}</p>`}</div>`}
+    ${ed||lista.length<=6?"":'<input id="emp-buscar" placeholder="Buscar cliente por nombre o RUC…" autocomplete="off" style="width:100%;margin:4px 0 6px">'}
+    ${ed?"":`<div class="emp-list">${filas||`<p class="muted">${esAdmin?'Todavía no hay empresas cargadas.':'Todavía no te asignaron ningún cliente. Pedile al administrador que te asigne.'}</p>`}<p class="muted" id="emp-nada" style="display:none">Ningún cliente coincide con la búsqueda.</p></div>`}
     ${(esAdmin||ed)?`<form id="emp-new">
       <label for="en-nom">${ed?"Razón social":"Nueva empresa"}</label>
       <input id="en-nom" placeholder="Razón social del cliente" autocomplete="off" value="${v("nombre").replace(/"/g,"&quot;")}">
@@ -805,6 +806,18 @@ async function pantallaEmpresas(msg, editar){
     "Descargar el padrón de la DNIT (~2 millones de contribuyentes, unos minutos y ~300 MB en la base). ¿Seguir?",
     "Sí, actualizar", actualizarPadron);
   document.querySelectorAll(".emp-eq").forEach(b=>b.onclick=()=>pantallaEquipo(b.dataset.eq));
+  const buscador = document.getElementById("emp-buscar");
+  if(buscador) buscador.oninput = ()=>{
+    const q = buscador.value.trim().toLowerCase();
+    let visibles = 0;
+    document.querySelectorAll(".emp-item").forEach(it=>{
+      const ok = !q || (it.dataset.buscar||"").includes(q);
+      it.style.display = ok ? "" : "none";
+      if(ok) visibles++;
+    });
+    const nada = document.getElementById("emp-nada");
+    if(nada) nada.style.display = visibles ? "none" : "block";
+  };
   const cx0 = document.getElementById("emp-cancel");
   if(cx0) cx0.onclick = (e)=>{ e.preventDefault(); ed ? pantallaEmpresas() : arrancar(); };
   const rucInp = document.getElementById("en-ruc"), rucHint = document.getElementById("en-ruc-hint");
