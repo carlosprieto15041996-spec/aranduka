@@ -30,15 +30,27 @@ _VISION_KEY: str | None = None
 _VISION_MODELO = "claude-sonnet-5"
 _VISION_WORKSPACE: str | None = None   # solo hace falta para claves ligadas a la identidad
 
+# modelo de visión gratis (Google Gemini)
+_GEMINI_KEY: str | None = None
+_GEMINI_MODELO = "gemini-2.0-flash"
+
 
 def configurar_vision(api_key: str | None, modelo: str | None = None,
                       workspace: str | None = None) -> None:
-    """Activa la lectura con modelo de visión. `api_key` vacío la desactiva."""
+    """Activa la lectura con modelo de visión de Anthropic. `api_key` vacío la desactiva."""
     global _VISION_KEY, _VISION_MODELO, _VISION_WORKSPACE
     _VISION_KEY = (api_key or "").strip() or None
     _VISION_WORKSPACE = (workspace or "").strip() or None
     if modelo:
         _VISION_MODELO = modelo
+
+
+def configurar_gemini(api_key: str | None, modelo: str | None = None) -> None:
+    """Activa la lectura con Google Gemini (tier gratis). `api_key` vacío la desactiva."""
+    global _GEMINI_KEY, _GEMINI_MODELO
+    _GEMINI_KEY = (api_key or "").strip() or None
+    if modelo:
+        _GEMINI_MODELO = modelo
 
 
 class ErrorOCR(Exception):
@@ -185,6 +197,50 @@ def _vision_campos(ruta: str) -> dict:
     return _normalizar_vision(json.loads(m.group(0)))
 
 
+def _bytes_y_media(ruta: str) -> tuple[bytes, str]:
+    ext = os.path.splitext(ruta)[1].lower()
+    media = _MEDIA.get(ext)
+    with open(ruta, "rb") as fh:
+        datos = fh.read()
+    if media is None:
+        import io
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.open(ruta).convert("RGB").save(buf, format="PNG")
+        datos, media = buf.getvalue(), "image/png"
+    return datos, media
+
+
+def _gemini_campos(ruta: str) -> dict:
+    """Lee la factura con Google Gemini (REST, sin SDK)."""
+    import urllib.request
+    datos, media = _bytes_y_media(ruta)
+    b64 = base64.standard_b64encode(datos).decode()
+    url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
+           f"{_GEMINI_MODELO}:generateContent?key={_GEMINI_KEY}")
+    cuerpo = {
+        "contents": [{"parts": [
+            {"inline_data": {"mime_type": media, "data": b64}},
+            {"text": _PROMPT_VISION},
+        ]}],
+        "generationConfig": {"temperature": 0, "responseMimeType": "application/json"},
+    }
+    req = urllib.request.Request(url, data=json.dumps(cuerpo).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        resp = json.loads(urllib.request.urlopen(req, timeout=60).read())
+    except Exception as e:  # noqa: BLE001
+        raise ErrorOCR(f"Gemini: {e}") from e
+    try:
+        txt = resp["candidates"][0]["content"]["parts"][0]["text"]
+    except (KeyError, IndexError) as e:
+        raise ErrorOCR(f"Gemini no devolvió texto: {resp}") from e
+    m = re.search(r"\{.*\}", txt, re.S)
+    if not m:
+        raise ErrorOCR("Gemini no devolvió JSON")
+    return _normalizar_vision(json.loads(m.group(0)))
+
+
 def _normalizar_vision(d: dict) -> dict:
     g = lambda k: d.get(k)
     def n(k):
@@ -292,15 +348,20 @@ def extraer(ruta: str) -> dict:
     err = None
     mejor = {"texto": "", "campos": parsear_texto(""), "motor": None}
 
-    # 1) modelo de visión: única vía que lee facturas manuscritas / de talonario
-    if _VISION_KEY:
+    # 1) modelos de visión: la única vía que lee fotos de celular y manuscritas.
+    #    Gemini primero (tier gratis), después Anthropic.
+    for activo, fn, nombre in ((_GEMINI_KEY, _gemini_campos, "Gemini"),
+                               (_VISION_KEY, _vision_campos, "ExtractorVision")):
+        if not activo:
+            continue
         try:
-            campos = _vision_campos(ruta)
-            r = {"texto": "", "campos": campos, "motor": "ExtractorVision"}
+            campos = fn(ruta)
+            r = {"texto": "", "campos": campos, "motor": nombre}
             if campos.get("confianza", 0) >= 0.5:
                 return r
-            mejor = r
-        except Exception as e:  # noqa: BLE001 — si falla, seguimos con el OCR clásico
+            if mejor["motor"] is None:
+                mejor = r
+        except Exception as e:  # noqa: BLE001 — si falla, probamos el siguiente
             err = e
 
     # 2) OCR clásico (PDF con capa de texto / Tesseract)

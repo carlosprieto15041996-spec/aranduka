@@ -933,7 +933,8 @@ def salud_ocr():
         out["anthropic_sdk"] = "ok"
     except Exception as e:
         out["anthropic_sdk"] = f"NO — {e}"
-    out["api_key_vision"] = bool(os.environ.get("ARANDUKA_OCR_API_KEY") or os.environ.get("ANTHROPIC_API_KEY"))
+    out["api_key_vision_anthropic"] = bool(os.environ.get("ARANDUKA_OCR_API_KEY") or os.environ.get("ANTHROPIC_API_KEY"))
+    out["api_key_gemini"] = bool(os.environ.get("ARANDUKA_GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY"))
     return out
 
 
@@ -1725,12 +1726,14 @@ async def factura_ocr(archivo: UploadFile = File(...)):
     destino.write_bytes(await archivo.read())
     con = db()
     try:
+        _ia = config.get(con, "ocr_ia_activo", "1") == "1"
         _ocr_key = (os.environ.get("ARANDUKA_OCR_API_KEY") or os.environ.get("ANTHROPIC_API_KEY") or "")
-        if _ocr_key and config.get(con, "ocr_ia_activo", "1") == "1":
-            ocr_mod.configurar_vision(_ocr_key, config.get(con, "ocr_ia_modelo", "claude-sonnet-5"),
-                                      os.environ.get("ARANDUKA_OCR_WORKSPACE", ""))
-        else:
-            ocr_mod.configurar_vision("")
+        _gem_key = (os.environ.get("ARANDUKA_GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY") or "")
+        ocr_mod.configurar_vision(_ocr_key if (_ia and _ocr_key) else "",
+                                  config.get(con, "ocr_ia_modelo", "claude-sonnet-5"),
+                                  os.environ.get("ARANDUKA_OCR_WORKSPACE", ""))
+        ocr_mod.configurar_gemini(_gem_key if _ia else "",
+                                  config.get(con, "ocr_gemini_modelo", "gemini-2.0-flash"))
         try:
             r = ocr_mod.extraer(str(destino))
             campos, motor, aviso = r["campos"], r["motor"], None
