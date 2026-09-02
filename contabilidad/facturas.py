@@ -269,7 +269,7 @@ def listar(con: sqlite3.Connection, tipo: str | None = None, desde: str | None =
     """Lista las facturas ordenadas por fecha (cronológico, como un libro).
     `orden='desc'` para ver primero las más recientes."""
     sql = ("SELECT f.id, f.tipo, f.numero, f.fecha, f.condicion, f.total, f.iva_10, f.iva_5, "
-           "f.estado, f.origen, f.de_id, f.cuenta, t.nombre AS tercero "
+           "f.estado, f.origen, f.de_id, f.cuenta, f.imagen, t.nombre AS tercero "
            "FROM factura f JOIN tercero t ON t.id = f.tercero_id WHERE 1=1")
     params: list = []
     if tipo:

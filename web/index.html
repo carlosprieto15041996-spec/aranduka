@@ -444,6 +444,17 @@ async function abrirConToken(path, tipo){
 }
 function el(html){ const t=document.createElement("template"); t.innerHTML=html.trim(); return t.content.firstChild; }
 
+/* ---------- visor de imagen (factura escaneada) ---------- */
+function verImagen(src){
+  const bg = el(`<div class="modal-bg" style="align-items:center;padding:16px;cursor:zoom-out">
+    <img src="${src}" style="max-width:100%;max-height:92vh;border-radius:8px;box-shadow:0 24px 64px rgba(0,0,0,.4);cursor:default">
+    <button class="cierra" style="position:fixed;top:12px;right:18px;font-size:34px;color:#fff">×</button></div>`);
+  const cerrar = ()=>bg.remove();
+  bg.onclick = e=>{ if(e.target===bg || e.target.classList.contains("cierra")) cerrar(); };
+  document.addEventListener("keydown", function esc(e){ if(e.key==="Escape"){ cerrar(); document.removeEventListener("keydown", esc); } });
+  document.body.appendChild(bg);
+}
+
 /* ---------- período global ---------- */
 let PER = { desde:null, hasta:null, anio:null };
 function qsPer(extra){
@@ -1299,10 +1310,17 @@ async function viewFacturas(view){
     {t:"Cuenta",f:r=>r.estado==='ANULADA'?cuentaNombre(r.cuenta)
       :`<select class="fac-cta" data-id="${r.id}" data-actual="${r.cuenta||''}" style="max-width:150px;font-size:12px;padding:3px 4px">${cuentaOptions(r.cuenta, r.tipo)}</select>`},
     {t:"Estado",f:r=>r.estado==='ANULADA'?'<span class="badge bad">ANULADA</span>':(r.de_id?'<span class="badge ok">e-Factura</span>':'')},
-    {t:"",f:r=>r.estado==='ANULADA'?'':`<span class="tools">
-      <button class="gh" data-edit="${r.id}">Editar</button>
-      <button class="gh" data-del="${r.id}">Borrar</button></span>`},
+    {t:"",f:r=>`<span class="tools">
+      ${r.imagen?`<button class="gh" data-verimg="${r.imagen}" title="Ver la foto/PDF de la factura">🖼️</button>`:''}
+      ${r.estado==='ANULADA'?'':`<button class="gh" data-edit="${r.id}">Editar</button>
+      <button class="gh" data-del="${r.id}">Borrar</button>`}</span>`},
   ], lista) : '<p class="muted">Sin facturas en el período.</p>';
+
+  document.querySelectorAll("#fb-lista [data-verimg]").forEach(b=>b.onclick=()=>{
+    const n = b.dataset.verimg;
+    if(/\.pdf$/i.test(n)) window.open(`${API}/facturas-imagen/${n}?token=${encodeURIComponent(TOKEN||'')}`, "_blank");
+    else verImagen(`${API}/facturas-imagen/${n}?token=${encodeURIComponent(TOKEN||'')}`);
+  });
 
   document.querySelectorAll("#fb-lista .fac-cta").forEach(s=>s.onchange = async ()=>{
     clrErr();
@@ -1356,7 +1374,7 @@ async function viewFacturas(view){
     box.innerHTML = `
       <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:14px">
         <h3>${edit?`Editar factura ${edit.numero}`:(tipo==="VENTA"?"Factura de venta (emitida)":"Factura de compra (recibida)")}</h3>
-        ${ocr&&ocr.imagen?`<div class="row"><img src="${API}/facturas-imagen/${ocr.imagen}?token=${encodeURIComponent(TOKEN||'')}" style="max-height:120px;border-radius:8px;border:1px solid var(--line)">
+        ${ocr&&ocr.imagen?`<div class="row"><img id="ff-img" src="${API}/facturas-imagen/${ocr.imagen}?token=${encodeURIComponent(TOKEN||'')}" title="Clic para ver la factura en grande" style="max-height:160px;border-radius:8px;border:1px solid var(--line);cursor:zoom-in">
           <span class="badge ${ocr.aviso?'warn':'ok'}" title="${(ocr.aviso||'').replace(/"/g,'')}">${ocr.aviso?'No se pudo leer — completá a mano':((ocr.motor==='ExtractorVision'||ocr.motor==='Gemini')?'Leída con IA':'Datos leídos')+' · confianza '+Math.round((ocr.campos.confianza||0)*100)+'%'}</span>
           <span class="badge mut">Detectado: ${tipo}</span>
           ${ocr.tercero?`<span class="badge ok">${tipo==='VENTA'?'Cliente':'Proveedor'}: ${ocr.tercero.nombre}</span>`:
@@ -1440,6 +1458,9 @@ async function viewFacturas(view){
         cuentaTocada = true;
       }catch(e){ showErr(e); }
     };
+
+    const ffImg = document.getElementById("ff-img");
+    if(ffImg) ffImg.onclick = ()=>verImagen(ffImg.src);
 
     const reanal = document.getElementById("ff-reanalizar");
     if(reanal) reanal.onclick = async ()=>{
