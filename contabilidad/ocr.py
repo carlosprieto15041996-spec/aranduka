@@ -160,6 +160,12 @@ muestra el importe del renglón, poné null),
 - "iva_5": IVA 5%, número
 - "exento": monto exento, número
 - "total": total de la factura, número
+- "rubro": clasificá el gasto/ingreso en UNA de estas palabras exactas según el detalle:
+    mercaderia, servicios_basicos, alquiler, honorarios, utiles_libreria, combustible,
+    flete, publicidad, mantenimiento, seguros, intereses, bien_de_uso, rodado, sueldos,
+    impuestos, venta_mercaderia, venta_servicios, otros
+  (servicios_basicos = luz/agua/teléfono/internet; bien_de_uso = muebles/equipos/máquinas;
+   rodado = vehículos; si es una venta usá venta_* ; si dudás, "otros")
 - "confianza": tu confianza global de 0 a 1 (bajala si la letra es difícil o hay campos ilegibles)
 
 Reglas:
@@ -279,6 +285,7 @@ def _normalizar_vision(d: dict) -> dict:
         "gravado_10": n("gravado_10"), "iva_10": n("iva_10"),
         "gravado_5": n("gravado_5"), "iva_5": n("iva_5"),
         "exento": n("exento"), "total": n("total"),
+        "rubro": (str(g("rubro")).strip().lower() or None) if g("rubro") else None,
         "items": [], "confianza": 0.0,
     }
     for k in ("ruc_emisor", "ruc_receptor"):

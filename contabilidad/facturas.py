@@ -53,6 +53,16 @@ REGLAS_CUENTA = [
     ("VENTA", r"alquiler|arrendamiento", "7690"),
 ]
 
+# rubro que devuelve la IA al leer la factura -> cuenta
+RUBRO_CUENTA = {
+    "mercaderia": "6000", "servicios_basicos": "6280", "alquiler": "6210",
+    "honorarios": "6230", "utiles_libreria": "6240", "combustible": "6250",
+    "flete": "6260", "publicidad": "6270", "mantenimiento": "6220",
+    "seguros": "6290", "intereses": "6620", "bien_de_uso": "2180",
+    "rodado": "2190", "sueldos": "6400", "impuestos": "6290",
+    "venta_mercaderia": "7000", "venta_servicios": "7050", "otros": None,
+}
+
 
 class ErrorFactura(Exception):
     pass
@@ -91,30 +101,37 @@ def calcular_totales(items: list[Item], dec: int = 0) -> dict:
 
 
 def sugerir_cuenta(con, tipo: str, tercero_id: int | None,
-                   items: list | None = None, texto: str = "") -> str:
+                   items: list | None = None, texto: str = "", rubro: str | None = None) -> str:
     """Devuelve el código de cuenta de ingreso/gasto sugerido para la factura.
 
-    Cascada: cuenta habitual del tercero → regla por palabra clave → default por tipo.
+    Cascada: cuenta habitual del tercero → rubro que clasificó la IA →
+    regla por palabra clave → default por tipo.
     """
     tipo = tipo.upper()
+
+    def _activa(codigo):
+        return codigo and con.execute(
+            "SELECT 1 FROM cuenta WHERE codigo = ? AND activa = 1", (codigo,)).fetchone()
+
     if tercero_id:
         t = con.execute("SELECT cuenta_resultado FROM tercero WHERE id = ?", (tercero_id,)).fetchone()
-        if t and t["cuenta_resultado"]:
-            c = con.execute("SELECT 1 FROM cuenta WHERE codigo = ? AND activa = 1",
-                            (t["cuenta_resultado"],)).fetchone()
-            if c:
-                return t["cuenta_resultado"]
+        if t and t["cuenta_resultado"] and _activa(t["cuenta_resultado"]):
+            return t["cuenta_resultado"]
         nombre = con.execute("SELECT nombre FROM tercero WHERE id = ?", (tercero_id,)).fetchone()
         if nombre:
             texto = f"{nombre['nombre']} {texto}"
+
+    cod_rubro = RUBRO_CUENTA.get((rubro or "").strip().lower())
+    if cod_rubro and _activa(cod_rubro):
+        return cod_rubro
+
     for it in (items or []):
         d = it.get("descripcion") if isinstance(it, dict) else getattr(it, "descripcion", "")
         texto = f"{texto} {d or ''}"
     blob = texto.lower()
     for rtipo, patron, codigo in REGLAS_CUENTA:
-        if rtipo == tipo and re.search(patron, blob):
-            if con.execute("SELECT 1 FROM cuenta WHERE codigo = ? AND activa = 1", (codigo,)).fetchone():
-                return codigo
+        if rtipo == tipo and re.search(patron, blob) and _activa(codigo):
+            return codigo
     return CUENTA_VENTA_DEF if tipo == "VENTA" else CUENTA_COMPRA_DEF
 
 

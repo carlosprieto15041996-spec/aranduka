@@ -1776,7 +1776,7 @@ async def factura_ocr(archivo: UploadFile = File(...)):
                              "nombre_tercero_sugerido", "detalle", "concepto"))
         cuenta_sugerida = facturas_mod.sugerir_cuenta(
             con, campos["tipo"], tercero["id"] if tercero else None,
-            campos.get("items"), texto_ocr)
+            campos.get("items"), texto_ocr, campos.get("rubro"))
         return {"imagen": destino.name, "campos": campos, "motor": motor,
                 "tipo": campos["tipo"], "rol": rol, "ruc_tercero": ruc_tercero,
                 "tercero": tercero, "aviso": aviso, "cuenta_sugerida": cuenta_sugerida}

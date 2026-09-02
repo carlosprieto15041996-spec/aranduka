@@ -134,6 +134,16 @@ def test_no_borrar_factura_con_retencion(con):
                         items=[Item("x", 1_100_000, 1, 0.10)])
 
 
+def test_sugerir_cuenta_por_rubro_de_la_ia(con):
+    prov = terceros.crear(con, "PROVEEDOR", "Proveedor X")
+    assert facturas.sugerir_cuenta(con, "COMPRA", prov, rubro="combustible") == "6250"
+    assert facturas.sugerir_cuenta(con, "COMPRA", prov, rubro="servicios_basicos") == "6280"
+    assert facturas.sugerir_cuenta(con, "COMPRA", prov, rubro="bien_de_uso") == "2180"
+    assert facturas.sugerir_cuenta(con, "VENTA", None, rubro="venta_servicios") == "7050"
+    # rubro desconocido -> cae a la cascada normal (default)
+    assert facturas.sugerir_cuenta(con, "COMPRA", prov, rubro="cualquiera") == "6000"
+
+
 def test_sugerir_cuenta_por_palabra_clave(con):
     prov = terceros.crear(con, "PROVEEDOR", "ANDE - Administración Nacional de Electricidad")
     assert facturas.sugerir_cuenta(con, "COMPRA", prov) == "6280"
