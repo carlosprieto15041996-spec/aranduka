@@ -350,10 +350,19 @@ def crear_base_empresa(slug: str) -> None:
     base = _nombre_db(dsn)
     admin = psycopg.connect(_dsn_con_db(dsn, "postgres"), autocommit=True)
     try:
+        nombre = f"{base}_e_{slug}"
         existe = admin.execute("SELECT 1 FROM pg_database WHERE datname = %s",
-                               (f"{base}_e_{slug}",)).fetchone()
+                               (nombre,)).fetchone()
+        if existe:
+            # Sobra de un borrado anterior que no pudo completarse: una empresa
+            # nueva SIEMPRE arranca vacía, así que la tiramos y la rehacemos.
+            try:
+                admin.execute(f'DROP DATABASE IF EXISTS "{nombre}" WITH (FORCE)')
+                existe = None
+            except Exception:
+                pass
         if not existe:
-            admin.execute(f'CREATE DATABASE "{base}_e_{slug}"')
+            admin.execute(f'CREATE DATABASE "{nombre}"')
     finally:
         admin.close()
 
