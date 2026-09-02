@@ -1752,6 +1752,12 @@ async def factura_ocr(archivo: UploadFile = File(...)):
             campos, motor, aviso = r["campos"], r["motor"], None
         except ocr_mod.ErrorOCR as e:
             campos, motor, aviso = ocr_mod.parsear_texto(""), None, str(e)
+        try:
+            print(f"[OCR] motor={motor} conf={campos.get('confianza')} "
+                  f"items={len(campos.get('items') or [])} total={campos.get('total')} "
+                  f"rubro={campos.get('rubro')} num={campos.get('numero')} aviso={aviso}")
+        except Exception:
+            pass
 
         # ¿es compra o venta? -> comparar el RUC del emisor con el nuestro
         nuestro = (config.get(con, "fe_ruc", "") or "").lstrip("0")

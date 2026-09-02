@@ -176,7 +176,7 @@ Reglas:
 """
 
 
-def _vision_campos(ruta: str) -> dict:
+def _vision_campos(ruta: str, insistir_items: bool = False) -> dict:
     import anthropic
 
     ext = os.path.splitext(ruta)[1].lower()
@@ -197,11 +197,15 @@ def _vision_campos(ruta: str) -> dict:
     bloque = {"type": tipo_bloque,
               "source": {"type": "base64", "media_type": media, "data": b64}}
 
+    prompt = _PROMPT_VISION
+    if insistir_items:
+        prompt += ("\n\nIMPORTANTE: mirá con atención la TABLA DE DETALLE / RENGLONES y "
+                   "cargá CADA fila en 'items'. No devuelvas 'items' vacío si hay renglones.")
     _hdrs = {"anthropic-workspace-id": _VISION_WORKSPACE} if _VISION_WORKSPACE else None
     cli = anthropic.Anthropic(api_key=_VISION_KEY, default_headers=_hdrs)
     msg = cli.messages.create(
         model=_VISION_MODELO, max_tokens=2000,
-        messages=[{"role": "user", "content": [bloque, {"type": "text", "text": _PROMPT_VISION}]}],
+        messages=[{"role": "user", "content": [bloque, {"type": "text", "text": prompt}]}],
     )
     txt = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text").strip()
     m = re.search(r"\{.*\}", txt, re.S)
@@ -224,17 +228,22 @@ def _bytes_y_media(ruta: str) -> tuple[bytes, str]:
     return datos, media
 
 
-def _gemini_campos(ruta: str) -> dict:
+def _gemini_campos(ruta: str, insistir_items: bool = False) -> dict:
     """Lee la factura con Google Gemini (REST, sin SDK)."""
     import urllib.request
     datos, media = _bytes_y_media(ruta)
     b64 = base64.standard_b64encode(datos).decode()
     url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
            f"{_GEMINI_MODELO}:generateContent?key={_GEMINI_KEY}")
+    prompt = _PROMPT_VISION
+    if insistir_items:
+        prompt += ("\n\nIMPORTANTE: mirá con atención la TABLA DE DETALLE / RENGLONES "
+                   "de la factura (columnas cantidad, descripción, precio, importe) y "
+                   "cargá CADA fila en 'items'. No devuelvas 'items' vacío si hay renglones.")
     cuerpo = {
         "contents": [{"parts": [
             {"inline_data": {"mime_type": media, "data": b64}},
-            {"text": _PROMPT_VISION},
+            {"text": prompt},
         ]}],
         "generationConfig": {"temperature": 0, "responseMimeType": "application/json"},
     }
@@ -404,6 +413,15 @@ def extraer(ruta: str) -> dict:
             continue
         try:
             campos = fn(ruta)
+            # si leyó la cabecera pero no sacó ningún ítem, un segundo intento
+            # (a veces la primera pasada se saltea la tabla del detalle)
+            if not campos.get("items") and campos.get("numero"):
+                try:
+                    campos2 = fn(ruta, insistir_items=True)
+                    if campos2.get("items"):
+                        campos = campos2
+                except Exception:
+                    pass
             r = {"texto": "", "campos": campos, "motor": nombre}
             if campos.get("confianza", 0) >= 0.5:
                 return r
