@@ -245,9 +245,15 @@ def db():
     y el request no eligió ninguna (cabecera X-Empresa), es un error de uso."""
     slug = EMPRESA_ACTUAL.get()
     if slug:
-        con = conectar_empresa(slug)
-        inicializar(con)
-        return con
+        try:
+            con = conectar_empresa(slug)
+            inicializar(con)
+            return con
+        except HTTPException:
+            raise
+        except Exception as e:  # base de la empresa caída o eliminada
+            raise HTTPException(409, "La empresa seleccionada ya no está disponible. "
+                                     "Elegí otra o creá una nueva.") from e
     con = conectar()
     try:
         hay_empresas = con.execute("SELECT COUNT(*) FROM empresa").fetchone()[0]
@@ -257,6 +263,14 @@ def db():
         con.close()
         raise HTTPException(400, "Elegí una empresa para operar.")
     inicializar(con)
+    # Modo un-solo-libro: la base de control sólo sirve de libro si tiene el
+    # esquema contable. Si es una base de control de estudio (sin `movimiento`)
+    # y no hay empresas, no hay nada para operar todavía.
+    try:
+        con.execute("SELECT 1 FROM movimiento LIMIT 1").fetchone()
+    except Exception:
+        con.close()
+        raise HTTPException(400, "Creá una empresa para empezar a operar.")
     return con
 
 

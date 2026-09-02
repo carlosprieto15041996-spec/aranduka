@@ -374,6 +374,13 @@ async function api(path, opts){
   opts.headers = hdrs(opts.headers);
   const r = await fetch(API + path, opts);
   if(r.status === 401 && CFG.seguridad_activa === "1"){ TOKEN = null; try{localStorage.removeItem("contable_token");}catch(e){} renderLogin(); throw new Error("Sesión expirada"); }
+  if((r.status === 409 || r.status === 400) && EMPRESA){
+    const t = await r.clone().text();
+    if(/empresa/i.test(t) && /(disponible|Eleg[ií]|operar)/i.test(t)){
+      setEmpresa(null); EMP_NOMBRE = null; bustCache(); arrancar();
+      throw new Error("La empresa ya no está disponible");
+    }
+  }
   if(!r.ok){ const t = await r.text(); throw new Error(r.status + " " + t); }
   const v = r.status === 204 ? null : await r.json();
   if(isGet) _cache.set(path, {t: Date.now(), v});
