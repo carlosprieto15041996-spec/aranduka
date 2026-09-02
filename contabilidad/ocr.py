@@ -255,7 +255,8 @@ def _gemini_campos(ruta: str, insistir_items: bool = False) -> dict:
     for mi, modelo in enumerate(modelos):
         url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
                f"{modelo}:generateContent?key={_GEMINI_KEY}")
-        agotado = False
+        ultimo_mod = (mi == len(modelos) - 1)
+        pasar = False   # saltar al siguiente modelo (cuota agotada o servidor saturado)
         for intento in range(3):
             req = urllib.request.Request(url, data=data,
                                          headers={"Content-Type": "application/json"}, method="POST")
@@ -265,23 +266,27 @@ def _gemini_campos(ruta: str, insistir_items: bool = False) -> dict:
             except urllib.error.HTTPError as e:
                 ult = e
                 if e.code == 429:
-                    agotado = True
+                    pasar = True
                     break
-                if e.code in (500, 503) and intento < 2:
-                    _t.sleep(2 * (intento + 1))
-                    continue
+                if e.code in (500, 503):
+                    if intento < 2:
+                        _t.sleep(2 * (intento + 1))
+                        continue
+                    pasar = True   # sigue saturado: probar con el otro modelo
+                    break
                 raise ErrorOCR(f"Gemini: HTTP {e.code} {e.read()[:120].decode(errors='replace')}") from e
             except Exception as e:  # noqa: BLE001
                 ult = e
                 if intento < 2:
                     _t.sleep(2)
                     continue
-                raise ErrorOCR(f"Gemini: {e}") from e
+                pasar = True
+                break
         if resp is not None:
             break
-        if agotado and mi < len(modelos) - 1:
+        if pasar and not ultimo_mod:
             continue  # probar el siguiente modelo
-        raise ErrorOCR(f"Gemini: sin cuota (HTTP 429) en {modelo}")
+        raise ErrorOCR(f"Gemini: {ult}")
     if resp is None:
         raise ErrorOCR(f"Gemini: {ult}")
     try:
