@@ -444,11 +444,22 @@ async function abrirConToken(path, tipo){
 }
 function el(html){ const t=document.createElement("template"); t.innerHTML=html.trim(); return t.content.firstChild; }
 
-/* ---------- visor de imagen (factura escaneada) ---------- */
+/* ---------- visor de imagen (factura escaneada) con zoom ---------- */
 function verImagen(src){
-  const bg = el(`<div class="modal-bg" style="align-items:center;padding:16px;cursor:zoom-out">
-    <img src="${src}" style="max-width:100%;max-height:92vh;border-radius:8px;box-shadow:0 24px 64px rgba(0,0,0,.4);cursor:default">
-    <button class="cierra" style="position:fixed;top:12px;right:18px;font-size:34px;color:#fff">×</button></div>`);
+  const bg = el(`<div class="modal-bg" style="align-items:center;padding:0;overflow:hidden;background:rgba(10,14,25,.9)">
+    <img src="${src}" style="max-width:96vw;max-height:94vh;border-radius:6px;box-shadow:0 24px 64px rgba(0,0,0,.5);transition:transform .05s;transform-origin:center;user-select:none;cursor:zoom-in">
+    <div style="position:fixed;top:10px;left:50%;transform:translateX(-50%);color:#cbd5e1;font-size:12px;background:rgba(0,0,0,.4);padding:4px 10px;border-radius:20px">Rueda del mouse = zoom · arrastrar = mover · doble clic = restablecer · Esc = cerrar</div>
+    <button class="cierra" style="position:fixed;top:10px;right:16px;font-size:34px;color:#fff;z-index:2">×</button></div>`);
+  const img = bg.querySelector("img");
+  let z = 1, x = 0, y = 0, drag = null;
+  const apply = ()=>{ img.style.transform = `translate(${x}px,${y}px) scale(${z})`; img.style.cursor = z>1 ? "grab" : "zoom-in"; };
+  img.addEventListener("wheel", e=>{ e.preventDefault();
+    z = Math.min(6, Math.max(1, z * (e.deltaY < 0 ? 1.2 : 1/1.2)));
+    if(z===1){ x = y = 0; } apply(); }, {passive:false});
+  img.addEventListener("dblclick", ()=>{ z = z>1?1:2.5; x = y = 0; apply(); });
+  img.addEventListener("pointerdown", e=>{ if(z<=1) return; drag = {sx:e.clientX-x, sy:e.clientY-y}; img.style.cursor="grabbing"; img.setPointerCapture(e.pointerId); });
+  img.addEventListener("pointermove", e=>{ if(!drag) return; x = e.clientX-drag.sx; y = e.clientY-drag.sy; apply(); });
+  img.addEventListener("pointerup", ()=>{ drag = null; apply(); });
   const cerrar = ()=>bg.remove();
   bg.onclick = e=>{ if(e.target===bg || e.target.classList.contains("cierra")) cerrar(); };
   document.addEventListener("keydown", function esc(e){ if(e.key==="Escape"){ cerrar(); document.removeEventListener("keydown", esc); } });

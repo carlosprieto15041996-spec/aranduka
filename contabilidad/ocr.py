@@ -429,6 +429,10 @@ def extraer(ruta: str) -> dict:
                 mejor = r
         except Exception as e:  # noqa: BLE001 — si falla, probamos el siguiente
             err = e
+            try:
+                print(f"[OCR] {nombre} falló: {type(e).__name__}: {str(e)[:300]}")
+            except Exception:
+                pass
 
     # 2) OCR clásico (PDF con capa de texto / Tesseract)
     try:
