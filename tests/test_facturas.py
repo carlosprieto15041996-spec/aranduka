@@ -106,9 +106,30 @@ def test_eliminar_factura(con):
     cli = terceros.crear(con, "CLIENTE", "Cliente A")
     fid = facturas.registrar(con, "VENTA", cli, "V9", "2026-02-01",
                              [Item("x", 1_100_000, 1, 0.10)], condicion="CREDITO")
+    aid = facturas.obtener(con, fid)["asiento_id"]
     facturas.eliminar(con, fid)
     with pytest.raises(ErrorFactura):
         facturas.obtener(con, fid)
+    # el asiento y sus movimientos también se van (no quedan huérfanos)
+    assert con.execute("SELECT COUNT(*) c FROM asiento WHERE id=?", (aid,)).fetchone()["c"] == 0
+    assert con.execute("SELECT COUNT(*) c FROM movimiento WHERE asiento_id=?", (aid,)).fetchone()["c"] == 0
+
+
+def test_eliminar_asiento_huerfano(con):
+    from contabilidad import asientos
+    cli = terceros.crear(con, "CLIENTE", "Cliente A")
+    fid = facturas.registrar(con, "VENTA", cli, "V1", "2026-02-01",
+                             [Item("x", 1_100_000, 1, 0.10)], condicion="CREDITO")
+    aid = facturas.obtener(con, fid)["asiento_id"]
+    # mientras tenga factura, no se puede borrar suelto
+    with pytest.raises(asientos.ErrorAsiento):
+        asientos.eliminar_huerfano(con, aid)
+    # dejarlo huérfano a mano (simula un borrado a medias viejo) y limpiarlo
+    con.execute("UPDATE factura SET asiento_id = NULL WHERE id = ?", (fid,))
+    con.execute("UPDATE documento SET asiento_id = NULL WHERE asiento_id = ?", (aid,))
+    con.commit()
+    asientos.eliminar_huerfano(con, aid)
+    assert asientos.obtener(con, aid) is None
 
 
 def test_no_editar_factura_con_pago(con):

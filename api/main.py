@@ -362,6 +362,19 @@ def anular_asiento(asiento_id: int, fecha: Optional[str] = None):
         con.close()
 
 
+@app.delete("/asientos/{asiento_id}")
+def eliminar_asiento_huerfano(asiento_id: int):
+    """Borra un asiento suelto (sin factura/nota/cobro que lo apunte). ADMIN."""
+    con = db()
+    try:
+        asientos.eliminar_huerfano(con, asiento_id)
+        return {"ok": True}
+    except ErrorAsiento as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
 # ---------- terceros y cartera ----------
 class TerceroIn(BaseModel):
     tipo: str

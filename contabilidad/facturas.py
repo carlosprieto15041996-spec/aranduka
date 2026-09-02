@@ -351,12 +351,20 @@ def eliminar(con: sqlite3.Connection, factura_id: int, usuario: str = "sistema")
     if f is None:
         raise ErrorFactura(f"Factura {factura_id} no existe")
     _sin_movimientos(con, f)
+    # el asiento puede estar referenciado desde la factura y/o desde el documento;
+    # juntamos todos los ids para no dejar ninguno huérfano
+    aids = set()
+    if f["asiento_id"]:
+        aids.add(f["asiento_id"])
+    doc = con.execute("SELECT asiento_id FROM documento WHERE id = ?", (f["documento_id"],)).fetchone()
+    if doc and doc["asiento_id"]:
+        aids.add(doc["asiento_id"])
     con.execute("DELETE FROM factura_item WHERE factura_id = ?", (factura_id,))
     con.execute("DELETE FROM factura WHERE id = ?", (factura_id,))
     con.execute("DELETE FROM documento WHERE id = ?", (f["documento_id"],))
-    if f["asiento_id"]:
-        con.execute("DELETE FROM movimiento WHERE asiento_id = ?", (f["asiento_id"],))
-        con.execute("DELETE FROM asiento WHERE id = ?", (f["asiento_id"],))
+    for aid in aids:
+        con.execute("DELETE FROM movimiento WHERE asiento_id = ?", (aid,))
+        con.execute("DELETE FROM asiento WHERE id = ?", (aid,))
     auditar(con, "eliminar", "factura", factura_id, f"{f['tipo']} {f['numero']}", usuario)
     con.commit()
 

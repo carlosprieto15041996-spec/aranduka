@@ -141,6 +141,34 @@ def anular(con: sqlite3.Connection, asiento_id: int, fecha: str | None = None,
     return nuevo_id
 
 
+def eliminar_huerfano(con: sqlite3.Connection, asiento_id: int,
+                      usuario: str = "sistema") -> None:
+    """Borra un asiento que quedó suelto: sin factura, nota, cobro/pago ni retención
+    que lo apunten. Sirve para limpiar los que dejó un borrado a medias."""
+    if obtener(con, asiento_id) is None:
+        raise ErrorAsiento(f"El asiento {asiento_id} no existe")
+    refs = [
+        ("factura", "SELECT 1 FROM factura WHERE asiento_id = ?"),
+        ("nota", "SELECT 1 FROM nota WHERE asiento_id = ?"),
+        ("documento", "SELECT 1 FROM documento WHERE asiento_id = ?"),
+        ("aplicacion", "SELECT 1 FROM aplicacion WHERE asiento_id = ?"),
+        ("retención", "SELECT 1 FROM retencion WHERE asiento_id = ?"),
+        ("anulación", "SELECT 1 FROM asiento WHERE anula_a = ?"),
+    ]
+    for nombre, sql in refs:
+        try:
+            if con.execute(sql, (asiento_id,)).fetchone():
+                raise ErrorAsiento(f"El asiento {asiento_id} está en uso ({nombre}); no se puede borrar suelto")
+        except ErrorAsiento:
+            raise
+        except Exception:
+            pass  # la tabla puede no existir en esta base
+    con.execute("DELETE FROM movimiento WHERE asiento_id = ?", (asiento_id,))
+    con.execute("DELETE FROM asiento WHERE id = ?", (asiento_id,))
+    auditar(con, "eliminar_huerfano", "asiento", asiento_id, None, usuario)
+    con.commit()
+
+
 def listar(con: sqlite3.Connection, ejercicio_anio: int | None = None,
            incluir_anulados: bool = True) -> list[dict]:
     sql = ("SELECT a.* FROM asiento a JOIN ejercicio e ON e.id = a.ejercicio_id WHERE 1=1")
