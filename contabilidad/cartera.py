@@ -102,8 +102,16 @@ def registrar_documento(con: sqlite3.Connection, tercero_id: int, numero: str,
             (tercero_id, sentido, numero, fecha, vencimiento, round(importe, 2),
              asiento_id, int(auto)),
         )
-    except sqlite3.IntegrityError as e:
-        raise ErrorCartera(f"Documento duplicado o inválido: {e}") from e
+    except Exception as e:  # noqa: BLE001
+        txt = str(e).lower()
+        if "ix_doc_num" in txt or ("unique" in txt and "numero" in txt) or "duplicate" in txt:
+            raise ErrorCartera(
+                f"Ya existe una factura N° {numero} para {t['nombre']}. "
+                "Si es la misma factura ya está cargada; si es otra, revisá el número."
+            ) from e
+        if type(e).__name__ in ("IntegrityError", "OperationalError", "DataError") or isinstance(e, sqlite3.IntegrityError):
+            raise ErrorCartera(f"Documento inválido: {e}") from e
+        raise
     auditar(con, "registrar", "documento", cur.lastrowid,
             f"{sentido} {numero} {importe} asiento={asiento_id}", usuario)
     con.commit()

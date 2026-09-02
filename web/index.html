@@ -1394,7 +1394,7 @@ async function viewFacturas(view){
           <button class="gh" id="ff-otrafoto" type="button">📷 Otra foto</button></div>`:""}
         <div class="row">
           <label>${tipo==="VENTA"?"Cliente":"Proveedor"}
-            <select id="ff-t">${opts.map(o=>`<option value="${o.id}" ${(ocr?.tercero&&ocr.tercero.id===o.id)||(edit&&edit.tercero_id===o.id)?'selected':''}>${o.nombre}${o.nif?" · "+o.nif:""}</option>`).join("")}</select></label>
+            <select id="ff-t">${(!ocr?.tercero && ocr?.ruc_tercero && !edit)?`<option value="" selected>— Creá / elegí el ${tipo==='VENTA'?'cliente':'proveedor'} detectado (RUC ${ocr.ruc_tercero}) —</option>`:""}${opts.map(o=>`<option value="${o.id}" ${(ocr?.tercero&&ocr.tercero.id===o.id)||(edit&&edit.tercero_id===o.id)?'selected':''}>${o.nombre}${o.nif?" · "+o.nif:""}</option>`).join("")}</select></label>
           ${(!ocr?.tercero && ocr?.ruc_tercero)?`<button class="gh" id="ff-crear-t" type="button">+ Crear ${tipo==='VENTA'?'cliente':'proveedor'}${ocr.campos.nombre_tercero_sugerido?' «'+ocr.campos.nombre_tercero_sugerido+'»':''}</button>`:""}
           <label>Nº factura <input id="ff-num" value="${edit?.numero||ocr?.campos?.numero||''}" placeholder="001-001-0000001"></label>
           <label>Timbrado <input id="ff-timb" value="${edit?.timbrado||ocr?.campos?.timbrado||''}" size="10"></label>
@@ -1521,7 +1521,19 @@ async function viewFacturas(view){
         precio_unitario: +tr.querySelector(".i-p").value||0,
         iva_tasa: +tr.querySelector(".i-iva").value,
       })).filter(i=>i.precio_unitario>0);
-      const tid = +document.getElementById("ff-t").value;
+      let tid = +document.getElementById("ff-t").value;
+      if(!tid && ocr && ocr.ruc_tercero){
+        // el OCR detectó un tercero que no está registrado: lo creamos ahora
+        const nombre = (ocr.campos && ocr.campos.nombre_tercero_sugerido)
+          || prompt(`Nombre del ${tipo==='VENTA'?'cliente':'proveedor'} (RUC ${ocr.ruc_tercero}):`);
+        if(!nombre){ showErr("Falta el nombre del "+(tipo==="VENTA"?"cliente":"proveedor")+"."); return; }
+        try{
+          const t = await apiJson("/terceros", {tipo: ocr.rol, nombre, nif: ocr.ruc_tercero});
+          tid = t.id;
+          const sel = document.getElementById("ff-t");
+          sel.appendChild(el(`<option value="${t.id}" selected>${nombre} · ${ocr.ruc_tercero}</option>`));
+        }catch(e){ showErr(e); return; }
+      }
       if(!tid){ showErr("Elegí o creá el "+(tipo==="VENTA"?"cliente":"proveedor")+"."); return; }
       if(!items.length){ showErr("Cargá al menos un ítem con su importe (Precio unit.)."); return; }
       if(!document.getElementById("ff-num").value.trim()){ showErr("Falta el N° de factura."); return; }
