@@ -145,6 +145,34 @@ def _tercero(con, tercero_id, tipo):
     return t
 
 
+def _limpiar_documento_huerfano(con, tercero_id: int, numero: str, sentido: str) -> None:
+    """Borra un documento que quedó a medio registrar (sin factura ni cobros).
+
+    Puede pasar si una carga anterior falló después de crear el documento pero
+    antes de crear la factura. Ese documento bloqueaba volver a intentar por el
+    índice único (tercero, sentido, numero). Sólo se borra si está totalmente
+    huérfano; si ya tiene factura o movimientos de cobro/pago, no se toca.
+    """
+    docs = con.execute(
+        "SELECT id, asiento_id FROM documento WHERE tercero_id = ? AND sentido = ? AND numero = ?",
+        (tercero_id, sentido, numero),
+    ).fetchall()
+    for d in docs:
+        tiene_factura = con.execute(
+            "SELECT 1 FROM factura WHERE documento_id = ?", (d["id"],)).fetchone()
+        tiene_aplicacion = con.execute(
+            "SELECT 1 FROM aplicacion WHERE documento_id = ?", (d["id"],)).fetchone()
+        if tiene_factura or tiene_aplicacion:
+            continue
+        con.execute("DELETE FROM documento WHERE id = ?", (d["id"],))
+        if d["asiento_id"]:
+            try:
+                asientos.eliminar_huerfano(con, d["asiento_id"], usuario="sistema")
+            except Exception:  # noqa: BLE001
+                pass
+    con.commit()
+
+
 def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, fecha: str,
               items: list[Item | dict], *, timbrado: str | None = None,
               condicion: str = "CONTADO", cuenta: str | None = None,
@@ -195,56 +223,60 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
         lineas.append(Linea(CUENTA_PROVEEDOR, haber=tot["total"], detalle=t["nombre"]))
         sentido = "PAGAR"
 
-    try:
-        # una factura fechada en un año sin ejercicio abierto lo abre sola
-        # (carga habitual de comprobantes históricos al dar de alta un cliente)
-        aid = asientos.registrar(con, fecha, concepto, lineas, referencia=numero,
-                                 usuario=usuario, abrir_ejercicio=True)
-    except asientos.ErrorAsiento as e:
-        raise ErrorFactura(str(e)) from e
-
-    try:
-        doc_id = cartera.registrar_documento(
-            con, tercero_id, numero, fecha, tot["total"], sentido=sentido,
-            asiento_id=aid, generar_asiento=False, usuario=usuario)
-    except cartera.ErrorCartera as e:
-        raise ErrorFactura(str(e)) from e
-
-    cur = con.execute(
-        "INSERT INTO factura (tipo, tercero_id, numero, timbrado, fecha, condicion, "
-        "gravado_10, iva_10, gravado_5, iva_5, exento, total, cuenta, documento_id, "
-        "asiento_id, origen, imagen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (tipo, tercero_id, numero, timbrado, fecha, condicion,
-         tot["gravado_10"], tot["iva_10"], tot["gravado_5"], tot["iva_5"], tot["exento"],
-         tot["total"], cuenta, doc_id, aid, origen, imagen),
-    )
-    factura_id = cur.lastrowid
-    # recordá la cuenta para la próxima factura de este tercero
-    con.execute("UPDATE tercero SET cuenta_resultado = ? WHERE id = ?", (cuenta, tercero_id))
-    con.executemany(
-        "INSERT INTO factura_item (factura_id, descripcion, cantidad, precio_unitario, "
-        "iva_tasa, importe) VALUES (?,?,?,?,?,?)",
-        [(factura_id, it.descripcion, it.cantidad, it.precio_unitario, it.iva_tasa,
-          round(it.cantidad * it.precio_unitario, dec)) for it in items],
-    )
-
+    # Una factura debe entrar entera o no entrar: asiento + documento + factura +
+    # ítems + cobro/pago se registran en UNA sola transacción. Si algo falla,
+    # se revierte todo (antes cada paso confirmaba solo y quedaban documentos
+    # "huérfanos" que después bloqueaban volver a cargar la misma factura).
+    _limpiar_documento_huerfano(con, tercero_id, numero, sentido)
     if pagar_inmediato is None:
         pagar_inmediato = condicion == "CONTADO"
-    if pagar_inmediato:
-        medio = "banco" if cuenta_tesoreria == "5720" else "caja"
-        cartera.aplicar(con, doc_id, tot["total"], fecha, medio=medio,
-                        cuenta_tesoreria=cuenta_tesoreria, usuario=usuario)
+    try:
+        aid = asientos.registrar(con, fecha, concepto, lineas, referencia=numero,
+                                 usuario=usuario, abrir_ejercicio=True, commit=False)
 
-    if emitir_de and tipo == "VENTA":
-        de_items = [{"descripcion": it.descripcion, "cantidad": it.cantidad,
-                     "precio_unitario": it.precio_unitario, "iva": it.iva_tasa}
-                    for it in items]
-        de_id = fe.emitir_desde_documento(con, doc_id, items=de_items, usuario=usuario)
-        fe.transmitir(con, de_id, usuario=usuario)
-        con.execute("UPDATE factura SET de_id = ? WHERE id = ?", (de_id, factura_id))
+        doc_id = cartera.registrar_documento(
+            con, tercero_id, numero, fecha, tot["total"], sentido=sentido,
+            asiento_id=aid, generar_asiento=False, usuario=usuario, commit=False)
 
-    auditar(con, "registrar", "factura", factura_id, f"{tipo} {numero} {tot['total']}", usuario)
-    con.commit()
+        cur = con.execute(
+            "INSERT INTO factura (tipo, tercero_id, numero, timbrado, fecha, condicion, "
+            "gravado_10, iva_10, gravado_5, iva_5, exento, total, cuenta, documento_id, "
+            "asiento_id, origen, imagen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (tipo, tercero_id, numero, timbrado, fecha, condicion,
+             tot["gravado_10"], tot["iva_10"], tot["gravado_5"], tot["iva_5"], tot["exento"],
+             tot["total"], cuenta, doc_id, aid, origen, imagen),
+        )
+        factura_id = cur.lastrowid
+        # recordá la cuenta para la próxima factura de este tercero
+        con.execute("UPDATE tercero SET cuenta_resultado = ? WHERE id = ?", (cuenta, tercero_id))
+        con.executemany(
+            "INSERT INTO factura_item (factura_id, descripcion, cantidad, precio_unitario, "
+            "iva_tasa, importe) VALUES (?,?,?,?,?,?)",
+            [(factura_id, it.descripcion, it.cantidad, it.precio_unitario, it.iva_tasa,
+              round(it.cantidad * it.precio_unitario, dec)) for it in items],
+        )
+
+        if pagar_inmediato:
+            medio = "banco" if cuenta_tesoreria == "5720" else "caja"
+            cartera.aplicar(con, doc_id, tot["total"], fecha, medio=medio,
+                            cuenta_tesoreria=cuenta_tesoreria, usuario=usuario, commit=False)
+
+        if emitir_de and tipo == "VENTA":
+            de_items = [{"descripcion": it.descripcion, "cantidad": it.cantidad,
+                         "precio_unitario": it.precio_unitario, "iva": it.iva_tasa}
+                        for it in items]
+            de_id = fe.emitir_desde_documento(con, doc_id, items=de_items, usuario=usuario)
+            fe.transmitir(con, de_id, usuario=usuario)
+            con.execute("UPDATE factura SET de_id = ? WHERE id = ?", (de_id, factura_id))
+
+        auditar(con, "registrar", "factura", factura_id, f"{tipo} {numero} {tot['total']}", usuario)
+        con.commit()
+    except (asientos.ErrorAsiento, cartera.ErrorCartera) as e:
+        con.rollback()
+        raise ErrorFactura(str(e)) from e
+    except Exception:
+        con.rollback()
+        raise
     return factura_id
 
 

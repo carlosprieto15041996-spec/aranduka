@@ -59,7 +59,7 @@ def registrar_documento(con: sqlite3.Connection, tercero_id: int, numero: str,
                         *, base: float | None = None, iva: float | None = None,
                         cuenta_resultado: str | None = None, cuenta_iva: str | None = None,
                         concepto: str | None = None, generar_asiento: bool = True,
-                        usuario: str = "sistema") -> int:
+                        usuario: str = "sistema", commit: bool = True) -> int:
     t = _tercero(con, tercero_id)
     sentido = (sentido or ("COBRAR" if t["tipo"] == "CLIENTE" else "PAGAR")).upper()
     if sentido not in SENTIDOS:
@@ -114,7 +114,8 @@ def registrar_documento(con: sqlite3.Connection, tercero_id: int, numero: str,
         raise
     auditar(con, "registrar", "documento", cur.lastrowid,
             f"{sentido} {numero} {importe} asiento={asiento_id}", usuario)
-    con.commit()
+    if commit:
+        con.commit()
     return cur.lastrowid
 
 
@@ -152,7 +153,8 @@ def aplicar(con: sqlite3.Connection, documento_id: int, importe: float, fecha: s
             nota: str | None = None, *, cuenta_tesoreria: str | None = None,
             retencion_iva: float = 0.0, retencion_renta: float = 0.0,
             ret_numero: str | None = None, ret_timbrado: str | None = None,
-            generar_asiento: bool = True, usuario: str = "sistema") -> int:
+            generar_asiento: bool = True, usuario: str = "sistema",
+            commit: bool = True) -> int:
     d, pendiente = _pendiente(con, documento_id)
     if d["estado"] == "ANULADO":
         raise ErrorCartera("El documento está anulado")
@@ -197,7 +199,8 @@ def aplicar(con: sqlite3.Connection, documento_id: int, importe: float, fecha: s
             lineas.append(Linea(tes, haber=neto))
             concepto = f"Pago {d['numero']} - {t['nombre']}"
         asiento_id = asientos.registrar(con, fecha, concepto, lineas,
-                                        referencia=d["numero"], usuario=usuario)
+                                        referencia=d["numero"], usuario=usuario,
+                                        commit=False)
         auto = True
 
     cur = con.execute(
@@ -219,7 +222,8 @@ def aplicar(con: sqlite3.Connection, documento_id: int, importe: float, fecha: s
     con.execute("UPDATE documento SET estado = ? WHERE id = ?", (estado, documento_id))
     auditar(con, "aplicar", "documento", documento_id,
             f"{importe} -> {estado} asiento={asiento_id}", usuario)
-    con.commit()
+    if commit:
+        con.commit()
     return aplicacion_id
 
 

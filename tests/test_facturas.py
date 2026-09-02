@@ -115,6 +115,24 @@ def test_eliminar_factura(con):
     assert con.execute("SELECT COUNT(*) c FROM movimiento WHERE asiento_id=?", (aid,)).fetchone()["c"] == 0
 
 
+def test_falla_a_mitad_no_deja_documento_huerfano(con):
+    """Si algo falla después de crear el documento, se revierte todo y se puede reintentar."""
+    prov = terceros.crear(con, "PROVEEDOR", "Proveedor X")
+    # cuenta de tesorería inexistente -> aplicar() falla en pago inmediato (CONTADO)
+    with pytest.raises(ErrorFactura):
+        facturas.registrar(con, "COMPRA", prov, "999-001-0000001", "2026-01-10",
+                           [Item("algo", 1_100_000, 1, 0.10)], condicion="CONTADO",
+                           cuenta_tesoreria="9999")
+    assert con.execute("SELECT COUNT(*) c FROM documento WHERE numero=?",
+                       ("999-001-0000001",)).fetchone()["c"] == 0
+    assert con.execute("SELECT COUNT(*) c FROM asiento WHERE referencia=?",
+                       ("999-001-0000001",)).fetchone()["c"] == 0
+    # el reintento (a crédito) ahora funciona sin chocar con el índice único
+    fid = facturas.registrar(con, "COMPRA", prov, "999-001-0000001", "2026-01-10",
+                             [Item("algo", 1_100_000, 1, 0.10)], condicion="CREDITO")
+    assert facturas.obtener(con, fid)["numero"] == "999-001-0000001"
+
+
 def test_eliminar_asiento_huerfano(con):
     from contabilidad import asientos
     cli = terceros.crear(con, "CLIENTE", "Cliente A")

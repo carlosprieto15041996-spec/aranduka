@@ -46,7 +46,8 @@ def asegurar_ejercicio(con: sqlite3.Connection, anio: int) -> int:
 
 def registrar(con: sqlite3.Connection, fecha: str, concepto: str,
               lineas: list[Linea | dict], referencia: str | None = None,
-              usuario: str = "sistema", abrir_ejercicio: bool = False) -> int:
+              usuario: str = "sistema", abrir_ejercicio: bool = False,
+              commit: bool = True) -> int:
     lineas = [Linea(**l) if isinstance(l, dict) else l for l in lineas]
     if len(lineas) < 2:
         raise ErrorAsiento("Un asiento necesita al menos dos líneas")
@@ -100,7 +101,8 @@ def registrar(con: sqlite3.Connection, fecha: str, concepto: str,
          for l in lineas],
     )
     auditar(con, "registrar", "asiento", asiento_id, concepto, usuario)
-    con.commit()
+    if commit:
+        con.commit()
     return asiento_id
 
 
