@@ -1277,9 +1277,11 @@ async function viewFacturas(view){
       <input type="file" id="fb-file" accept="image/*,application/pdf" style="display:none">
       <div id="fb-form"></div>
     </div>
-    <div class="panel"><h2><span>Facturas registradas (${lista.length})</span>
+    <div class="panel"><h2><span>Facturas registradas (<span id="fb-cuenta">${lista.length}</span>)</span>
       <span class="tools"><button class="gh" id="fb-orden">${orden==='asc'?'↑ Fecha (más antiguas primero)':'↓ Fecha (más recientes primero)'}</button></span></h2>
-      <div id="fb-lista" style="overflow-x:auto"></div></div>
+      ${lista.length>5?'<input id="fb-buscar" placeholder="Buscar por número, proveedor/cliente, fecha o monto…" autocomplete="off" style="width:100%;margin:0 0 8px">':''}
+      <div id="fb-lista" style="overflow-x:auto"></div>
+      <p class="muted" id="fb-nada" style="display:none;margin:6px 0">Ninguna factura coincide con la búsqueda.</p></div>
     ${notas.length?`<div class="panel"><h2><span>Notas de crédito / débito (${notas.length})</span></h2>`+tbl([
       {t:"Fecha",k:"fecha"},{t:"Clase",f:r=>`<span class="badge ${r.clase==='NC'?'bad':'warn'}">${r.clase}</span>`},
       {t:"Tipo",k:"tipo"},{t:"Número",k:"numero"},{t:"Tercero",k:"tercero"},
@@ -1309,6 +1311,22 @@ async function viewFacturas(view){
       s.dataset.actual = s.value;
     }catch(e){ s.value = s.dataset.actual; showErr(e); }
   });
+
+  const fbBuscar = document.getElementById("fb-buscar");
+  if(fbBuscar){
+    // texto de búsqueda por fila (número, tercero, fecha, condición, monto)
+    const filasTr = [...document.querySelectorAll("#fb-lista tbody tr")];
+    filasTr.forEach((tr,i)=>{ const r=lista[i]; if(r) tr.dataset.q =
+      `${r.numero||''} ${r.tercero||''} ${r.fecha||''} ${r.condicion||''} ${r.tipo||''} ${r.total||''} ${r.estado||''}`.toLowerCase(); });
+    fbBuscar.oninput = ()=>{
+      const q = fbBuscar.value.trim().toLowerCase();
+      let vis = 0;
+      filasTr.forEach(tr=>{ const ok = !q || (tr.dataset.q||'').includes(q);
+        tr.style.display = ok ? '' : 'none'; if(ok) vis++; });
+      document.getElementById("fb-cuenta").textContent = q ? vis+'/'+lista.length : lista.length;
+      document.getElementById("fb-nada").style.display = (q && !vis) ? 'block' : 'none';
+    };
+  }
 
   document.getElementById("fb-orden").onclick = ()=>{
     viewFacturas._orden = orden==='asc' ? 'desc' : 'asc'; route();
