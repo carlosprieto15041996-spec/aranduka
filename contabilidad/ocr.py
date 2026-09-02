@@ -34,6 +34,8 @@ _VISION_WORKSPACE: str | None = None   # solo hace falta para claves ligadas a l
 # flash estable vigente sin tener que actualizar el nombre.
 _GEMINI_KEY: str | None = None
 _GEMINI_MODELO = "gemini-flash-latest"
+# Si el modelo principal se queda sin cuota diaria (HTTP 429), se prueba con estos.
+_GEMINI_FALLBACKS = ["gemini-flash-lite-latest"]
 
 
 def configurar_vision(api_key: str | None, modelo: str | None = None,
@@ -233,8 +235,6 @@ def _gemini_campos(ruta: str, insistir_items: bool = False) -> dict:
     import urllib.request
     datos, media = _bytes_y_media(ruta)
     b64 = base64.standard_b64encode(datos).decode()
-    url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
-           f"{_GEMINI_MODELO}:generateContent?key={_GEMINI_KEY}")
     prompt = _PROMPT_VISION
     if insistir_items:
         prompt += ("\n\nIMPORTANTE: mirá con atención la TABLA DE DETALLE / RENGLONES "
@@ -249,26 +249,40 @@ def _gemini_campos(ruta: str, insistir_items: bool = False) -> dict:
     }
     import time as _t
     data = json.dumps(cuerpo).encode()
+    modelos = [_GEMINI_MODELO] + [m for m in _GEMINI_FALLBACKS if m != _GEMINI_MODELO]
+    resp = None
     ult = None
-    for intento in range(3):
-        req = urllib.request.Request(url, data=data,
-                                     headers={"Content-Type": "application/json"}, method="POST")
-        try:
-            resp = json.loads(urllib.request.urlopen(req, timeout=60).read())
+    for mi, modelo in enumerate(modelos):
+        url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
+               f"{modelo}:generateContent?key={_GEMINI_KEY}")
+        agotado = False
+        for intento in range(3):
+            req = urllib.request.Request(url, data=data,
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                resp = json.loads(urllib.request.urlopen(req, timeout=60).read())
+                break
+            except urllib.error.HTTPError as e:
+                ult = e
+                if e.code == 429:
+                    agotado = True
+                    break
+                if e.code in (500, 503) and intento < 2:
+                    _t.sleep(2 * (intento + 1))
+                    continue
+                raise ErrorOCR(f"Gemini: HTTP {e.code} {e.read()[:120].decode(errors='replace')}") from e
+            except Exception as e:  # noqa: BLE001
+                ult = e
+                if intento < 2:
+                    _t.sleep(2)
+                    continue
+                raise ErrorOCR(f"Gemini: {e}") from e
+        if resp is not None:
             break
-        except urllib.error.HTTPError as e:
-            ult = e
-            if e.code in (429, 500, 503) and intento < 2:
-                _t.sleep(2 * (intento + 1))
-                continue
-            raise ErrorOCR(f"Gemini: HTTP {e.code} {e.read()[:120].decode(errors='replace')}") from e
-        except Exception as e:  # noqa: BLE001
-            ult = e
-            if intento < 2:
-                _t.sleep(2)
-                continue
-            raise ErrorOCR(f"Gemini: {e}") from e
-    else:
+        if agotado and mi < len(modelos) - 1:
+            continue  # probar el siguiente modelo
+        raise ErrorOCR(f"Gemini: sin cuota (HTTP 429) en {modelo}")
+    if resp is None:
         raise ErrorOCR(f"Gemini: {ult}")
     try:
         txt = resp["candidates"][0]["content"]["parts"][0]["text"]
