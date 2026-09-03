@@ -42,7 +42,7 @@ _GEMINI_FALLBACKS = ["gemini-flash-latest"]
 _GEMINI_ESCALA = 0.75
 # Tope por intento: el endpoint /facturas/ocr tiene que responder antes de que lo
 # corte el navegador o el proxy de Render (~100 s). Con 2 modelos: ~90 s peor caso.
-_GEMINI_TIMEOUT = int(os.environ.get("ARANDUKA_GEMINI_TIMEOUT", "40"))
+_GEMINI_TIMEOUT = int(os.environ.get("ARANDUKA_GEMINI_TIMEOUT", "34"))
 
 
 def configurar_vision(api_key: str | None, modelo: str | None = None,
@@ -323,20 +323,32 @@ def _gemini_campos(ruta: str, insistir_items: bool = False) -> dict:
             raise ErrorOCR("Gemini no devolvió JSON")
         return _normalizar_vision(json.loads(m.group(0)))
 
-    # cada modelo se prueba una sola vez y con tope de tiempo (el endpoint tiene
-    # que responder rápido). El primero (lite) resuelve la mayoría; si falla o
-    # queda con poca confianza se escala al siguiente y después a Tesseract.
+    import time as _t
+    t_ini = _t.monotonic()
+    # El primero (lite) resuelve la mayoría; si falla o queda dudoso se escala al
+    # siguiente y después a Tesseract. Un reintento corto ante 503/500 solo en el
+    # primer modelo, y solo si queda tiempo (el endpoint no puede colgarse).
     mejor, ult = None, None
-    for modelo in modelos:
-        try:
-            campos = _pedir(modelo)
-        except urllib.error.HTTPError as e:
-            ult = e
-            if e.code in (429, 500, 503):
-                continue
-            raise ErrorOCR(f"Gemini: HTTP {e.code} {e.read()[:120].decode(errors='replace')}") from e
-        except Exception as e:  # noqa: BLE001 (timeout / red / JSON)
-            ult = e
+    for mi, modelo in enumerate(modelos):
+        if mi > 0 and _t.monotonic() - t_ini > 55:
+            break                                    # sin tiempo para escalar
+        campos = None
+        for intento in range(2 if mi == 0 else 1):
+            try:
+                campos = _pedir(modelo)
+                break
+            except urllib.error.HTTPError as e:
+                ult = e
+                if e.code in (500, 503) and intento == 0 and _t.monotonic() - t_ini < 30:
+                    _t.sleep(3)
+                    continue
+                if e.code in (429, 500, 503):
+                    break
+                raise ErrorOCR(f"Gemini: HTTP {e.code} {e.read()[:120].decode(errors='replace')}") from e
+            except Exception as e:  # noqa: BLE001 (timeout / red / JSON)
+                ult = e
+                break
+        if campos is None:
             continue
         def _con_items(c):
             return sum(1 for it in (c.get("items") or [])
