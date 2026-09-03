@@ -1640,22 +1640,42 @@ async function viewDiario(view){
       {t:"Cuenta",raw:r=>r.m.nombre},{t:"Debe",raw:r=>r.m.debe||""},{t:"Haber",raw:r=>r.m.haber||""}], rows);
   }, "libro-diario");
   view.appendChild(head);
+  if(d.asientos.length > 4){
+    view.appendChild(el(`<div class="row"><input id="ld-buscar" placeholder="Buscar por concepto, número, cuenta o monto…" autocomplete="off" style="width:100%;max-width:520px"></div>`));
+  }
   const p = el(`<div class="panel"></div>`);
   let html = `<table><thead><tr><th>Fecha</th><th>Nº</th><th>Código</th><th>Cuenta / concepto</th>
     <th class="num">Debe</th><th class="num">Haber</th></tr></thead><tbody>`;
   d.asientos.forEach(a=>{
+    const q = [a.id, a.fecha, a.concepto, a.referencia,
+      ...a.movimientos.flatMap(m=>[m.cuenta, m.nombre, m.detalle, m.debe, m.haber])]
+      .filter(x=>x!=null&&x!=="").join(" ").toLowerCase();
     a.movimientos.forEach((m,i)=>{
-      html += `<tr class="click" data-id="${a.id}" ${a.anulado?'style="opacity:.45"':''}>
+      html += `<tr class="click ld-row" data-id="${a.id}" data-q="${q.replace(/"/g,"&quot;")}" data-d="${m.debe||0}" data-h="${m.haber||0}" ${a.anulado?'style="opacity:.45"':''}>
         <td>${i===0?a.fecha:""}</td><td>${i===0?a.id:""}</td><td>${m.cuenta}</td>
         <td>${m.nombre}${m.debe?"":`<span class="muted"> · ${m.detalle||a.concepto}</span>`}</td>
         <td class="num">${fmtc(m.debe)}</td><td class="num">${fmtc(m.haber)}</td></tr>`;
     });
   });
-  html += `<tr class="total"><td colspan="4">TOTALES DEL PERÍODO</td>
+  html += `<tr class="total" id="ld-tot"><td colspan="4">TOTALES DEL PERÍODO</td>
     <td class="num">${num(d.total_debe)}</td><td class="num">${num(d.total_haber)}</td></tr></tbody></table>`;
   p.innerHTML = d.asientos.length ? html : '<p class="muted">Sin asientos en el período.</p>';
   p.querySelectorAll("tr.click").forEach(tr=>tr.onclick=()=>verComprobante(tr.dataset.id));
   view.appendChild(p);
+  const bq = document.getElementById("ld-buscar");
+  const tot = document.getElementById("ld-tot");
+  if(bq) bq.oninput = ()=>{
+    const t = bq.value.trim().toLowerCase();
+    let dd = 0, hh = 0, n = 0;
+    p.querySelectorAll("tr.ld-row").forEach(tr=>{
+      const ok = !t || tr.dataset.q.includes(t);
+      tr.style.display = ok ? "" : "none";
+      if(ok && t){ dd += +tr.dataset.d; hh += +tr.dataset.h; n++; }
+    });
+    tot.innerHTML = t
+      ? `<td colspan="4">${n} línea${n===1?"":"s"} · TOTAL FILTRADO</td><td class="num">${num(dd)}</td><td class="num">${num(hh)}</td>`
+      : `<td colspan="4">TOTALES DEL PERÍODO</td><td class="num">${num(d.total_debe)}</td><td class="num">${num(d.total_haber)}</td>`;
+  };
   document.getElementById("btn-nuevo").onclick = ()=>formNuevoAsiento(document.getElementById("form-nuevo"));
 }
 
@@ -1671,16 +1691,18 @@ async function viewMayor(view){
       {t:"Asiento",raw:r=>r.m.asiento_id},{t:"Concepto",raw:r=>r.m.concepto},
       {t:"Debe",raw:r=>r.m.debe||""},{t:"Haber",raw:r=>r.m.haber||""},{t:"Saldo",raw:r=>r.m.saldo}], rows);
   }, "libro-mayor"));
-  const filtro = el(`<div class="row"><input id="my-f" placeholder="Filtrar por código o nombre de cuenta…" style="flex:1;max-width:360px"></div>`);
+  const filtro = el(`<div class="row"><input id="my-f" placeholder="Buscar por cuenta, concepto, asiento o fecha…" style="flex:1;max-width:420px"></div>`);
   view.appendChild(filtro);
   const cont = el(`<div id="my-cont"></div>`);
   view.appendChild(cont);
 
   const pinta = (q)=>{
-    q = (q||"").toLowerCase();
+    q = (q||"").trim().toLowerCase();
     cont.innerHTML = "";
-    const cuentas = data.cuentas.filter(c=> !q || c.cuenta.includes(q) || c.nombre.toLowerCase().includes(q));
-    if(!cuentas.length){ cont.innerHTML = '<p class="muted">Sin cuentas con movimiento.</p>'; return; }
+    const match = c=> !q || c.cuenta.includes(q) || c.nombre.toLowerCase().includes(q)
+      || c.movimientos.some(m=>`${m.fecha} ${m.asiento_id} ${m.concepto||""}`.toLowerCase().includes(q));
+    const cuentas = data.cuentas.filter(match);
+    if(!cuentas.length){ cont.innerHTML = '<p class="muted">Ninguna cuenta coincide con la búsqueda.</p>'; return; }
     cuentas.forEach(c=>{
       const p = el(`<div class="panel"></div>`);
       let h = `<h2>${c.cuenta} · ${c.nombre} <span class="muted" style="font-weight:400">(${c.naturaleza.toLowerCase()})</span></h2>

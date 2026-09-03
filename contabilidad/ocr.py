@@ -142,6 +142,14 @@ class ExtractorTesseract(Extractor):
 
     def _ocr(self, img) -> str:
         import pytesseract
+        # enderezar: Tesseract detecta la orientación (foto rotada / boca abajo)
+        try:
+            osd = pytesseract.image_to_osd(img)
+            rot = int(re.search(r"Rotate:\s*(\d+)", osd).group(1))
+            if rot:
+                img = img.rotate(-rot, expand=True)
+        except Exception:
+            pass
         for lang in ([self._lang] if self._lang else []) + [None]:
             try:
                 return pytesseract.image_to_string(img, lang=lang) if lang \
@@ -207,6 +215,9 @@ Reglas:
 - Si un campo no está o es ilegible, poné null (o 0 para los importes).
 - Respetá la aritmética: gravado_10 + iva_10 + gravado_5 + iva_5 + exento = total.
 - En facturas manuscritas, leé también los renglones escritos a mano, uno por uno.
+- La foto puede estar ROTADA, boca abajo, torcida, con sombra, arrugada o sucia: \
+igual leela (rotala mentalmente si hace falta) y sacá TODOS los ítems. No devuelvas \
+'items' vacío si en la imagen hay una tabla de renglones, aunque esté inclinada o borrosa.
 """
 
 
@@ -250,16 +261,26 @@ def _vision_campos(ruta: str, insistir_items: bool = False) -> dict:
 
 def _bytes_y_media(ruta: str) -> tuple[bytes, str]:
     ext = os.path.splitext(ruta)[1].lower()
-    media = _MEDIA.get(ext)
     with open(ruta, "rb") as fh:
         datos = fh.read()
-    if media is None:
+    if ext == ".pdf":
+        return datos, "application/pdf"
+    # Toda imagen pasa por PIL: corrige la orientación EXIF (fotos de celular que
+    # quedan de costado), la achica si es gigante (más rápido) y normaliza a PNG.
+    try:
         import io
-        from PIL import Image
+        from PIL import Image, ImageOps
+        img = Image.open(io.BytesIO(datos))
+        img = ImageOps.exif_transpose(img)          # respeta la rotación de la cámara
+        img = img.convert("RGB")
+        if max(img.size) > 2200:                     # fotos de 4000px+ -> más lento y sin ganancia
+            img.thumbnail((2200, 2200), Image.LANCZOS)
         buf = io.BytesIO()
-        Image.open(ruta).convert("RGB").save(buf, format="PNG")
-        datos, media = buf.getvalue(), "image/png"
-    return datos, media
+        img.save(buf, format="PNG")
+        return buf.getvalue(), "image/png"
+    except Exception:
+        media = _MEDIA.get(ext) or "image/jpeg"
+        return datos, media
 
 
 def _gemini_campos(ruta: str, insistir_items: bool = False) -> dict:
