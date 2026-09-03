@@ -8,10 +8,18 @@ services:
       - ./data/backups:/data/backups
     environment:
       CONTABILIDAD_DB: /data/contabilidad.db
-      # Vacío -> SQLite (archivo en el volumen).
-      # Para PostgreSQL: exportá DATABASE_URL antes de `docker compose up`
-      # y levantá también el servicio `db`:  docker compose --profile pg up -d
+      # DATABASE_URL vacío -> SQLite local (archivo en el volumen).
+      # Para usar la MISMA base que producción, poné la connection string de Neon
+      # en un archivo .env junto a este archivo (ver .env.ejemplo).
       DATABASE_URL: ${DATABASE_URL:-}
+      # Login: 1 = exige usuario/contraseña (recomendado si compartís la base con producción).
+      ARANDUKA_SEGURIDAD_ACTIVA: ${ARANDUKA_SEGURIDAD_ACTIVA:-1}
+      # OCR por foto (opcional): pegá las API keys en .env si querés leer facturas acá.
+      ARANDUKA_GEMINI_API_KEY: ${ARANDUKA_GEMINI_API_KEY:-}
+      ARANDUKA_OCR_API_KEY: ${ARANDUKA_OCR_API_KEY:-}
+      ARANDUKA_OCR_WORKSPACE: ${ARANDUKA_OCR_WORKSPACE:-}
+      # Vacío -> esta copia local NO manda los emails de vencimientos (los manda Render).
+      ARANDUKA_CRON_TOKEN: ""
     restart: unless-stopped
 
   # PostgreSQL local (perfil opcional): docker compose --profile pg up -d

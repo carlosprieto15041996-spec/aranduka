@@ -44,6 +44,8 @@ contable serve --port 8000     # API + interfaz web
 
 Con Docker: `docker compose up -d --build` (datos en un volumen, copia diaria opcional con `--profile backup`). Guía completa en [docs/despliegue.md](docs/despliegue.md).
 
+En una PC del estudio (doble clic, conectada a la misma base que producción): ver [docs/local.md](docs/local.md) — `arrancar.bat` / `apagar.bat` / `actualizar.bat`.
+
 ## Uso rápido
 
 ```bash
