@@ -341,7 +341,7 @@ def test_ocr_vision_normaliza_manuscrita():
 
 def test_ocr_vision_se_usa_si_hay_key(monkeypatch, tmp_path):
     llamado = {}
-    def fake(ruta):
+    def fake(ruta, insistir_items=False):
         llamado["ruta"] = ruta
         return {"total": 99000, "confianza": 0.9, "items": [],
                 "ruc_emisor": "80012345-6", "timbrado": "12345678",

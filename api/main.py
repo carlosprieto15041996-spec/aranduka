@@ -1793,6 +1793,15 @@ async def factura_ocr(archivo: UploadFile = File(...)):
                                   os.environ.get("ARANDUKA_OCR_WORKSPACE", ""))
         ocr_mod.configurar_gemini(_gem_key if _ia else "",
                                   config.get(con, "ocr_gemini_modelo", "gemini-flash-latest"))
+        # pasarle el plan de cuentas de la empresa al modelo para que elija el código exacto
+        try:
+            ocr_mod.configurar_cuentas([
+                dict(x) for x in con.execute(
+                    "SELECT codigo, nombre, naturaleza FROM cuenta "
+                    "WHERE activa = 1 AND imputable = 1 AND naturaleza IN ('GASTO','INGRESO','ACTIVO','PASIVO') "
+                    "ORDER BY naturaleza, codigo")])
+        except Exception:
+            ocr_mod.configurar_cuentas(None)
         try:
             r = ocr_mod.extraer(str(destino))
             campos, motor, aviso = r["campos"], r["motor"], None
@@ -1839,9 +1848,21 @@ async def factura_ocr(archivo: UploadFile = File(...)):
             campos["nombre_tercero_sugerido"] = nom_ocr
         texto_ocr = " ".join(str(campos.get(k) or "") for k in ("nombre_emisor", "nombre_receptor",
                              "nombre_tercero_sugerido", "detalle", "concepto"))
-        cuenta_sugerida = facturas_mod.sugerir_cuenta(
-            con, campos["tipo"], tercero["id"] if tercero else None,
-            campos.get("items"), texto_ocr, campos.get("rubro"))
+        # cuenta habitual del proveedor/cliente (correcciones previas) -> tiene prioridad
+        cta_tercero = None
+        if tercero:
+            row = con.execute("SELECT cuenta_resultado FROM tercero WHERE id = ?",
+                              (tercero["id"],)).fetchone()
+            cta_tercero = row["cuenta_resultado"] if row else None
+        cta_ia = campos.get("cuenta_sugerida")
+        if not cta_tercero and cta_ia and con.execute(
+                "SELECT 1 FROM cuenta WHERE codigo = ? AND activa = 1 AND imputable = 1",
+                (cta_ia,)).fetchone():
+            cuenta_sugerida = cta_ia          # tercero nuevo: gana el código que eligió la IA
+        else:
+            cuenta_sugerida = facturas_mod.sugerir_cuenta(
+                con, campos["tipo"], tercero["id"] if tercero else None,
+                campos.get("items"), texto_ocr, campos.get("rubro"))
         return {"imagen": destino.name, "campos": campos, "motor": motor,
                 "tipo": campos["tipo"], "rol": rol, "ruc_tercero": ruc_tercero,
                 "tercero": tercero, "aviso": aviso, "cuenta_sugerida": cuenta_sugerida}

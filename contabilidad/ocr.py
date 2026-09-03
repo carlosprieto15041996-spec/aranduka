@@ -34,8 +34,11 @@ _VISION_WORKSPACE: str | None = None   # solo hace falta para claves ligadas a l
 # flash estable vigente sin tener que actualizar el nombre.
 _GEMINI_KEY: str | None = None
 _GEMINI_MODELO = "gemini-flash-latest"
-# Si el modelo principal se queda sin cuota diaria (HTTP 429), se prueba con estos.
+# Si el modelo principal se queda sin cuota (429) o está lento/caído, se prueba con estos.
 _GEMINI_FALLBACKS = ["gemini-flash-lite-latest"]
+# Tope por intento: el endpoint /facturas/ocr tiene que responder antes de que lo
+# corte el navegador o el proxy de Render (~100 s). Con 2 modelos: ~90 s peor caso.
+_GEMINI_TIMEOUT = int(os.environ.get("ARANDUKA_GEMINI_TIMEOUT", "40"))
 
 
 def configurar_vision(api_key: str | None, modelo: str | None = None,
@@ -54,6 +57,31 @@ def configurar_gemini(api_key: str | None, modelo: str | None = None) -> None:
     _GEMINI_KEY = (api_key or "").strip() or None
     if modelo:
         _GEMINI_MODELO = modelo
+
+
+# Plan de cuentas de la empresa que se le pasa al modelo para que elija el código
+# exacto de la cuenta de gasto/ingreso (no solo un rubro genérico).
+_CUENTAS_HINT: str = ""
+_CUENTAS_CODIGOS: set[str] = set()
+
+
+def configurar_cuentas(cuentas: list[dict] | None) -> None:
+    """`cuentas`: filas {codigo, nombre, naturaleza} imputables de gasto/ingreso.
+    El modelo devolverá `cuenta_sugerida` con uno de esos códigos."""
+    global _CUENTAS_HINT, _CUENTAS_CODIGOS
+    cuentas = cuentas or []
+    _CUENTAS_CODIGOS = {str(c["codigo"]) for c in cuentas}
+    if not cuentas:
+        _CUENTAS_HINT = ""
+        return
+    lineas = "\n".join(f"  {c['codigo']}  {c['nombre']}  ({c['naturaleza'].lower()})"
+                       for c in cuentas)
+    _CUENTAS_HINT = (
+        "\n\nPLAN DE CUENTAS de esta empresa (elegí la contrapartida más adecuada "
+        "según el detalle de la factura):\n" + lineas +
+        "\n\nAgregá al JSON la clave \"cuenta_sugerida\" con el CÓDIGO exacto de la "
+        "cuenta de gasto (si es compra) o de ingreso (si es venta) de esa lista. "
+        "Si ninguna encaja bien, poné null.")
 
 
 class ErrorOCR(Exception):
@@ -199,7 +227,7 @@ def _vision_campos(ruta: str, insistir_items: bool = False) -> dict:
     bloque = {"type": tipo_bloque,
               "source": {"type": "base64", "media_type": media, "data": b64}}
 
-    prompt = _PROMPT_VISION
+    prompt = _PROMPT_VISION + _CUENTAS_HINT
     if insistir_items:
         prompt += ("\n\nIMPORTANTE: mirá con atención la TABLA DE DETALLE / RENGLONES y "
                    "cargá CADA fila en 'items'. No devuelvas 'items' vacío si hay renglones.")
@@ -235,7 +263,7 @@ def _gemini_campos(ruta: str, insistir_items: bool = False) -> dict:
     import urllib.request
     datos, media = _bytes_y_media(ruta)
     b64 = base64.standard_b64encode(datos).decode()
-    prompt = _PROMPT_VISION
+    prompt = _PROMPT_VISION + _CUENTAS_HINT
     if insistir_items:
         prompt += ("\n\nIMPORTANTE: mirá con atención la TABLA DE DETALLE / RENGLONES "
                    "de la factura (columnas cantidad, descripción, precio, importe) y "
@@ -247,46 +275,29 @@ def _gemini_campos(ruta: str, insistir_items: bool = False) -> dict:
         ]}],
         "generationConfig": {"temperature": 0, "responseMimeType": "application/json"},
     }
-    import time as _t
     data = json.dumps(cuerpo).encode()
     modelos = [_GEMINI_MODELO] + [m for m in _GEMINI_FALLBACKS if m != _GEMINI_MODELO]
     resp = None
     ult = None
-    for mi, modelo in enumerate(modelos):
+    # una sola pasada por modelo, con tope de tiempo: el endpoint tiene que
+    # responder rápido o el navegador/Render lo corta. Si Gemini está lento o
+    # caído, se pasa al siguiente modelo y después a Tesseract.
+    for modelo in modelos:
         url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
                f"{modelo}:generateContent?key={_GEMINI_KEY}")
-        ultimo_mod = (mi == len(modelos) - 1)
-        pasar = False   # saltar al siguiente modelo (cuota agotada o servidor saturado)
-        for intento in range(3):
-            req = urllib.request.Request(url, data=data,
-                                         headers={"Content-Type": "application/json"}, method="POST")
-            try:
-                resp = json.loads(urllib.request.urlopen(req, timeout=60).read())
-                break
-            except urllib.error.HTTPError as e:
-                ult = e
-                if e.code == 429:
-                    pasar = True
-                    break
-                if e.code in (500, 503):
-                    if intento < 2:
-                        _t.sleep(2 * (intento + 1))
-                        continue
-                    pasar = True   # sigue saturado: probar con el otro modelo
-                    break
-                raise ErrorOCR(f"Gemini: HTTP {e.code} {e.read()[:120].decode(errors='replace')}") from e
-            except Exception as e:  # noqa: BLE001
-                ult = e
-                if intento < 2:
-                    _t.sleep(2)
-                    continue
-                pasar = True
-                break
-        if resp is not None:
+        req = urllib.request.Request(url, data=data,
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            resp = json.loads(urllib.request.urlopen(req, timeout=_GEMINI_TIMEOUT).read())
             break
-        if pasar and not ultimo_mod:
-            continue  # probar el siguiente modelo
-        raise ErrorOCR(f"Gemini: {ult}")
+        except urllib.error.HTTPError as e:
+            ult = e
+            if e.code in (429, 500, 503):
+                continue  # cuota agotada o saturado: probar el siguiente modelo
+            raise ErrorOCR(f"Gemini: HTTP {e.code} {e.read()[:120].decode(errors='replace')}") from e
+        except Exception as e:  # noqa: BLE001 (timeout / red): probar el siguiente
+            ult = e
+            continue
     if resp is None:
         raise ErrorOCR(f"Gemini: {ult}")
     try:
@@ -314,8 +325,12 @@ def _normalizar_vision(d: dict) -> dict:
         "gravado_5": n("gravado_5"), "iva_5": n("iva_5"),
         "exento": n("exento"), "total": n("total"),
         "rubro": (str(g("rubro")).strip().lower() or None) if g("rubro") else None,
+        "cuenta_sugerida": None,
         "items": [], "confianza": 0.0,
     }
+    cs = str(g("cuenta_sugerida") or "").strip()
+    if cs and (not _CUENTAS_CODIGOS or cs in _CUENTAS_CODIGOS):
+        campos["cuenta_sugerida"] = cs
     for k in ("ruc_emisor", "ruc_receptor"):
         v = g(k)
         if v:
@@ -431,16 +446,7 @@ def extraer(ruta: str) -> dict:
         if not activo:
             continue
         try:
-            campos = fn(ruta)
-            # si leyó la cabecera pero no sacó ningún ítem, un segundo intento
-            # (a veces la primera pasada se saltea la tabla del detalle)
-            if not campos.get("items") and campos.get("numero"):
-                try:
-                    campos2 = fn(ruta, insistir_items=True)
-                    if campos2.get("items"):
-                        campos = campos2
-                except Exception:
-                    pass
+            campos = fn(ruta, insistir_items=True)
             r = {"texto": "", "campos": campos, "motor": nombre}
             if campos.get("confianza", 0) >= 0.5:
                 return r
