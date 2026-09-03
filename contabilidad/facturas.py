@@ -121,9 +121,17 @@ def sugerir_cuenta(con, tipo: str, tercero_id: int | None,
         if nombre:
             texto = f"{nombre['nombre']} {texto}"
 
-    cod_rubro = RUBRO_CUENTA.get((rubro or "").strip().lower())
+    # el rubro que da la IA es desde la óptica del EMISOR; si contradice el tipo
+    # de esta factura (venta_* en una compra, o al revés) se ignora
+    rubro = (rubro or "").strip().lower()
+    contradice = (tipo == "COMPRA" and rubro.startswith("venta_")) or \
+                 (tipo == "VENTA" and not rubro.startswith("venta_") and rubro not in ("", "otros"))
+    cod_rubro = None if contradice else RUBRO_CUENTA.get(rubro)
     if cod_rubro and _activa(cod_rubro):
-        return cod_rubro
+        _n = con.execute("SELECT naturaleza FROM cuenta WHERE codigo = ?", (cod_rubro,)).fetchone()
+        ok = _n and ((tipo == "VENTA") == (_n["naturaleza"] == "INGRESO"))
+        if ok:
+            return cod_rubro
 
     for it in (items or []):
         d = it.get("descripcion") if isinstance(it, dict) else getattr(it, "descripcion", "")

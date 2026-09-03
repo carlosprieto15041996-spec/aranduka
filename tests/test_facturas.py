@@ -202,6 +202,9 @@ def test_sugerir_cuenta_por_rubro_de_la_ia(con):
     assert facturas.sugerir_cuenta(con, "VENTA", None, rubro="venta_servicios") == "7050"
     # rubro desconocido -> cae a la cascada normal (default)
     assert facturas.sugerir_cuenta(con, "COMPRA", prov, rubro="cualquiera") == "6000"
+    # rubro con la dirección equivocada (la IA lo ve desde el emisor) -> se ignora
+    assert facturas.sugerir_cuenta(con, "COMPRA", prov, rubro="venta_mercaderia") == "6000"
+    assert facturas.sugerir_cuenta(con, "VENTA", None, rubro="mercaderia") == "7000"
 
 
 def test_sugerir_cuenta_por_palabra_clave(con):
