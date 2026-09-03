@@ -13,7 +13,8 @@ COPY api/ ./api/
 COPY scripts/ ./scripts/
 COPY web/ ./web/
 
-RUN pip install --no-cache-dir ".[postgres]"
+# reintentos y timeout más largos: PyPI a veces corta la descarga a mitad
+RUN pip install --no-cache-dir --retries 5 --timeout 120 ".[postgres]"
 
 # Identificador de compilación (la interfaz avisa de la actualización cuando cambia).
 # Muchos hosts lo pasan solos:  --build-arg ARANDUKA_BUILD=$SOURCE_COMMIT
