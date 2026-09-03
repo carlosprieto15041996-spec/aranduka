@@ -1,0 +1,64 @@
+name: Copia de seguridad de la base
+
+# Respaldo propio, independiente de la retención de Neon (que en el plan free es
+# corta). Hace pg_dump de TODAS las bases del proyecto (la de control + una por
+# cliente) y guarda el resultado como artefacto de GitHub (90 días).
+#
+# Requiere el secret del repo:  DATABASE_URL  (la misma connection string de Neon
+# que está en Render). Si falta, el workflow avisa y no falla.
+#
+# Para descargar una copia: pestaña Actions -> esta corrida -> "Artifacts".
+# Para restaurar: pg_restore --clean --if-exists -d "<url>" <archivo.dump>
+
+on:
+  schedule:
+    - cron: "30 6 * * *"     # 06:30 UTC = 03:30 en Paraguay (poco tráfico)
+  workflow_dispatch: {}
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Instalar cliente de PostgreSQL 17
+        run: |
+          sudo sh -c 'echo "deb http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+          curl -fsS https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/pgdg.gpg
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17
+
+      - name: pg_dump de todas las bases
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::warning::No hay secret DATABASE_URL. Agregalo en Settings -> Secrets -> Actions."
+            echo "sin-secret" > SIN_BACKUP.txt
+            exit 0
+          fi
+          stamp=$(date -u +%Y%m%d-%H%M)
+          mkdir -p "backup-$stamp"
+          # base 'postgres' para listar las demás
+          admin_url=$(echo "$DATABASE_URL" | sed -E 's#(://[^/]+/)[^/?]+#\1postgres#')
+          bases=$(psql "$admin_url" -Atqc \
+            "SELECT datname FROM pg_database WHERE datname NOT IN ('postgres','template0','template1') ORDER BY datname")
+          echo "Bases a respaldar:"; echo "$bases"
+          for b in $bases; do
+            url=$(echo "$DATABASE_URL" | sed -E "s#(://[^/]+/)[^/?]+#\1$b#")
+            echo "  -> $b"
+            pg_dump "$url" -Fc --no-owner --no-privileges -f "backup-$stamp/$b.dump"
+          done
+          ls -lh "backup-$stamp"
+          echo "ARTIFACT_NAME=aranduka-backup-$stamp" >> "$GITHUB_ENV"
+          echo "ARTIFACT_PATH=backup-$stamp" >> "$GITHUB_ENV"
+
+      - name: Subir el artefacto
+        if: ${{ env.ARTIFACT_NAME != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.ARTIFACT_PATH }}
+          retention-days: 90
