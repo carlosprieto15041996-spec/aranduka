@@ -174,10 +174,10 @@ _MEDIA = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
           ".webp": "image/webp", ".gif": "image/gif", ".pdf": "application/pdf"}
 
 _PROMPT_VISION = """\
-Sos un asistente contable en Paraguay. En la imagen hay una factura (puede ser \
-electrónica, de talonario preimpreso o **escrita a mano**). Extraé TODOS los datos, \
-con máxima precisión. Devolvé ÚNICAMENTE un objeto JSON (sin texto adicional, sin \
-```), con estas claves:
+Sos un asistente contable en Paraguay. En la imagen hay una factura: puede ser un \
+KuDE (representación gráfica de factura electrónica), un talonario preimpreso o una \
+factura **escrita a mano**. Extraé TODOS los datos con máxima precisión. Devolvé \
+ÚNICAMENTE un objeto JSON (sin texto adicional, sin ```), con estas claves:
 
 - "ruc_emisor": RUC de quien EMITE la factura (con dígito verificador, ej "80012345-6") o null
 - "nombre_emisor": razón social del emisor o null
@@ -190,18 +190,15 @@ con máxima precisión. Devolvé ÚNICAMENTE un objeto JSON (sin texto adicional
 - "cdc": los 44 dígitos del CDC si es factura electrónica, o null
 - "items": lista con TODOS los renglones del detalle, uno por línea, cada uno:
     { "descripcion",
-      "cantidad" (número; si no figura, 1),
-      "precio_unitario" (número, PRECIO CON IVA INCLUIDO por unidad; si la factura solo \
-muestra el importe del renglón, poné null),
-      "importe" (número, el TOTAL de ese renglón con IVA incluido tal cual figura),
+      "cantidad" (TEXTO, tal cual figura),
+      "precio_unitario" (TEXTO, precio unitario CON IVA incluido, tal cual figura; null si no está),
+      "importe" (TEXTO, el importe / "valor de venta" del renglón CON IVA, tal cual figura),
       "iva_tasa" (0.1, 0.05 o 0 según la columna del renglón) }
   Copiá cada renglón visible aunque falte algún dato. No inventes ni resumas.
-- "gravado_10": base gravada al 10% (sin IVA), número
-- "iva_10": IVA 10%, número
-- "gravado_5": base gravada al 5% (sin IVA), número
-- "iva_5": IVA 5%, número
-- "exento": monto exento, número
-- "total": total de la factura, número
+- "gravado_5", "gravado_10": base gravada (sin IVA) de cada tasa, TEXTO
+- "iva_5", "iva_10": el IVA de cada tasa que figura en "LIQUIDACIÓN IVA" / "TOTAL IVA", TEXTO
+- "exento": monto exento, TEXTO
+- "total": el importe FINAL con IVA incluido (= "TOTAL DE LA OPERACIÓN" / "TOTAL A PAGAR" / "TOTAL GENERAL"), TEXTO
 - "rubro": clasificá el gasto/ingreso en UNA de estas palabras exactas según el detalle:
     mercaderia, servicios_basicos, alquiler, honorarios, utiles_libreria, combustible,
     flete, publicidad, mantenimiento, seguros, intereses, bien_de_uso, rodado, sueldos,
@@ -210,21 +207,25 @@ muestra el importe del renglón, poné null),
    rodado = vehículos; si es una venta usá venta_* ; si dudás, "otros")
 - "confianza": tu confianza global de 0 a 1 (bajala si la letra es difícil o hay campos ilegibles)
 
-Reglas:
-- Los importes en guaraníes van SIN separador de miles y SIN decimales (ej 1500000, no "1.500.000").
+NÚMEROS (clave — no te equivoques):
+- En Paraguay el PUNTO "." y la COMA "," son separadores de MILES. El guaraní NO tiene \
+centavos ni decimales. "20.811.600" son veinte millones; "2.460" son dos mil cuatrocientos sesenta.
+- Devolvé cada importe como TEXTO EXACTO como aparece impreso (ej "20.811.600"). \
+NO lo conviertas a número, NO le saques ni le agregues dígitos.
+
+ESTRUCTURA DEL KuDE (factura electrónica):
+- Las columnas "Valor de Venta" (Exentas / 5% / 10%) YA INCLUYEN el IVA.
+- "TOTAL DE LA OPERACIÓN" / "TOTAL GENERAL" es el importe final con IVA -> ése es "total".
+- "LIQUIDACIÓN IVA (10%)" / "TOTAL IVA" es cuánto IVA hay DENTRO del total; NO se suma aparte.
+- Entonces: gravado_10 = (valor de venta al 10%) menos (iva_10);  total = suma de los "valor de venta".
+
+OTRAS REGLAS:
 - La FECHA en Paraguay es DD/MM/AAAA: "01/09/2026" = 1 de septiembre = "2026-09-01".
-- Si un campo no está o es ilegible, poné null (o 0 para los importes).
-- ARITMÉTICA (obligatoria): gravado_10 + iva_10 + gravado_5 + iva_5 + exento = total, \
-y iva_10 = round(gravado_10 * 0.10), iva_5 = round(gravado_5 * 0.05). Los subtotales \
-impresos ("Gravado 10%", "IVA 10%", "Sub-total") suelen ser MÁS LEGIBLES que el total \
-manuscrito: leelos con cuidado y verificá que el total sea la suma. Si el total que ves \
-no cuadra con los subtotales, corregilo (probablemente le falta o le sobra un cero).
-- Cada renglón: cantidad * precio_unitario ≈ importe del renglón; y la suma de los \
-renglones ≈ gravado + iva. Usá esto para corregir un número mal leído.
-- En facturas manuscritas, leé también los renglones escritos a mano, uno por uno.
-- La foto puede estar ROTADA, boca abajo, torcida, con sombra, arrugada o sucia: \
-igual leela (rotala mentalmente si hace falta) y sacá TODOS los ítems. No devuelvas \
-'items' vacío si en la imagen hay una tabla de renglones, aunque esté inclinada o borrosa.
+- Si un campo no está o es ilegible, poné null.
+- En facturas manuscritas leé también los renglones escritos a mano, uno por uno.
+- La foto puede estar ROTADA, boca abajo, torcida, con sombra o sucia: igual leela \
+(rotala mentalmente si hace falta) y sacá TODOS los ítems. No devuelvas 'items' vacío \
+si en la imagen hay una tabla de renglones.
 """
 
 
@@ -272,31 +273,22 @@ def _bytes_y_media(ruta: str) -> tuple[bytes, str]:
         datos = fh.read()
     if ext == ".pdf":
         return datos, "application/pdf"
-    # Toda imagen pasa por PIL: corrige la orientación EXIF (fotos de celular que
-    # quedan de costado), realza el contraste (ayuda con talonarios manuscritos y
-    # fotos con sombra), la achica si es gigante y normaliza a PNG.
+    # La imagen pasa por PIL solo para lo indispensable: corregir la orientación
+    # EXIF (fotos de celular de costado) y achicar las gigantes. NO se toca el
+    # contraste ni la nitidez: realzar de más hace que el modelo confunda los
+    # separadores de miles con decimales (leía "20.811.600" como "20811,6").
     try:
         import io
-        from PIL import Image, ImageOps, ImageFilter
+        from PIL import Image, ImageOps
         img = Image.open(io.BytesIO(datos))
-        img = ImageOps.exif_transpose(img)
-        img = img.convert("RGB")
-        if max(img.size) > 2400:
-            img.thumbnail((2400, 2400), Image.LANCZOS)
-        if max(img.size) < 1400:                     # foto chica: agrandar mejora la lectura
-            f = 1400 / max(img.size)
-            img = img.resize((int(img.width * f), int(img.height * f)), Image.LANCZOS)
-        try:
-            img = ImageOps.autocontrast(img, cutoff=1)
-            img = img.filter(ImageFilter.UnsharpMask(radius=2, percent=110, threshold=3))
-        except Exception:
-            pass
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        if max(img.size) > 2600:
+            img.thumbnail((2600, 2600), Image.LANCZOS)
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         return buf.getvalue(), "image/png"
     except Exception:
-        media = _MEDIA.get(ext) or "image/jpeg"
-        return datos, media
+        return datos, _MEDIA.get(ext) or "image/jpeg"
 
 
 def _gemini_campos(ruta: str, insistir_items: bool = False) -> dict:
@@ -444,6 +436,13 @@ def _normalizar_vision(d: dict) -> dict:
             "descripcion": (desc or "Ítem")[:120],
             "cantidad": cant,
             "precio_unitario": pu, "iva_tasa": tasa})
+    # KuDE: si el modelo puso el "valor de venta" (que YA incluye IVA) como
+    # gravado, se corrige a neto = bruto - IVA de esa tasa.
+    for base, iva, tasa in (("gravado_10", "iva_10", 0.10), ("gravado_5", "iva_5", 0.05)):
+        b, i = campos[base], campos[iva]
+        if b > 0 and i > 0 and abs((b - b / (1 + tasa)) - i) <= i * 0.03:
+            campos[base] = round(b - i, 2)      # b era bruto (valor de venta) de esa tasa
+
     # --- reconciliación aritmética ---
     # Tres fuentes del monto: el total, la suma del desglose (gravado+iva), y la
     # suma de los renglones. La que NO coincide con las otras dos probablemente

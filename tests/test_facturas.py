@@ -351,6 +351,22 @@ def test_ocr_corrige_total_mal_leido():
     assert c["fecha"] == "2026-09-01"                 # DD/MM/AAAA, no 9 de enero
 
 
+def test_ocr_kude_importes_como_texto():
+    """KuDE real: el modelo devuelve los importes como texto ('20.811.600') y el
+    'valor de venta' (bruto) como gravado -> se parsea y se pasa a neto."""
+    c = ocr._normalizar_vision({
+        "numero": "001-001-0039169", "fecha": "04/08/2026", "condicion": "Credito",
+        "gravado_10": "20.811.600", "iva_10": "1.891.964", "total": "20.811.600",
+        "confianza": 0.98,
+        "items": [{"descripcion": "BOLSA PEBD CRISTAL", "cantidad": "8460",
+                   "precio_unitario": "2.460", "iva_tasa": 0.1}],
+    })
+    assert c["total"] == 20_811_600
+    assert c["gravado_10"] == 18_919_636 and c["iva_10"] == 1_891_964
+    assert c["items"][0]["cantidad"] == 8460 and c["items"][0]["precio_unitario"] == 2460
+    assert c["fecha"] == "2026-08-04" and c["confianza"] >= 0.9
+
+
 def test_ocr_corrige_total_contra_los_items():
     """Sin desglose, pero los renglones suman bien -> el total sigue a los renglones."""
     c = ocr._normalizar_vision({
