@@ -339,6 +339,28 @@ def test_ocr_vision_normaliza_manuscrita():
     assert c["total"] == 40000 and c["confianza"] >= 0.8
 
 
+def test_ocr_corrige_total_mal_leido():
+    """El modelo leyó mal el total manuscrito (1505 en vez de 1.505.000) pero
+    los subtotales impresos están bien -> el sistema reconstruye el total."""
+    c = ocr._normalizar_vision({
+        "numero": "001-001-0004360", "fecha": "01/09/2026",
+        "gravado_10": 1368182, "iva_10": 136818,
+        "total": 1505, "confianza": 1.0, "items": [],
+    })
+    assert 1_500_000 <= c["total"] <= 1_510_000       # ~1.505.000
+    assert c["fecha"] == "2026-09-01"                 # DD/MM/AAAA, no 9 de enero
+
+
+def test_ocr_corrige_total_contra_los_items():
+    """Sin desglose, pero los renglones suman bien -> el total sigue a los renglones."""
+    c = ocr._normalizar_vision({
+        "numero": "X", "total": 132000, "confianza": 1.0,
+        "items": [{"descripcion": "Taladro", "cantidad": 1,
+                   "precio_unitario": 1320000, "iva_tasa": 0.1}],
+    })
+    assert c["total"] == 1_320_000
+
+
 def test_ocr_vision_se_usa_si_hay_key(monkeypatch, tmp_path):
     llamado = {}
     def fake(ruta, insistir_items=False):

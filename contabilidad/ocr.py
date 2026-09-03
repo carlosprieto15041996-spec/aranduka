@@ -212,8 +212,15 @@ muestra el importe del renglón, poné null),
 
 Reglas:
 - Los importes en guaraníes van SIN separador de miles y SIN decimales (ej 1500000, no "1.500.000").
+- La FECHA en Paraguay es DD/MM/AAAA: "01/09/2026" = 1 de septiembre = "2026-09-01".
 - Si un campo no está o es ilegible, poné null (o 0 para los importes).
-- Respetá la aritmética: gravado_10 + iva_10 + gravado_5 + iva_5 + exento = total.
+- ARITMÉTICA (obligatoria): gravado_10 + iva_10 + gravado_5 + iva_5 + exento = total, \
+y iva_10 = round(gravado_10 * 0.10), iva_5 = round(gravado_5 * 0.05). Los subtotales \
+impresos ("Gravado 10%", "IVA 10%", "Sub-total") suelen ser MÁS LEGIBLES que el total \
+manuscrito: leelos con cuidado y verificá que el total sea la suma. Si el total que ves \
+no cuadra con los subtotales, corregilo (probablemente le falta o le sobra un cero).
+- Cada renglón: cantidad * precio_unitario ≈ importe del renglón; y la suma de los \
+renglones ≈ gravado + iva. Usá esto para corregir un número mal leído.
 - En facturas manuscritas, leé también los renglones escritos a mano, uno por uno.
 - La foto puede estar ROTADA, boca abajo, torcida, con sombra, arrugada o sucia: \
 igual leela (rotala mentalmente si hace falta) y sacá TODOS los ítems. No devuelvas \
@@ -266,15 +273,24 @@ def _bytes_y_media(ruta: str) -> tuple[bytes, str]:
     if ext == ".pdf":
         return datos, "application/pdf"
     # Toda imagen pasa por PIL: corrige la orientación EXIF (fotos de celular que
-    # quedan de costado), la achica si es gigante (más rápido) y normaliza a PNG.
+    # quedan de costado), realza el contraste (ayuda con talonarios manuscritos y
+    # fotos con sombra), la achica si es gigante y normaliza a PNG.
     try:
         import io
-        from PIL import Image, ImageOps
+        from PIL import Image, ImageOps, ImageFilter
         img = Image.open(io.BytesIO(datos))
-        img = ImageOps.exif_transpose(img)          # respeta la rotación de la cámara
+        img = ImageOps.exif_transpose(img)
         img = img.convert("RGB")
-        if max(img.size) > 2200:                     # fotos de 4000px+ -> más lento y sin ganancia
-            img.thumbnail((2200, 2200), Image.LANCZOS)
+        if max(img.size) > 2400:
+            img.thumbnail((2400, 2400), Image.LANCZOS)
+        if max(img.size) < 1400:                     # foto chica: agrandar mejora la lectura
+            f = 1400 / max(img.size)
+            img = img.resize((int(img.width * f), int(img.height * f)), Image.LANCZOS)
+        try:
+            img = ImageOps.autocontrast(img, cutoff=1)
+            img = img.filter(ImageFilter.UnsharpMask(radius=2, percent=110, threshold=3))
+        except Exception:
+            pass
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         return buf.getvalue(), "image/png"
@@ -428,25 +444,47 @@ def _normalizar_vision(d: dict) -> dict:
             "descripcion": (desc or "Ítem")[:120],
             "cantidad": cant,
             "precio_unitario": pu, "iva_tasa": tasa})
-    # ítems vs total: si suman parecido, escalarlos para que cuadren exacto;
-    # si no hay total, tomarlo de los ítems
+    # --- reconciliación aritmética ---
+    # Tres fuentes del monto: el total, la suma del desglose (gravado+iva), y la
+    # suma de los renglones. La que NO coincide con las otras dos probablemente
+    # está mal leída (típico: un cero de más o de menos en el total manuscrito).
     suma_it = sum(i["cantidad"] * i["precio_unitario"] for i in campos["items"])
-    if campos["items"] and suma_it > 0:
-        if not campos["total"]:
-            campos["total"] = round(suma_it, 2)
-        elif abs(suma_it - campos["total"]) <= campos["total"] * 0.15:
-            factor = campos["total"] / suma_it
-            for i in campos["items"]:
-                i["precio_unitario"] = round(i["precio_unitario"] * factor, 2)
-
-    # coherencia del desglose
     desg = sum(campos[k] for k in ("gravado_10", "iva_10", "gravado_5", "iva_5", "exento"))
-    if campos["total"] and (not desg or abs(desg - campos["total"]) > campos["total"] * 0.02):
-        campos["gravado_10"] = round(campos["total"] / 1.10, 2)
-        campos["iva_10"] = round(campos["total"] - campos["gravado_10"], 2)
+    tot = campos["total"]
+
+    def _parecidos(a, b):
+        return a > 0 and b > 0 and abs(a - b) <= max(a, b) * 0.05
+
+    def _mismo_orden(a, b):
+        """b es a con un cero de más/menos (o dos, o tres): devuelve el b corregido."""
+        for k in (10, 100, 1000, 0.1, 0.01, 0.001):
+            if _parecidos(a * k, b):
+                return a * k
+        return None
+
+    ref = desg or suma_it            # referencia = el desglose; si no, los renglones
+    if desg and suma_it and not _parecidos(desg, suma_it):
+        ref = max(desg, suma_it)     # si difieren, el mayor suele ser el correcto
+    if ref > 0:
+        if not tot or not _parecidos(tot, ref):
+            corr = _mismo_orden(tot, ref) if tot else None
+            campos["total"] = tot = round(corr if corr else ref, 2)
+    elif tot and not desg:
+        # solo tenemos el total: derivamos el desglose (todo al 10%, lo más común)
+        campos["gravado_10"] = round(tot / 1.10, 2)
+        campos["iva_10"] = round(tot - campos["gravado_10"], 2)
+
+    # si el total quedó firme y hay renglones, escalarlos para que cuadren exacto
+    if campos["items"] and suma_it > 0 and tot and abs(suma_it - tot) <= tot * 0.15:
+        factor = tot / suma_it
+        for i in campos["items"]:
+            i["precio_unitario"] = round(i["precio_unitario"] * factor, 2)
+    # si el desglose no cuadra con el total firme, recalcularlo desde el total
+    desg = sum(campos[k] for k in ("gravado_10", "iva_10", "gravado_5", "iva_5", "exento"))
+    if tot and (not desg or abs(desg - tot) > tot * 0.02):
+        campos["gravado_10"] = round(tot / 1.10, 2)
+        campos["iva_10"] = round(tot - campos["gravado_10"], 2)
         campos["gravado_5"] = campos["iva_5"] = campos["exento"] = 0.0
-    elif desg and not campos["total"]:
-        campos["total"] = round(desg, 2)
     conf = d.get("confianza")
     try:
         conf = float(conf)
