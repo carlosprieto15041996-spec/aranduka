@@ -1479,17 +1479,32 @@ async function viewFacturas(view){
     };
     // pre-cargar ítems desde la factura a editar, el OCR, o una fila vacía
     const c = ocr?.campos;
-    if(edit && edit.items && edit.items.length){
-      edit.items.forEach(it=>addRow(it.descripcion, it.cantidad||1, it.precio_unitario||0, String(it.iva_tasa)));
-    } else if(c && Array.isArray(c.items) && c.items.length){
-      // el OCR reconoció el detalle línea por línea
-      c.items.forEach(it=>addRow(it.descripcion, it.cantidad||1, Math.round(it.precio_unitario||0),
-        it.iva_tasa!=null ? String(it.iva_tasa) : "0.10"));
-    } else if(c && c.total){
+    const itemsConPrecio = (c?.items||[]).filter(it=>(+it.precio_unitario||0) > 0);
+    const desglose = ()=>{
       if(c.gravado_10||c.iva_10) addRow("Gravado 10% (según factura)",1,Math.round((c.gravado_10||0)+(c.iva_10||0)),"0.10");
       if(c.gravado_5||c.iva_5) addRow("Gravado 5%",1,Math.round((c.gravado_5||0)+(c.iva_5||0)),"0.05");
       if(c.exento) addRow("Exento",1,Math.round(c.exento),"0");
-      if(!body.children.length) addRow("Total factura",1,c.total,"0.10");
+      if(!body.children.length && c.total) addRow("Total factura (revisá el detalle)",1,Math.round(c.total),"0.10");
+    };
+    if(edit && edit.items && edit.items.length){
+      edit.items.forEach(it=>addRow(it.descripcion, it.cantidad||1, it.precio_unitario||0, String(it.iva_tasa)));
+    } else if(itemsConPrecio.length){
+      // el OCR reconoció el detalle línea por línea con precios
+      itemsConPrecio.forEach(it=>addRow(it.descripcion, it.cantidad||1, Math.round(it.precio_unitario||0),
+        it.iva_tasa!=null ? String(it.iva_tasa) : "0.10"));
+    } else if(c && (c.total || c.gravado_10 || c.iva_10)){
+      // leyó el monto pero no los precios por renglón
+      const desc1 = (c.items||[]).filter(it=>(it.descripcion||"").trim());
+      if(desc1.length===1 && c.total && !(c.gravado_10||c.iva_10||c.gravado_5)){
+        // un solo renglón descripto pero sin precio: cantidad 1 y el total como precio
+        addRow(desc1[0].descripcion.slice(0,80), 1, Math.round(c.total), "0.10");
+      } else {
+        desglose();
+      }
+    } else if(c && c.items && c.items.length){
+      // último recurso: descripciones sin precio, para que el usuario complete
+      c.items.forEach(it=>addRow(it.descripcion, it.cantidad||1, 0,
+        it.iva_tasa!=null ? String(it.iva_tasa) : "0.10"));
     } else addRow();
 
     document.getElementById("ff-save").onclick = async ()=>{
