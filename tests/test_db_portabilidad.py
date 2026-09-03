@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-_PG = os.environ.get("ARANDUKA_TEST_PG") == "1" and os.environ.get("DATABASE_URL")
+_PG = bool(os.environ.get("ARANDUKA_TEST_PG") == "1" and os.environ.get("DATABASE_URL"))
 
 from contabilidad.db import ESQUEMA, _a_postgres, _traducir, _TABLAS_ID
 
