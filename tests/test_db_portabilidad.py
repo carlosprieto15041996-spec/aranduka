@@ -89,3 +89,24 @@ def test_migrar_antes_del_ddl(tmp_path, monkeypatch):
     cols = {r["name"] for r in con.execute("PRAGMA table_info(tercero)")}
     assert "cuenta_resultado" in cols
     con.close()
+
+
+@pytest.mark.skipif(_PG, reason="usa PRAGMA de SQLite")
+def test_inicializar_reconstruye_una_base_vaciada(tmp_path, monkeypatch):
+    """Si la base quedó vacía pero la marca de 'ya inicializada' persiste
+    (p. ej. tras recrear una base PostgreSQL con el mismo DSN), inicializar()
+    debe rehacer el esquema y sembrar el plan, no saltarse todo."""
+    from contabilidad import conectar, inicializar
+    from contabilidad import db as _db
+    p = tmp_path / "recreada.db"
+    monkeypatch.setenv("CONTABILIDAD_DB", str(p))
+    _db._INICIALIZADAS.clear()
+    con = conectar()
+    inicializar(con)
+    assert con.execute("SELECT COUNT(*) FROM cuenta").fetchone()[0] > 0
+    # vaciar como si la base se hubiera recreado, dejando la marca puesta
+    con.executescript("DROP TABLE cuenta; DROP TABLE ejercicio;")
+    con.commit()
+    inicializar(con, forzar=True)
+    assert con.execute("SELECT COUNT(*) FROM cuenta").fetchone()[0] > 0   # plan resembrado
+    con.close()

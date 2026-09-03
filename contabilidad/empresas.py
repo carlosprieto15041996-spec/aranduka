@@ -194,7 +194,7 @@ def _sembrar_base(slug: str, ficha: dict, plan_base: bool) -> None:
     crear_base_empresa(slug)
     c = conectar_empresa(slug)
     try:
-        inicializar(c)
+        inicializar(c, forzar=True)   # base recién creada: siempre correr el DDL + plan
         from .asientos import asegurar_ejercicio
         asegurar_ejercicio(c, date.today().year)
         config.set(c, "fe_razon_social", ficha["nombre"])

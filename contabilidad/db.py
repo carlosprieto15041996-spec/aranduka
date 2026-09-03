@@ -383,6 +383,9 @@ def crear_base_empresa(slug: str) -> None:
             admin.execute(f'CREATE DATABASE "{nombre}"')
     finally:
         admin.close()
+    # la base es nueva: descartá la marca vieja para que inicializar() corra el DDL
+    _INICIALIZADAS.discard(dsn_empresa(slug))
+    cerrar_pool(dsn_empresa(slug))
 
 
 def eliminar_base_empresa(slug: str) -> None:
@@ -409,6 +412,7 @@ def eliminar_base_empresa(slug: str) -> None:
                 f"No se pudo eliminar la base '{nombre}': sigue existiendo tras el DROP.")
     finally:
         admin.close()
+    _INICIALIZADAS.discard(dsn_empresa(slug))
 
 
 # (tabla, columna, definición) — se añaden si faltan en bases ya creadas.
@@ -458,11 +462,17 @@ def _migrar(con) -> None:
 _INICIALIZADAS: set[str] = set()
 
 
-def inicializar(con) -> None:
+def inicializar(con, forzar: bool = False) -> None:
     es_pg = getattr(con, "tipo", "sqlite") == "postgresql"
     clave = getattr(con, "_dsn", None) or (url_postgres() if es_pg else str(ruta_db()))
-    if es_pg and clave in _INICIALIZADAS:
-        return  # en PostgreSQL no repetimos el DDL en cada request
+    if es_pg and not forzar and clave in _INICIALIZADAS:
+        # marcada como lista, pero comprobamos que el esquema realmente exista:
+        # tras recrear una base con el mismo DSN la marca queda obsoleta.
+        try:
+            con.execute("SELECT 1 FROM cuenta LIMIT 1").fetchone()
+            return  # todo en orden, no repetimos el DDL
+        except Exception:
+            _INICIALIZADAS.discard(clave)   # la base está vacía: reinicializar
     esquema = ESQUEMA.read_text(encoding="utf-8")
     # migrar ANTES del DDL: agrega columnas nuevas a tablas existentes para que
     # las claves foráneas diferidas (PostgreSQL) no fallen al referenciarlas.
@@ -472,19 +482,24 @@ def inicializar(con) -> None:
     con.commit()
     from . import config
     config.poblar_defaults(con)
-    # sincronizar el plan de cuentas base: agrega las cuentas nuevas a las
-    # empresas ya creadas (cargar_plan solo inserta las que faltan)
-    try:
-        from .plan_base import PLAN_BASE
-        codigos = [x[0] for x in PLAN_BASE]
-        marcas = ",".join("?" for _ in codigos)
-        hay = {r[0] for r in con.execute(
-            f"SELECT codigo FROM cuenta WHERE codigo IN ({marcas})", codigos)}
-        if hay and len(hay) < len(codigos):   # empresa sembrada a la que le faltan cuentas nuevas
-            from . import cuentas
-            cuentas.cargar_plan(con, PLAN_BASE)
-    except Exception:
-        pass
+    # plan de cuentas base. La base de CONTROL (multiempresa) no lleva
+    # contabilidad; el plan se siembra solo en las bases de empresa (DSN con
+    # sufijo `_e_<slug>`), en SQLite mono-base, o cuando se fuerza (alta de empresa).
+    base_pg = url_postgres() or ""
+    es_control = bool(es_pg and base_pg and "_e_" not in (clave or "").replace(base_pg, "", 1))
+    if not es_control:
+        try:
+            from .plan_base import PLAN_BASE
+            codigos = [x[0] for x in PLAN_BASE]
+            marcas = ",".join("?" for _ in codigos)
+            hay = {r[0] for r in con.execute(
+                f"SELECT codigo FROM cuenta WHERE codigo IN ({marcas})", codigos)}
+            if len(hay) < len(codigos):     # vacía -> siembra todo; parcial -> completa
+                from . import cuentas
+                cuentas.cargar_plan(con, PLAN_BASE)
+                con.commit()
+        except Exception:
+            pass
     if clave:
         _INICIALIZADAS.add(clave)
 
