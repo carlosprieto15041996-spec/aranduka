@@ -1792,7 +1792,7 @@ async def factura_ocr(archivo: UploadFile = File(...)):
                                   config.get(con, "ocr_ia_modelo", "claude-sonnet-5"),
                                   os.environ.get("ARANDUKA_OCR_WORKSPACE", ""))
         ocr_mod.configurar_gemini(_gem_key if _ia else "",
-                                  config.get(con, "ocr_gemini_modelo", "gemini-flash-latest"))
+                                  config.get(con, "ocr_gemini_modelo", "gemini-flash-lite-latest"))
         # pasarle el plan de cuentas de la empresa al modelo para que elija el código exacto
         try:
             ocr_mod.configurar_cuentas([

@@ -33,9 +33,13 @@ _VISION_WORKSPACE: str | None = None   # solo hace falta para claves ligadas a l
 # modelo de visión gratis (Google Gemini). "flash-latest" apunta siempre al
 # flash estable vigente sin tener que actualizar el nombre.
 _GEMINI_KEY: str | None = None
-_GEMINI_MODELO = "gemini-flash-latest"
-# Si el modelo principal se queda sin cuota (429) o está lento/caído, se prueba con estos.
-_GEMINI_FALLBACKS = ["gemini-flash-lite-latest"]
+# "flash-lite" primero: es rápido (~8 s) y suficiente para la mayoría de las
+# facturas. Si falla o queda con poca confianza, se escala a "flash" (más preciso
+# pero por temporadas está lento). Configurable con ocr_gemini_modelo.
+_GEMINI_MODELO = "gemini-flash-lite-latest"
+_GEMINI_FALLBACKS = ["gemini-flash-latest"]
+# umbral: si flash-lite devuelve menos que esto, se reintenta con el modelo grande
+_GEMINI_ESCALA = 0.75
 # Tope por intento: el endpoint /facturas/ocr tiene que responder antes de que lo
 # corte el navegador o el proxy de Render (~100 s). Con 2 modelos: ~90 s peor caso.
 _GEMINI_TIMEOUT = int(os.environ.get("ARANDUKA_GEMINI_TIMEOUT", "40"))
@@ -277,37 +281,41 @@ def _gemini_campos(ruta: str, insistir_items: bool = False) -> dict:
     }
     data = json.dumps(cuerpo).encode()
     modelos = [_GEMINI_MODELO] + [m for m in _GEMINI_FALLBACKS if m != _GEMINI_MODELO]
-    resp = None
-    ult = None
-    # una sola pasada por modelo, con tope de tiempo: el endpoint tiene que
-    # responder rápido o el navegador/Render lo corta. Si Gemini está lento o
-    # caído, se pasa al siguiente modelo y después a Tesseract.
-    for modelo in modelos:
+
+    def _pedir(modelo: str) -> dict:
         url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
                f"{modelo}:generateContent?key={_GEMINI_KEY}")
         req = urllib.request.Request(url, data=data,
                                      headers={"Content-Type": "application/json"}, method="POST")
+        resp = json.loads(urllib.request.urlopen(req, timeout=_GEMINI_TIMEOUT).read())
+        txt = resp["candidates"][0]["content"]["parts"][0]["text"]
+        m = re.search(r"\{.*\}", txt, re.S)
+        if not m:
+            raise ErrorOCR("Gemini no devolvió JSON")
+        return _normalizar_vision(json.loads(m.group(0)))
+
+    # cada modelo se prueba una sola vez y con tope de tiempo (el endpoint tiene
+    # que responder rápido). El primero (lite) resuelve la mayoría; si falla o
+    # queda con poca confianza se escala al siguiente y después a Tesseract.
+    mejor, ult = None, None
+    for modelo in modelos:
         try:
-            resp = json.loads(urllib.request.urlopen(req, timeout=_GEMINI_TIMEOUT).read())
-            break
+            campos = _pedir(modelo)
         except urllib.error.HTTPError as e:
             ult = e
             if e.code in (429, 500, 503):
-                continue  # cuota agotada o saturado: probar el siguiente modelo
+                continue
             raise ErrorOCR(f"Gemini: HTTP {e.code} {e.read()[:120].decode(errors='replace')}") from e
-        except Exception as e:  # noqa: BLE001 (timeout / red): probar el siguiente
+        except Exception as e:  # noqa: BLE001 (timeout / red / JSON)
             ult = e
             continue
-    if resp is None:
+        if mejor is None or campos.get("confianza", 0) > mejor.get("confianza", 0):
+            mejor = campos
+        if campos.get("confianza", 0) >= _GEMINI_ESCALA:
+            return campos      # suficientemente seguro: no hace falta escalar
+    if mejor is None:
         raise ErrorOCR(f"Gemini: {ult}")
-    try:
-        txt = resp["candidates"][0]["content"]["parts"][0]["text"]
-    except (KeyError, IndexError) as e:
-        raise ErrorOCR(f"Gemini no devolvió texto: {resp}") from e
-    m = re.search(r"\{.*\}", txt, re.S)
-    if not m:
-        raise ErrorOCR("Gemini no devolvió JSON")
-    return _normalizar_vision(json.loads(m.group(0)))
+    return mejor
 
 
 def _normalizar_vision(d: dict) -> dict:
