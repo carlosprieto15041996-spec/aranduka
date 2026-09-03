@@ -1855,9 +1855,14 @@ async def factura_ocr(archivo: UploadFile = File(...)):
                               (tercero["id"],)).fetchone()
             cta_tercero = row["cuenta_resultado"] if row else None
         cta_ia = campos.get("cuenta_sugerida")
-        if not cta_tercero and cta_ia and con.execute(
-                "SELECT 1 FROM cuenta WHERE codigo = ? AND activa = 1 AND imputable = 1",
-                (cta_ia,)).fetchone():
+        # la cuenta de la IA solo sirve si la naturaleza cuadra con el tipo de
+        # factura: compra -> gasto/activo/pasivo ; venta -> ingreso
+        _nat_ok = {"VENTA": ("INGRESO",)}.get(campos["tipo"], ("GASTO", "ACTIVO", "PASIVO"))
+        cta_ia_ok = bool(cta_ia and con.execute(
+            "SELECT 1 FROM cuenta WHERE codigo = ? AND activa = 1 AND imputable = 1 "
+            f"AND naturaleza IN ({','.join('?' * len(_nat_ok))})",
+            (cta_ia, *_nat_ok)).fetchone())
+        if not cta_tercero and cta_ia_ok:
             cuenta_sugerida = cta_ia          # tercero nuevo: gana el código que eligió la IA
         else:
             cuenta_sugerida = facturas_mod.sugerir_cuenta(

@@ -220,7 +220,9 @@ ESTRUCTURA DEL KuDE (factura electrónica):
 - Entonces: gravado_10 = (valor de venta al 10%) menos (iva_10);  total = suma de los "valor de venta".
 
 OTRAS REGLAS:
-- La FECHA en Paraguay es DD/MM/AAAA: "01/09/2026" = 1 de septiembre = "2026-09-01".
+- La FECHA en Paraguay es DÍA/MES/AÑO (con "/" o "-"): "01/09/2026" y "04-08-2026" \
+son 1 de septiembre y 4 de agosto -> "2026-09-01" y "2026-08-04". El primer número \
+es el DÍA, nunca el mes.
 - Si un campo no está o es ilegible, poné null.
 - En facturas manuscritas leé también los renglones escritos a mano, uno por uno.
 - La foto puede estar ROTADA, boca abajo, torcida, con sombra o sucia: igual leela \
