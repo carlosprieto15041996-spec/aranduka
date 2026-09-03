@@ -46,6 +46,8 @@ Con Docker: `docker compose up -d --build` (datos en un volumen, copia diaria op
 
 En una PC del estudio (doble clic, conectada a la misma base que producción): ver [docs/local.md](docs/local.md) — `arrancar.bat` / `apagar.bat` / `actualizar.bat`.
 
+Respaldo y restauración de la base: ver [docs/respaldo.md](docs/respaldo.md) (copia diaria automática a un artefacto de GitHub, 90 días).
+
 ## Uso rápido
 
 ```bash
