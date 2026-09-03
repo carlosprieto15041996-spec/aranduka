@@ -72,6 +72,60 @@
     return (simbolo ? simbolo + " " : "") + s;
   }
 
+  /** Caché en memoria con TTL: get() devuelve undefined si venció o no está. */
+  function makeCache(ttlMs) {
+    const m = new Map();
+    return {
+      get: function (k) {
+        const hit = m.get(k);
+        if (hit && Date.now() - hit.t < ttlMs) return hit.v;
+        return undefined;
+      },
+      set: function (k, v) { m.set(k, { t: Date.now(), v: v }); },
+      clear: function () { m.clear(); },
+      get size() { return m.size; },
+    };
+  }
+
+  /** Fecha de hoy en ISO "AAAA-MM-DD" (acepta una fecha inyectada para tests). */
+  function todayISO(d) { return (d || new Date()).toISOString().slice(0, 10); }
+  /** Mes actual en ISO "AAAA-MM". */
+  function monthISO(d) { return (d || new Date()).toISOString().slice(0, 7); }
+
+  /** Query string del período global: "?desde=..&hasta=..&<extra>" o "". */
+  function periodQuery(per, extra) {
+    per = per || {};
+    const p = [];
+    if (per.desde) p.push("desde=" + per.desde);
+    if (per.hasta) p.push("hasta=" + per.hasta);
+    if (extra) p.push(extra);
+    return p.length ? "?" + p.join("&") : "";
+  }
+
+  /** <optgroup>/<option> del desplegable de cuenta de resultado de una factura.
+   *  tipo "VENTA" -> ingresos; compra -> gastos + activo + pasivo. Solo imputables. */
+  function cuentaOptionsHTML(cuentas, sel, tipo) {
+    const grupos = tipo === "VENTA" ? ["INGRESO"] : ["GASTO", "ACTIVO", "PASIVO"];
+    const nom = {
+      INGRESO: "Ingresos", GASTO: "Gastos",
+      ACTIVO: "Activo (bienes / anticipos)", PASIVO: "Pasivo (documentos a pagar)",
+    };
+    const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+    return grupos.map(function (nat) {
+      const cs = (cuentas || []).filter(c => c.naturaleza === nat && c.imputable);
+      if (!cs.length) return "";
+      return '<optgroup label="' + nom[nat] + '">' + cs.map(c =>
+        '<option value="' + esc(c.codigo) + '"' + (c.codigo === sel ? " selected" : "") + ">" +
+        esc(c.codigo) + " · " + esc(c.nombre) + "</option>").join("") + "</optgroup>";
+    }).join("");
+  }
+
+  /** "6000 · Mercaderías" a partir del código; el código pelado si no está; "—" si es vacío. */
+  function cuentaLabel(cuentas, cod) {
+    const c = (cuentas || []).find(x => x.codigo === cod);
+    return c ? c.codigo + " · " + c.nombre : (cod || "—");
+  }
+
   /** Filas -> texto CSV (separador ";", CRLF, comillas escapadas, BOM).
    *  cols: [{t:"Título", k:"campo"} | {t, raw:(fila)=>valor}] */
   function toCSV(cols, rows) {
@@ -90,5 +144,11 @@
     formatNumber,
     formatMoney,
     toCSV,
+    makeCache,
+    todayISO,
+    monthISO,
+    periodQuery,
+    cuentaOptionsHTML,
+    cuentaLabel,
   };
 });

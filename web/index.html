@@ -359,14 +359,14 @@ function setEmpresa(slug){
 function hdrs(base){ return A.buildHeaders(base, {token: TOKEN, empresa: EMPRESA}); }
 
 // caché en memoria de las lecturas (GET) para que navegar entre secciones sea instantáneo
-const _cache = new Map();
+const _cache = A.makeCache(12000);
 function bustCache(){ _cache.clear(); }
 async function api(path, opts){
   opts = opts || {};
   const isGet = !opts.method || opts.method === "GET";
   if(isGet){
     const hit = _cache.get(path);
-    if(hit && Date.now() - hit.t < 12000) return hit.v;
+    if(hit !== undefined) return hit;
   }
   opts.headers = hdrs(opts.headers);
   const r = await fetch(API + path, opts);
@@ -380,7 +380,7 @@ async function api(path, opts){
   }
   if(!r.ok){ const t = await r.text(); throw new Error(r.status + " " + t); }
   const v = r.status === 204 ? null : await r.json();
-  if(isGet) _cache.set(path, {t: Date.now(), v});
+  if(isGet) _cache.set(path, v);
   else bustCache();   // cualquier alta/cambio invalida la caché
   return v;
 }
@@ -463,17 +463,11 @@ function verImagen(src){
 
 /* ---------- período global ---------- */
 let PER = { desde:null, hasta:null, anio:null };
-function qsPer(extra){
-  const p = [];
-  if(PER.desde) p.push("desde="+PER.desde);
-  if(PER.hasta) p.push("hasta="+PER.hasta);
-  if(extra) p.push(extra);
-  return p.length ? "?"+p.join("&") : "";
-}
+function qsPer(extra){ return A.periodQuery(PER, extra); }
 async function initPeriodo(){
   let ejs = [];
   try{ ejs = await api("/ejercicios"); }catch(e){}
-  const hoy = new Date().toISOString().slice(0,10);
+  const hoy = A.todayISO();
   const anio = ejs.length ? ejs[0].anio : +hoy.slice(0,4);
   PER = { anio, desde: anio+"-01-01", hasta: hoy };
   const sel = document.getElementById("pe-ej");
@@ -1270,18 +1264,9 @@ async function viewFacturas(view){
     api("/facturas"+qsPer("orden="+orden)), api("/terceros"), api("/notas"+qsPer("orden="+orden)),
     api("/cuentas")]);
   // desplegable de cuenta de resultado: ingresos para venta, gastos+activo+pasivo para compra
-  const cuentaOptions = (sel, tipo)=>{
-    const grupos = tipo==="VENTA" ? ["INGRESO"] : ["GASTO","ACTIVO","PASIVO"];
-    const nomNat = {INGRESO:"Ingresos",GASTO:"Gastos",ACTIVO:"Activo (bienes / anticipos)",PASIVO:"Pasivo (documentos a pagar)"};
-    return grupos.map(nat=>{
-      const cs = cuentas.filter(c=>c.naturaleza===nat && c.imputable);
-      if(!cs.length) return "";
-      return `<optgroup label="${nomNat[nat]}">`+cs.map(c=>
-        `<option value="${c.codigo}" ${c.codigo===sel?'selected':''}>${c.codigo} · ${c.nombre}</option>`).join("")+`</optgroup>`;
-    }).join("");
-  };
+  const cuentaOptions = (sel, tipo)=>A.cuentaOptionsHTML(cuentas, sel, tipo);
   const cuentaSelect = (id, sel, tipo)=>`<select id="${id}">${cuentaOptions(sel, tipo)}</select>`;
-  const cuentaNombre = cod=>{ const c = cuentas.find(x=>x.codigo===cod); return c?`${c.codigo} · ${c.nombre}`:(cod||"—"); };
+  const cuentaNombre = cod=>A.cuentaLabel(cuentas, cod);
   view.innerHTML = `
     <div class="cta"><h2><span>Cargar factura</span></h2>
       <p class="muted" style="margin:0 0 12px">Sacá una foto de la factura y el sistema lee los datos, o cargala a mano.</p>
@@ -1393,7 +1378,7 @@ async function viewFacturas(view){
           ${(!ocr?.tercero && ocr?.ruc_tercero)?`<button class="gh" id="ff-crear-t" type="button">+ Crear ${tipo==='VENTA'?'cliente':'proveedor'}${ocr.campos.nombre_tercero_sugerido?' «'+ocr.campos.nombre_tercero_sugerido+'»':''}</button>`:""}
           <label>Nº factura <input id="ff-num" value="${edit?.numero||ocr?.campos?.numero||''}" placeholder="001-001-0000001"></label>
           <label>Timbrado <input id="ff-timb" value="${edit?.timbrado||ocr?.campos?.timbrado||''}" size="10"></label>
-          <label>Fecha <input type="date" id="ff-fecha" value="${edit?.fecha||ocr?.campos?.fecha||new Date().toISOString().slice(0,10)}"></label>
+          <label>Fecha <input type="date" id="ff-fecha" value="${edit?.fecha||ocr?.campos?.fecha||A.todayISO()}"></label>
           <label>Condición <select id="ff-cond">
             <option value="CONTADO" ${(edit?edit.condicion:ocr?.campos?.condicion)==='CONTADO'?'selected':''}>Contado</option>
             <option value="CREDITO" ${(edit?edit.condicion:ocr?.campos?.condicion)!=='CONTADO'?'selected':''}>Crédito</option></select></label>
@@ -1579,7 +1564,7 @@ async function viewFacturas(view){
           <label>Tercero <select id="nt-t"></select></label>
           <label>Nº nota <input id="nt-num"></label>
           <label>Timbrado <input id="nt-timb" size="10"></label>
-          <label>Fecha <input type="date" id="nt-fecha" value="${new Date().toISOString().slice(0,10)}"></label>
+          <label>Fecha <input type="date" id="nt-fecha" value="${A.todayISO()}"></label>
           <label>Motivo <select id="nt-motivo">
             <option>DEVOLUCION</option><option>DESCUENTO</option><option>BONIFICACION</option>
             <option>INTERESES</option><option>ANULACION</option><option selected>AJUSTE</option></select></label>
@@ -1836,7 +1821,7 @@ async function viewCartera(view){
 
   const rets = await api("/retenciones"+qsPer()).catch(()=>[]);
   const cf = await api("/config/publico");
-  const per = (PER.hasta||new Date().toISOString().slice(0,10)).slice(0,7);
+  const per = (PER.hasta||A.todayISO()).slice(0,7);
   const p = el(`<div class="panel"><h2><span>Retenciones de IVA / renta (${rets.length})</span>
     <span class="tools">
       <button class="gh" onclick="abrirConToken('/retenciones/${per}/archivo?sentido=PRACTICADA','text/plain')">⬇ Archivo Marangatú (practicadas)</button>
@@ -1897,7 +1882,7 @@ async function viewInventario(view){
 /* ---------------- Nómina ---------------- */
 async function viewNomina(view){
   const emp = await api("/empleados");
-  const per = new Date().toISOString().slice(0,7);
+  const per = A.monthISO();
   view.innerHTML = `
     <div class="panel"><h2>Empleados (${emp.length})</h2>` + tbl(
       [{t:"CI",k:"ci"},{t:"Nombre",k:"nombre"},{t:"Cargo",k:"cargo"},
@@ -2053,7 +2038,7 @@ async function viewIntegraciones(view){
 /* ---------------- Fiscal y cierre ---------------- */
 async function viewFiscal(view){
   const anio = PER.anio || new Date().getFullYear();
-  const periodo = (PER.hasta || new Date().toISOString().slice(0,10)).slice(0,7);
+  const periodo = (PER.hasta || A.todayISO()).slice(0,7);
   const [iva, flujo, cierre, ventas, compras, decl] = await Promise.all([
     api("/libros/resumen-iva"+qsPer()), api("/libros/flujo-caja"+qsPer()),
     api("/cierre/"+anio).catch(()=>null),
@@ -2145,7 +2130,7 @@ async function renderAnticipos(anio){
   const tipo = CFG.regimen_renta==="irp" ? "IRP" : "IRE";
   let lst; try{ lst = await api(`/anticipos/${anio}?tipo=${tipo}`); }catch(e){ el.innerHTML=`<h2>Anticipos</h2><p class="bad">${e.message||e}</p>`; return; }
   const g = n => "Gs " + Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
-  const hoy = new Date().toISOString().slice(0,10);
+  const hoy = A.todayISO();
   const filas = lst.map(a=>`<tr>
     <td>Cuota ${a.numero}</td><td class="r">${g(a.monto)}</td>
     <td class="${!a.pagado && a.vencimiento<hoy?'neg':''}">${a.vencimiento}</td>
