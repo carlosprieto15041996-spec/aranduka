@@ -17,3 +17,9 @@ dist/
 
 # configuración local (contiene la connection string de la base)
 .env
+
+# node / playwright
+node_modules/
+playwright-report/
+test-results/
+/data/empresas/comercial_aurora_sa*

@@ -11,3 +11,10 @@ data/facturas/
 tests/
 web/*.test.js
 *.bat
+node_modules/
+e2e/
+playwright.config.js
+package.json
+package-lock.json
+playwright-report/
+test-results/

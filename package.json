@@ -1,0 +1,12 @@
+{
+  "name": "aranduka-web",
+  "private": true,
+  "description": "Pruebas del front de Aranduka (funciones puras + humo end-to-end)",
+  "scripts": {
+    "test": "node --test web/*.test.js",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.48.2"
+  }
+}
