@@ -150,11 +150,32 @@ def test_eliminar_asiento_huerfano(con):
     assert asientos.obtener(con, aid) is None
 
 
-def test_no_editar_factura_con_pago(con):
+def test_borrar_factura_contado_revierte_tambien_el_pago(con):
+    """Una factura CONTADO trae un pago automático: borrarla debe deshacerlo
+    también (asiento de la factura + asiento del pago), sin dejar nada suelto."""
+    from contabilidad import reportes
     cli = terceros.crear(con, "CLIENTE", "Cliente A")
     fid = facturas.registrar(con, "VENTA", cli, "V1", "2026-01-15",
                              [Item("x", 1_100_000, 1, 0.10)], condicion="CONTADO")
+    assert facturas.obtener(con, fid)["estado_cobro"] == "SALDADO"
+    facturas.eliminar(con, fid)
     with pytest.raises(ErrorFactura):
+        facturas.obtener(con, fid)
+    assert con.execute("SELECT COUNT(*) c FROM asiento").fetchone()["c"] == 0
+    assert con.execute("SELECT COUNT(*) c FROM aplicacion").fetchone()["c"] == 0
+    assert con.execute("SELECT COUNT(*) c FROM documento").fetchone()["c"] == 0
+    assert reportes.balance_comprobacion(con)["cuadra"]
+
+
+def test_no_editar_factura_con_pago_manual(con):
+    """Un cobro/pago cargado a mano sí bloquea editar/borrar."""
+    from contabilidad import cartera
+    cli = terceros.crear(con, "CLIENTE", "Cliente A")
+    fid = facturas.registrar(con, "VENTA", cli, "V1", "2026-01-15",
+                             [Item("x", 1_100_000, 1, 0.10)], condicion="CREDITO")
+    doc = facturas.obtener(con, fid)["documento_id"]
+    cartera.aplicar(con, doc, 500_000, "2026-01-20", medio="banco")
+    with pytest.raises(ErrorFactura, match="a mano"):
         facturas.eliminar(con, fid)
 
 

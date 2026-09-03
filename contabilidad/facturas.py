@@ -259,7 +259,8 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
         if pagar_inmediato:
             medio = "banco" if cuenta_tesoreria == "5720" else "caja"
             cartera.aplicar(con, doc_id, tot["total"], fecha, medio=medio,
-                            cuenta_tesoreria=cuenta_tesoreria, usuario=usuario, commit=False)
+                            cuenta_tesoreria=cuenta_tesoreria, usuario=usuario, commit=False,
+                            nota=_NOTA_CONTADO)
 
         if emitir_de and tipo == "VENTA":
             de_items = [{"descripcion": it.descripcion, "cantidad": it.cantidad,
@@ -322,14 +323,50 @@ def anular(con: sqlite3.Connection, factura_id: int, fecha: str | None = None,
         raise ErrorFactura(f"Factura {factura_id} no existe")
     if f["estado"] == "ANULADA":
         raise ErrorFactura("La factura ya está anulada")
-    if con.execute("SELECT 1 FROM aplicacion WHERE documento_id = ?", (f["documento_id"],)).fetchone():
-        raise ErrorFactura("No se puede anular: la factura tiene cobros/pagos aplicados")
-    if f["asiento_id"]:
-        asientos.anular(con, f["asiento_id"], fecha, usuario=usuario)
-    con.execute("UPDATE documento SET estado = 'ANULADO' WHERE id = ?", (f["documento_id"],))
-    con.execute("UPDATE factura SET estado = 'ANULADA' WHERE id = ?", (factura_id,))
-    auditar(con, "anular", "factura", factura_id, f["numero"], usuario)
-    con.commit()
+    if _aplicaciones_manuales(con, f["documento_id"]):
+        raise ErrorFactura("No se puede anular: la factura tiene cobros/pagos cargados a mano")
+    try:
+        # revertir el pago automático de CONTADO, si lo hubo
+        for aid in _limpiar_aplicaciones_auto(con, f["documento_id"]):
+            asientos.anular(con, aid, fecha, usuario=usuario, commit=False)
+        if f["asiento_id"]:
+            asientos.anular(con, f["asiento_id"], fecha, usuario=usuario, commit=False)
+        con.execute("UPDATE documento SET estado = 'ANULADO' WHERE id = ?", (f["documento_id"],))
+        con.execute("UPDATE factura SET estado = 'ANULADA' WHERE id = ?", (factura_id,))
+        auditar(con, "anular", "factura", factura_id, f["numero"], usuario)
+        con.commit()
+    except (asientos.ErrorAsiento, cartera.ErrorCartera) as e:
+        con.rollback()
+        raise ErrorFactura(str(e)) from e
+    except Exception:
+        con.rollback()
+        raise
+
+
+# nota con la que se marca el pago inmediato que genera una factura CONTADO,
+# para distinguirlo de un cobro/pago que el usuario carga a mano
+_NOTA_CONTADO = "Pago inmediato (CONTADO)"
+
+
+def _aplicaciones_manuales(con, documento_id) -> bool:
+    """¿El documento tiene cobros/pagos cargados a mano (no el automático de CONTADO)?"""
+    return con.execute(
+        "SELECT 1 FROM aplicacion WHERE documento_id = ? "
+        "AND COALESCE(nota, '') <> ?", (documento_id, _NOTA_CONTADO)).fetchone() is not None
+
+
+def _limpiar_aplicaciones_auto(con, documento_id) -> set[int]:
+    """Borra el pago inmediato de CONTADO del documento y devuelve los ids de sus
+    asientos para que el que llama los elimine/anule."""
+    aids = set()
+    for a in con.execute(
+            "SELECT id, asiento_id FROM aplicacion WHERE documento_id = ? AND nota = ?",
+            (documento_id, _NOTA_CONTADO)).fetchall():
+        if a["asiento_id"]:
+            aids.add(a["asiento_id"])
+    con.execute("DELETE FROM aplicacion WHERE documento_id = ? AND nota = ?",
+                (documento_id, _NOTA_CONTADO))
+    return aids
 
 
 def _sin_movimientos(con, f) -> None:
@@ -337,8 +374,8 @@ def _sin_movimientos(con, f) -> None:
         raise ErrorFactura("La factura está anulada")
     if f["de_id"]:
         raise ErrorFactura("La factura ya tiene documento electrónico emitido; anulala y emití una nueva")
-    if con.execute("SELECT 1 FROM aplicacion WHERE documento_id = ?", (f["documento_id"],)).fetchone():
-        raise ErrorFactura("La factura tiene cobros/pagos aplicados; quitalos antes de editar o borrar")
+    if _aplicaciones_manuales(con, f["documento_id"]):
+        raise ErrorFactura("La factura tiene cobros/pagos cargados a mano; quitalos antes de editar o borrar")
     if con.execute("SELECT 1 FROM retencion WHERE factura_id = ? OR documento_id = ?",
                    (f["id"], f["documento_id"])).fetchone():
         raise ErrorFactura("La factura tiene retenciones asociadas; anulalas antes de editar o borrar")
@@ -383,9 +420,10 @@ def eliminar(con: sqlite3.Connection, factura_id: int, usuario: str = "sistema")
     if f is None:
         raise ErrorFactura(f"Factura {factura_id} no existe")
     _sin_movimientos(con, f)
-    # el asiento puede estar referenciado desde la factura y/o desde el documento;
-    # juntamos todos los ids para no dejar ninguno huérfano
-    aids = set()
+    # el asiento puede estar referenciado desde la factura, desde el documento y
+    # desde el pago automático de CONTADO; juntamos todos los ids para no dejar
+    # ninguno huérfano
+    aids = _limpiar_aplicaciones_auto(con, f["documento_id"])
     if f["asiento_id"]:
         aids.add(f["asiento_id"])
     doc = con.execute("SELECT asiento_id FROM documento WHERE id = ?", (f["documento_id"],)).fetchone()
