@@ -330,12 +330,37 @@ def _gemini_campos(ruta: str, insistir_items: bool = False) -> dict:
         except Exception as e:  # noqa: BLE001 (timeout / red / JSON)
             ult = e
             continue
-        if mejor is None or campos.get("confianza", 0) > mejor.get("confianza", 0):
+        def _con_items(c):
+            return sum(1 for it in (c.get("items") or [])
+                       if _num(str(it.get("precio_unitario", 0))) > 0)
+
+        def _dudoso(c):
+            """La lectura parece incompleta o mal: conviene escalar al modelo grande."""
+            if c.get("confianza", 0) < _GEMINI_ESCALA:
+                return True
+            tot = c.get("total") or 0
+            if c.get("numero") and _con_items(c) == 0:
+                return True                       # hay factura pero no sacó renglones con precio
+            if 0 < tot < 5000:
+                return True                       # ninguna factura real cuesta < 5.000 Gs
+            suma = sum(i["cantidad"] * i["precio_unitario"] for i in (c.get("items") or []))
+            if suma > 0 and tot > 0 and abs(suma - tot) > tot * 0.30:
+                return True                       # los renglones no cuadran con el total
+            return False
+
+        # nos quedamos con el "menos dudoso"; entre dos igual de buenos, el de más ítems
+        if mejor is None or (_dudoso(mejor) and not _dudoso(campos)) or (
+                _dudoso(mejor) == _dudoso(campos) and _con_items(campos) > _con_items(mejor)):
             mejor = campos
-        if campos.get("confianza", 0) >= _GEMINI_ESCALA:
-            return campos      # suficientemente seguro: no hace falta escalar
+        if not _dudoso(campos):
+            return campos                          # lectura confiable: listo
+        # dudosa -> se prueba el siguiente modelo (flash grande)
     if mejor is None:
         raise ErrorOCR(f"Gemini: {ult}")
+    if _dudoso(mejor):
+        # ningún modelo quedó conforme: bajamos la confianza para que la interfaz
+        # avise "revisá" y no muestre "100%" sobre datos que pueden estar mal
+        mejor["confianza"] = min(mejor.get("confianza", 0), 0.55)
     return mejor
 
 
