@@ -26,6 +26,12 @@ from .db import USUARIO_ACTUAL, auditar
 PBKDF2_ITER = 200_000
 SESION_HORAS = 8
 
+# Bloqueo por fuerza bruta: tras N intentos fallidos del mismo usuario dentro de
+# la ventana, el login queda bloqueado hasta que la ventana pase. Se apoya en la
+# tabla `auditoria` (evento `login_fallido`), así no hace falta cambiar el esquema.
+LOGIN_MAX_INTENTOS = 8
+LOGIN_VENTANA_MIN = 15
+
 ROLES: dict[str, set[str]] = {
     "ADMIN": {"*"},
     "CONTADOR": {
@@ -166,13 +172,41 @@ def _ahora() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _intentos_recientes(con, usuario: str) -> int:
+    """Intentos fallidos del usuario dentro de la ventana, contando sólo los
+    posteriores al último login exitoso (un acceso correcto limpia el bloqueo)."""
+    usuario = (usuario or "").strip()
+    desde = (_ahora() - timedelta(minutes=LOGIN_VENTANA_MIN)).isoformat(timespec="seconds")
+    ok = con.execute(
+        "SELECT MAX(ts) FROM auditoria WHERE accion = 'login' "
+        "AND lower(detalle) = lower(?)", (usuario,),
+    ).fetchone()[0]
+    if ok and ok > desde:
+        desde = ok
+    return con.execute(
+        "SELECT COUNT(*) FROM auditoria WHERE accion = 'login_fallido' "
+        "AND lower(detalle) = lower(?) AND ts >= ?",
+        (usuario, desde),
+    ).fetchone()[0]
+
+
 def login(con: sqlite3.Connection, usuario: str, clave: str) -> dict:
     # el nombre de usuario no distingue mayúsculas ni espacios al costado
+    usuario = (usuario or "").strip()
+    if _intentos_recientes(con, usuario) >= LOGIN_MAX_INTENTOS:
+        raise ErrorSeguridad(
+            f"Demasiados intentos fallidos. Esperá {LOGIN_VENTANA_MIN} minutos "
+            "y volvé a probar.")
     u = con.execute("SELECT * FROM usuario WHERE lower(usuario) = lower(?)",
-                    ((usuario or "").strip(),)).fetchone()
+                    (usuario,)).fetchone()
     if u is None or not u["activo"] or not verificar_clave(clave, u["clave_hash"]):
         auditar(con, "login_fallido", "usuario", None, usuario, usuario)
         con.commit()
+        restantes = LOGIN_MAX_INTENTOS - _intentos_recientes(con, usuario)
+        if 0 < restantes <= 3:
+            raise ErrorSeguridad(
+                f"Usuario o contraseña incorrectos. Te quedan {restantes} intentos "
+                f"antes del bloqueo temporal.")
         raise ErrorSeguridad("Usuario o contraseña incorrectos")
     token = secrets.token_urlsafe(32)
     expira = (_ahora() + timedelta(hours=SESION_HORAS)).isoformat(timespec="seconds")

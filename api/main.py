@@ -2243,7 +2243,8 @@ def auth_login(d: LoginIn):
     try:
         return seguridad.login(con, d.usuario, d.clave)
     except seguridad.ErrorSeguridad as e:
-        raise HTTPException(401, str(e))
+        codigo = 429 if "Demasiados intentos" in str(e) else 401
+        raise HTTPException(codigo, str(e))
     finally:
         con.close()
 

@@ -1,13 +1,17 @@
+# Dependencias de ejecución. La fuente de verdad es pyproject.toml
+# (este archivo se mantiene en sincronía a mano). Para desarrollo:
+#     pip install -e ".[dev,postgres]"
+
 fastapi>=0.110
 uvicorn[standard]>=0.29
 openpyxl>=3.1
 pillow>=10
 python-multipart>=0.0.9
-pytest>=8.0
-httpx>=0.27
+segno>=1.6              # código QR del KuDE
+pypdf>=4               # capa de texto de las facturas en PDF
+pytesseract>=0.3.10    # OCR de fotos/escaneos (necesita el binario 'tesseract' con idioma 'spa')
+pdf2image>=1.17        # OCR de PDFs escaneados (necesita 'poppler')
+anthropic>=0.40        # lectura de facturas manuscritas / de talonario con un modelo de visión
 
-# Opcional, para leer facturas por foto (OCR local):
-#   pip install pytesseract pillow   +   instalar el binario 'tesseract' (con idioma 'spa')
-
-# Opcional, solo si se usa PostgreSQL en lugar de SQLite (variable DATABASE_URL):
-#   pip install "psycopg[binary]"
+# PostgreSQL (solo si se usa DATABASE_URL en vez de SQLite):
+#   psycopg[binary]>=3.1

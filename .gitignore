@@ -9,3 +9,8 @@ data/facturas/
 .pytest_cache/
 .claude/settings.local.json
 aranduka-logo-*.png
+
+# artefactos de build
+build/
+*.egg-info/
+dist/

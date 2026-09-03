@@ -46,6 +46,31 @@ def test_exigir_lanza():
 
 
 # ---------------- usuarios y sesiones ----------------
+def test_login_se_bloquea_tras_muchos_intentos(con):
+    seguridad.crear_usuario(con, "victima", "V", "clave-correcta-1", rol="AUDITOR")
+    for _ in range(seguridad.LOGIN_MAX_INTENTOS):
+        with pytest.raises(seguridad.ErrorSeguridad):
+            seguridad.login(con, "victima", "mala")
+    # ahora hasta la clave correcta rebota: está bloqueado
+    with pytest.raises(seguridad.ErrorSeguridad, match="Demasiados intentos"):
+        seguridad.login(con, "victima", "clave-correcta-1")
+    # otro usuario no queda afectado
+    seguridad.crear_usuario(con, "otro", "O", "clave-correcta-2", rol="AUDITOR")
+    assert seguridad.login(con, "otro", "clave-correcta-2")["token"]
+
+
+def test_login_exitoso_limpia_el_contador(con):
+    seguridad.crear_usuario(con, "distraida", "D", "clave-buena-9", rol="AUDITOR")
+    for _ in range(seguridad.LOGIN_MAX_INTENTOS - 1):
+        with pytest.raises(seguridad.ErrorSeguridad):
+            seguridad.login(con, "distraida", "mala")
+    # al 7º fallo todavía entra con la correcta
+    assert seguridad.login(con, "distraida", "clave-buena-9")["token"]
+    # y el contador se reinició: puede volver a fallar sin bloquearse de inmediato
+    with pytest.raises(seguridad.ErrorSeguridad, match="incorrect"):
+        seguridad.login(con, "distraida", "mala")
+
+
 def test_login_y_token(con):
     seguridad.crear_usuario(con, "jperez", "Juan Pérez", "clave-fuerte", rol="CONTADOR")
     with pytest.raises(seguridad.ErrorSeguridad):
