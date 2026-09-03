@@ -1,21 +1,37 @@
-# Despliegue en Render (https://render.com) — "Blueprint".
-# En Render:  New +  →  Blueprint  →  elegí el repo `aranduka`.
-# La base de datos es Neon (gratis, permanente). Se configura DATABASE_URL a mano
-# en el panel de Render (Environment) con la connection string de Neon.
+# Despliegue en Render — servicio BASADO EN IMAGEN.
+#
+# Cómo funciona hoy (no es git-autodeploy):
+#   1. push a main  ->  GitHub Actions corre "CI"
+#   2. si CI pasa   ->  "Construir y publicar imagen" arma la imagen Docker
+#                       y la sube a ghcr.io/carlosprieto15041996-spec/aranduka:latest
+#   3. ese workflow llama al Deploy Hook de Render (secret RENDER_DEPLOY_HOOK)
+#   4. Render baja la imagen nueva y reinicia el servicio
+#
+# La base de datos es Neon (PostgreSQL, permanente). DATABASE_URL se carga a mano
+# en el panel de Render (Environment).
+#
+# Servicio en producción:  aranduka-app  (srv-dabfpsajnfac73aj9aa0)
+#   URL:  https://aranduka-app.onrender.com
+
 services:
   - type: web
-    name: aranduka
-    runtime: docker
-    plan: free                 # $0 (se duerme tras inactividad; sube a "starter" ~7 USD si molesta)
+    name: aranduka-app
+    runtime: image
+    image:
+      url: ghcr.io/carlosprieto15041996-spec/aranduka:latest
+    plan: free                 # se duerme tras inactividad; pasar a "starter" (~7 USD) para uso diario
     healthCheckPath: /version
-    autoDeploy: true           # cada `git push` a main redespliega
+    autoDeploy: false          # el redeploy lo dispara GitHub Actions vía Deploy Hook
     envVars:
       - key: DATABASE_URL
-        sync: false            # se carga a mano en el panel: connection string de Neon
-      - key: ARANDUKA_SEGURIDAD_ACTIVA   # exige login; en el primer ingreso pide crear el admin
-        value: "1"
-      - key: ARANDUKA_CRON_TOKEN        # token que usa GitHub Actions para /cron/avisos (recordatorios)
-        sync: false
-      - key: ARANDUKA_OCR_API_KEY       # API key de Anthropic para leer facturas por foto (manuscritas/talonario)
-        sync: false
-      # RENDER_GIT_COMMIT lo inyecta Render solo; el código lo usa para el "build".
+        sync: false            # connection string de Neon (se carga a mano en el panel)
+      - key: ARANDUKA_SEGURIDAD_ACTIVA
+        value: "1"             # exige login; el primer ingreso pide crear el admin
+      - key: ARANDUKA_CRON_TOKEN
+        sync: false            # token que usa GitHub Actions para POST /cron/avisos
+      - key: ARANDUKA_OCR_API_KEY
+        sync: false            # API key de Anthropic (respaldo del OCR; el primario es Gemini)
+      - key: ARANDUKA_OCR_WORKSPACE
+        sync: false            # opcional: workspace-id si la key de Anthropic es de federación de identidades
+      - key: ARANDUKA_GEMINI_API_KEY
+        sync: false            # API key de Google Gemini para leer facturas por foto

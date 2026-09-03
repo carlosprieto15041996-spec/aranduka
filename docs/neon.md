@@ -68,8 +68,8 @@ En Render la base la maneja el *Blueprint* (`render.yaml`). Para desengancharla:
 
 ## 4. Comprobar
 
-- Abrí `https://aranduka.onrender.com/ui/` → entrá con tu usuario.
-- `https://aranduka.onrender.com/config/publico` debe decir `"motor_bd": "postgresql"`.
+- Abrí `https://aranduka-app.onrender.com/ui/` → entrá con tu usuario.
+- `https://aranduka-app.onrender.com/config/publico` debe decir `"motor_bd": "postgresql"`.
 - Los datos (asientos, facturas, usuarios) tienen que estar todos.
 
 ## 5. Copias de seguridad en Neon

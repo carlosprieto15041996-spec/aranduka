@@ -314,7 +314,10 @@ def eliminar(con_control, slug: str, usuario: str = "sistema") -> None:
     """Borra la empresa y TODA su base de datos. Irreversible."""
     if not existe(con_control, slug):
         raise ErrorEmpresa("La empresa no existe")
-    eliminar_base_empresa(slug)
+    try:
+        eliminar_base_empresa(slug)
+    except Exception as e:  # noqa: BLE001
+        raise ErrorEmpresa(f"No se pudo eliminar la base de datos del cliente: {e}") from e
     con_control.execute("DELETE FROM empresa_usuario WHERE empresa_slug = ?", (slug,))
     con_control.execute("DELETE FROM empresa WHERE slug = ?", (slug,))
     auditar(con_control, "eliminar", "empresa", slug, None, usuario)

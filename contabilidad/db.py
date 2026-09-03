@@ -266,6 +266,24 @@ def _pool_tomar(dsn: str) -> "ConexionPG | None":
         con._cerrar_real()          # estaba muerta: probar con la siguiente
 
 
+def cerrar_pool(dsn: str | None = None) -> None:
+    """Cierra de verdad las conexiones en reposo del pool (todas, o las de un DSN).
+
+    Necesario antes de un `DROP DATABASE`: PostgreSQL lo rechaza mientras haya
+    sesiones abiertas contra esa base, y el pool guarda conexiones ociosas.
+    """
+    with _POOL_LOCK:
+        claves = [dsn] if dsn is not None else list(_POOL.keys())
+        for k in claves:
+            for con in _POOL.pop(k, []):
+                try:
+                    con._cerrar_real()
+                except Exception:
+                    pass
+    if dsn is None:
+        _INICIALIZADAS.clear()
+
+
 def _pool_devolver(con: "ConexionPG") -> bool:
     if getattr(con._con, "closed", False):
         return False
@@ -375,9 +393,20 @@ def eliminar_base_empresa(slug: str) -> None:
         return
     import psycopg
     base = _nombre_db(dsn)
+    nombre = f"{base}_e_{slug}"
+    # soltar cualquier conexión ociosa del pool a esa base (si no, el DROP falla)
+    cerrar_pool(dsn_empresa(slug))
     admin = psycopg.connect(_dsn_con_db(dsn, "postgres"), autocommit=True)
     try:
-        admin.execute(f'DROP DATABASE IF EXISTS "{base}_e_{slug}" WITH (FORCE)')
+        admin.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            "WHERE datname = %s AND pid <> pg_backend_pid()", (nombre,))
+        admin.execute(f'DROP DATABASE IF EXISTS "{nombre}" WITH (FORCE)')
+        queda = admin.execute("SELECT 1 FROM pg_database WHERE datname = %s",
+                              (nombre,)).fetchone()
+        if queda:
+            raise RuntimeError(
+                f"No se pudo eliminar la base '{nombre}': sigue existiendo tras el DROP.")
     finally:
         admin.close()
 

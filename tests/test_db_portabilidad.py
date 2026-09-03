@@ -1,8 +1,13 @@
 """Traducción SQLite -> PostgreSQL. Son funciones puras: no necesitan una base."""
+import os
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+_PG = os.environ.get("ARANDUKA_TEST_PG") == "1" and os.environ.get("DATABASE_URL")
 
 from contabilidad.db import ESQUEMA, _a_postgres, _traducir, _TABLAS_ID
 
@@ -68,6 +73,7 @@ def test_esquema_postgres():
     assert "REFERENCES cuenta(codigo)" not in pg.split("ADD FOREIGN KEY")[0]  # no inline
 
 
+@pytest.mark.skipif(_PG, reason="usa PRAGMA / ALTER DROP COLUMN de SQLite")
 def test_migrar_antes_del_ddl(tmp_path, monkeypatch):
     """Una base vieja sin `cuenta_resultado` debe migrar sin romper al reinicializar."""
     from contabilidad import conectar, inicializar

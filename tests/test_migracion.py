@@ -18,13 +18,20 @@ def test_migrar_db_roundtrip(con):
 
     from contabilidad import asientos, reportes, seguridad
     from contabilidad.asientos import Linea
+    from contabilidad.db import cerrar_pool
     from scripts import migrar_db
 
     src_url = os.environ["DATABASE_URL"]
     dst_url = src_url.rsplit("/", 1)[0] + "/aranduka_mig_test"
 
+    def _drop(adm):
+        adm.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                    "WHERE datname = 'aranduka_mig_test' AND pid <> pg_backend_pid()")
+        adm.execute("DROP DATABASE IF EXISTS aranduka_mig_test")
+
+    cerrar_pool()
     adm = psycopg.connect(src_url.rsplit("/", 1)[0] + "/postgres", autocommit=True)
-    adm.execute("DROP DATABASE IF EXISTS aranduka_mig_test")
+    _drop(adm)
     adm.execute("CREATE DATABASE aranduka_mig_test")
     adm.close()
 
@@ -47,6 +54,7 @@ def test_migrar_db_roundtrip(con):
         d.close()
     finally:
         os.environ["DATABASE_URL"] = src_url
+        cerrar_pool()
         adm = psycopg.connect(src_url.rsplit("/", 1)[0] + "/postgres", autocommit=True)
-        adm.execute("DROP DATABASE IF EXISTS aranduka_mig_test")
+        _drop(adm)
         adm.close()

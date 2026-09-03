@@ -2,9 +2,14 @@ name: Construir y publicar imagen
 
 # Render despliega esta imagen ya construida (ghcr.io) en vez de clonar el repo.
 # Así no depende de la conexión GitHub<->Render, que se corrompió.
+#
+# Se dispara SOLO cuando el workflow "CI" termina en verde sobre main: un commit
+# con tests rojos no llega a producción. (workflow_dispatch queda para forzar a mano.)
 
 on:
-  push:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -15,11 +20,17 @@ concurrency:
 jobs:
   imagen:
     runs-on: ubuntu-latest
+    # en workflow_run, solo si CI pasó; en workflow_dispatch no hay workflow_run y se corre igual
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
     permissions:
       contents: read
       packages: write
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - uses: docker/setup-buildx-action@v3
 
@@ -41,9 +52,9 @@ jobs:
           push: true
           tags: |
             ${{ steps.img.outputs.ref }}:latest
-            ${{ steps.img.outputs.ref }}:${{ github.sha }}
+            ${{ steps.img.outputs.ref }}:${{ env.SHA }}
           build-args: |
-            ARANDUKA_BUILD=${{ github.sha }}
+            ARANDUKA_BUILD=${{ env.SHA }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
