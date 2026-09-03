@@ -23,12 +23,17 @@ jobs:
   dump:
     runs-on: ubuntu-latest
     steps:
-      - name: Instalar cliente de PostgreSQL 17
+      - name: Instalar cliente de PostgreSQL 18
         run: |
           sudo sh -c 'echo "deb http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
           curl -fsS https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/pgdg.gpg
           sudo apt-get update -qq
-          sudo apt-get install -y -qq postgresql-client-17
+          sudo apt-get install -y -qq postgresql-client-18
+          # el runner ya trae el cliente 16 en /usr/bin; el 18 va antes en el PATH
+          echo "/usr/lib/postgresql/18/bin" >> "$GITHUB_PATH"
+
+      - name: Versión del cliente
+        run: pg_dump --version
 
       - name: pg_dump de todas las bases
         env:
