@@ -204,9 +204,10 @@ def login(con: sqlite3.Connection, usuario: str, clave: str) -> dict:
         con.commit()
         restantes = LOGIN_MAX_INTENTOS - _intentos_recientes(con, usuario)
         if 0 < restantes <= 3:
+            plural = "intento" if restantes == 1 else "intentos"
             raise ErrorSeguridad(
-                f"Usuario o contraseña incorrectos. Te quedan {restantes} intentos "
-                f"antes del bloqueo temporal.")
+                f"Usuario o contraseña incorrectos. Te queda{'' if restantes == 1 else 'n'} "
+                f"{restantes} {plural} antes del bloqueo temporal.")
         raise ErrorSeguridad("Usuario o contraseña incorrectos")
     token = secrets.token_urlsafe(32)
     expira = (_ahora() + timedelta(hours=SESION_HORAS)).isoformat(timespec="seconds")
