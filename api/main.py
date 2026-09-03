@@ -231,6 +231,38 @@ async def guardia_seguridad(request: Request, call_next):
         con.close()
 
 
+# Content-Security-Policy de la interfaz: propio + Google Fonts, sin marcos.
+# (el HTML usa estilos y scripts inline, de ahí 'unsafe-inline'.)
+_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com; "
+    "img-src 'self' data: blob:; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+)
+
+
+# Registrado DESPUÉS de guardia_seguridad para que envuelva también sus respuestas
+# de error (401/403): así toda respuesta lleva las cabeceras de seguridad.
+@app.middleware("http")
+async def cabeceras_seguridad(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    if request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https":
+        resp.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    # /docs y /redoc cargan Swagger/ReDoc desde un CDN: sin la CSP estricta
+    p = request.url.path
+    if not (p.startswith("/docs") or p.startswith("/redoc")):
+        resp.headers.setdefault("Content-Security-Policy", _CSP)
+    return resp
+
+
 @app.get("/dashboard")
 def get_dashboard(hasta: Optional[str] = None):
     con = db()
