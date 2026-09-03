@@ -336,8 +336,10 @@
 <body>
 <div id="app"></div>
 
+<script src="aranduka.js"></script>
 <script>
 const API = location.origin;
+const A = window.Aranduka;   // funciones puras (ver web/aranduka.js, probadas en aranduka.test.js)
 // marca: libro contable (Aranduka = "libro" en guaraní)
 const MARK = `<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
   <path d="M5 4.4A1.5 1.5 0 0 1 6.5 2.9H18.2c.5 0 .8.4.8.8v15.1c0 .4-.3.8-.8.8H6.5A1.5 1.5 0 0 0 5 21.1V4.4Z" fill="#fff"/>
@@ -354,12 +356,7 @@ function setEmpresa(slug){
   try { slug ? localStorage.setItem("aranduka_empresa", slug) : localStorage.removeItem("aranduka_empresa"); } catch(e){}
   bustCache();
 }
-function hdrs(base){
-  const h = Object.assign({}, base||{});
-  if(TOKEN) h.Authorization = "Bearer " + TOKEN;
-  if(EMPRESA) h["X-Empresa"] = EMPRESA;
-  return h;
-}
+function hdrs(base){ return A.buildHeaders(base, {token: TOKEN, empresa: EMPRESA}); }
 
 // caché en memoria de las lecturas (GET) para que navegar entre secciones sea instantáneo
 const _cache = new Map();
@@ -376,7 +373,7 @@ async function api(path, opts){
   if(r.status === 401 && CFG.seguridad_activa === "1"){ TOKEN = null; try{localStorage.removeItem("contable_token");}catch(e){} renderLogin(); throw new Error("Sesión expirada"); }
   if((r.status === 409 || r.status === 400) && EMPRESA){
     const t = await r.clone().text();
-    if(/empresa/i.test(t) && /(disponible|Eleg[ií]|operar)/i.test(t)){
+    if(A.isEmpresaUnavailable(t)){
       setEmpresa(null); EMP_NOMBRE = null; bustCache(); arrancar();
       throw new Error("La empresa ya no está disponible");
     }
@@ -392,17 +389,11 @@ async function apiJson(path, body, method){
   return api(path, {method: method||"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
 }
 function showErr(e){ const el=document.getElementById("err"); if(!el){ console.error(e); return; }
-  el.textContent=String(e.message||e); el.style.display="block"; el.scrollIntoView({block:"nearest"}); }
+  el.textContent=A.humanizeError(e); el.style.display="block"; el.scrollIntoView({block:"nearest"}); }
 function clrErr(){ const el=document.getElementById("err"); if(el) el.style.display="none"; }
 
-function fmt(x){
-  if(x==null) return "";
-  const d = +CFG.moneda_decimales;
-  let s = Number(x).toLocaleString("es-PY",{minimumFractionDigits:d,maximumFractionDigits:d});
-  return (CFG.moneda_simbolo? CFG.moneda_simbolo+" ":"") + s;
-}
-function num(x,d){ if(x==null) return ""; if(d==null) d=+CFG.moneda_decimales;
-  return Number(x).toLocaleString("es-PY",{minimumFractionDigits:d,maximumFractionDigits:d}); }
+function fmt(x){ return A.formatMoney(x, +CFG.moneda_decimales, CFG.moneda_simbolo); }
+function num(x,d){ return A.formatNumber(x, d==null ? +CFG.moneda_decimales : d); }
 // formato contable: 0 -> "–", negativo -> "(1.234)" en rojo
 function fmtc(x){
   const n = Number(x||0);
@@ -411,10 +402,7 @@ function fmtc(x){
   return num(n);
 }
 function exportCSV(nombre, cols, rows){
-  const esc = v => '"'+String(v==null?"":v).replace(/"/g,'""')+'"';
-  const lines = [cols.map(c=>esc(c.t)).join(";")];
-  rows.forEach(r=>lines.push(cols.map(c=>esc(c.raw?c.raw(r):(r[c.k]??""))).join(";")));
-  const blob = new Blob(["﻿"+lines.join("\r\n")], {type:"text/csv;charset=utf-8"});
+  const blob = new Blob([A.toCSV(cols, rows)], {type:"text/csv;charset=utf-8"});
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob); a.download = nombre+".csv"; a.click();
 }
@@ -1432,8 +1420,7 @@ async function viewFacturas(view){
       <td><select class="i-iva"><option value="0.10">10%</option><option value="0.05">5%</option><option value="0">Exenta</option></select></td>
       <td class="num i-imp">0</td></tr>`));
       if(iva!=null){
-        const t = +iva;   // normalizar 0.1 -> "0.10", 5 -> "0.05", etc.
-        body.lastChild.querySelector(".i-iva").value = (t===0.05||t===5)?"0.05":((t===0||t===0.0)?"0":"0.10");
+        body.lastChild.querySelector(".i-iva").value = A.normalizeIvaTasa(iva);
       }
       recalc();
     };

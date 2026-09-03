@@ -9,3 +9,5 @@ data/facturas/
 .git/
 .claude/
 tests/
+web/*.test.js
+*.bat

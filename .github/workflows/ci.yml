@@ -32,6 +32,16 @@ jobs:
           DATABASE_URL: postgresql://postgres:aranduka@localhost:5432/aranduka_test
         run: pytest -q
 
+  front:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Tests de las funciones puras del front
+        run: node --test web/*.test.js
+
   docker:
     runs-on: ubuntu-latest
     steps:
