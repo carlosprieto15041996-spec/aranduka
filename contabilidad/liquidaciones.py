@@ -49,23 +49,28 @@ def registrar_vacaciones(con: sqlite3.Connection, empleado_id: int, fecha_desde:
     liquido = importe - obrero
 
     asiento_id = None
-    if generar_asiento:
-        lineas = [Linea("6430", debe=importe), Linea("6420", debe=patronal),
-                  Linea("4760", haber=obrero + patronal), Linea("4650", haber=liquido)]
-        lineas = [ln for ln in lineas if ln.debe or ln.haber]
-        asiento_id = asientos.registrar(
-            con, fecha_pago, f"Vacaciones {e['nombre']} ({fecha_desde} a {fecha_hasta})",
-            lineas, referencia=f"VAC-{empleado_id}-{fecha_desde}", usuario=usuario)
+    try:
+        if generar_asiento:
+            lineas = [Linea("6430", debe=importe), Linea("6420", debe=patronal),
+                      Linea("4760", haber=obrero + patronal), Linea("4650", haber=liquido)]
+            lineas = [ln for ln in lineas if ln.debe or ln.haber]
+            asiento_id = asientos.registrar(
+                con, fecha_pago, f"Vacaciones {e['nombre']} ({fecha_desde} a {fecha_hasta})",
+                lineas, referencia=f"VAC-{empleado_id}-{fecha_desde}", usuario=usuario,
+                commit=False)
 
-    cur = con.execute(
-        "INSERT INTO vacaciones (empleado_id, fecha_desde, fecha_hasta, fecha_pago, dias, "
-        "importe, aporte_obrero, aporte_patronal, liquido, asiento_id) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (empleado_id, fecha_desde, fecha_hasta, fecha_pago, dias, importe, obrero, patronal,
-         liquido, asiento_id),
-    )
-    auditar(con, "vacaciones", "empleado", empleado_id, f"{dias} días importe={importe}", usuario)
-    con.commit()
+        cur = con.execute(
+            "INSERT INTO vacaciones (empleado_id, fecha_desde, fecha_hasta, fecha_pago, dias, "
+            "importe, aporte_obrero, aporte_patronal, liquido, asiento_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (empleado_id, fecha_desde, fecha_hasta, fecha_pago, dias, importe, obrero, patronal,
+             liquido, asiento_id),
+        )
+        auditar(con, "vacaciones", "empleado", empleado_id, f"{dias} días importe={importe}", usuario)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
     return cur.lastrowid
 
 
@@ -150,11 +155,16 @@ def contabilizar_liquidacion(con: sqlite3.Connection, liquidacion_id: int,
 
     lineas = ([Linea(c, debe=v) for c, v in debe.items() if v] +
               [Linea(c, haber=v) for c, v in haber.items() if v])
-    aid = asientos.registrar(con, fecha, f"Liquidación final {e['nombre']} ({liq['motivo']})",
-                             lineas, referencia=f"LIQ-{liquidacion_id}", usuario=usuario)
-    con.execute("UPDATE liquidacion SET asiento_id = ? WHERE id = ?", (aid, liquidacion_id))
-    auditar(con, "contabilizar", "liquidacion", liquidacion_id, f"asiento {aid}", usuario)
-    con.commit()
+    try:
+        aid = asientos.registrar(con, fecha, f"Liquidación final {e['nombre']} ({liq['motivo']})",
+                                 lineas, referencia=f"LIQ-{liquidacion_id}", usuario=usuario,
+                                 commit=False)
+        con.execute("UPDATE liquidacion SET asiento_id = ? WHERE id = ?", (aid, liquidacion_id))
+        auditar(con, "contabilizar", "liquidacion", liquidacion_id, f"asiento {aid}", usuario)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
     return aid
 
 

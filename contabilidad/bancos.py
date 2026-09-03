@@ -165,7 +165,8 @@ def conciliar_manual(con: sqlite3.Connection, movimiento_banco_id: int,
     return _registrar_conciliacion(con, movimiento_banco_id, movimiento_id, None, "MANUAL", usuario, nota)
 
 
-def _registrar_conciliacion(con, mb_id, mov_id, asiento_id, metodo, usuario, nota=None) -> int:
+def _registrar_conciliacion(con, mb_id, mov_id, asiento_id, metodo, usuario, nota=None,
+                            commit=True) -> int:
     mb = con.execute("SELECT * FROM movimiento_banco WHERE id = ?", (mb_id,)).fetchone()
     if mb is None:
         raise ErrorBanco(f"Movimiento de banco {mb_id} no existe")
@@ -190,7 +191,8 @@ def _registrar_conciliacion(con, mb_id, mov_id, asiento_id, metodo, usuario, not
         raise ErrorBanco(f"No se pudo conciliar: {e}") from e
     con.execute("UPDATE movimiento_banco SET estado = 'CONCILIADO' WHERE id = ?", (mb_id,))
     auditar(con, "conciliar", "movimiento_banco", mb_id, f"{metodo} -> mov={mov_id}", usuario)
-    con.commit()
+    if commit:
+        con.commit()
     return cur.lastrowid
 
 
@@ -275,14 +277,20 @@ def aplicar_reglas(con: sqlite3.Connection, cuenta_bancaria_id: int,
             lineas = [Linea(cb["cuenta"], debe=importe), Linea(r["cuenta"], haber=importe)]
         else:                    # cargo en el banco
             lineas = [Linea(r["cuenta"], debe=importe), Linea(cb["cuenta"], haber=importe)]
-        asiento_id = asientos.registrar(con, mb["fecha"], concepto, lineas,
-                                        referencia=mb["referencia"], usuario=usuario)
-        mov = con.execute(
-            "SELECT id FROM movimiento WHERE asiento_id = ? AND cuenta = ?",
-            (asiento_id, cb["cuenta"]),
-        ).fetchone()
-        _registrar_conciliacion(con, mb["id"], mov["id"], asiento_id, "REGLA", usuario,
-                                nota=f"regla {r['id']}")
+        try:
+            asiento_id = asientos.registrar(con, mb["fecha"], concepto, lineas,
+                                            referencia=mb["referencia"], usuario=usuario,
+                                            commit=False)
+            mov = con.execute(
+                "SELECT id FROM movimiento WHERE asiento_id = ? AND cuenta = ?",
+                (asiento_id, cb["cuenta"]),
+            ).fetchone()
+            _registrar_conciliacion(con, mb["id"], mov["id"], asiento_id, "REGLA", usuario,
+                                    nota=f"regla {r['id']}", commit=False)
+            con.commit()
+        except Exception:
+            con.rollback()      # este movimiento no se pudo conciliar: seguir con el resto
+            continue
         resultado.append({"movimiento_banco_id": mb["id"], "regla_id": r["id"],
                           "asiento_id": asiento_id})
     return resultado

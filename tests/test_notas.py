@@ -87,6 +87,31 @@ def test_libro_iva_incluye_notas(con, venta):
     assert r["debito_fiscal"] == 900_000
 
 
+def test_falla_a_mitad_no_deja_asiento_huerfano(con, venta, monkeypatch):
+    """Si la nota falla después de crear el asiento, se revierte todo."""
+    cli, fid = venta
+    diario_antes = con.execute("SELECT COUNT(*) c FROM asiento").fetchone()["c"]
+    doc_antes = con.execute("SELECT d.importe FROM documento d JOIN factura f ON f.documento_id=d.id "
+                            "WHERE f.id=?", (fid,)).fetchone()["importe"]
+    # forzar el fallo justo después del asiento, al insertar la nota
+    import contabilidad.notas as _n
+    real = _n._registrar_cuerpo
+    monkeypatch.setattr(_n, "_registrar_cuerpo",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    with pytest.raises(RuntimeError):
+        notas.registrar(con, "NC", "VENTA", cli, "NC-FALLA", "2026-01-20",
+                        [Item("x", 1_100_000, 1, 0.10)], factura_id=fid)
+    monkeypatch.setattr(_n, "_registrar_cuerpo", real)
+    assert con.execute("SELECT COUNT(*) c FROM asiento").fetchone()["c"] == diario_antes
+    doc_despues = con.execute("SELECT d.importe FROM documento d JOIN factura f ON f.documento_id=d.id "
+                              "WHERE f.id=?", (fid,)).fetchone()["importe"]
+    assert doc_despues == doc_antes           # el documento no quedó tocado
+    # y se puede volver a intentar con el mismo número
+    nid = notas.registrar(con, "NC", "VENTA", cli, "NC-FALLA", "2026-01-20",
+                          [Item("x", 1_100_000, 1, 0.10)], factura_id=fid)
+    assert notas.obtener(con, nid)["numero"] == "NC-FALLA"
+
+
 def test_anular_nota_revierte(con, venta):
     cli, fid = venta
     nid = notas.registrar(con, "NC", "VENTA", cli, "NC1", "2026-01-20",

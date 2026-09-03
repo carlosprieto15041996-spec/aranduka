@@ -116,12 +116,27 @@ def registrar(con: sqlite3.Connection, clase: str, tipo: str, tercero_id: int,
                 lineas.append(Linea(cta_iva, debe=iva))
             lineas.append(Linea(cta_tercero, haber=tot["total"], detalle=t["nombre"]))
 
+    # La nota entra entera o no entra: asiento + ajuste del documento + nota +
+    # ítems (+ documento electrónico) van en UNA transacción.
     try:
         aid = asientos.registrar(con, fecha, concepto, lineas, referencia=numero,
-                                 usuario=usuario, abrir_ejercicio=True)
+                                 usuario=usuario, abrir_ejercicio=True, commit=False)
+        nota_id = _registrar_cuerpo(con, aid, clase, tipo, tercero_id, numero, timbrado,
+                                    fecha, motivo, tot, items, dec, fac, factura_id, signo,
+                                    aplicar_a_documento, emitir_de, t, usuario)
+        con.commit()
     except asientos.ErrorAsiento as e:
+        con.rollback()
         raise ErrorNota(str(e)) from e
+    except Exception:
+        con.rollback()
+        raise
+    return nota_id
 
+
+def _registrar_cuerpo(con, aid, clase, tipo, tercero_id, numero, timbrado, fecha, motivo,
+                      tot, items, dec, fac, factura_id, signo, aplicar_a_documento,
+                      emitir_de, t, usuario):
     doc_id = None
     if aplicar_a_documento and fac and fac["documento_id"]:
         # ajusta el documento de cartera: NC baja el pendiente, ND lo sube
@@ -162,7 +177,6 @@ def registrar(con: sqlite3.Connection, clase: str, tipo: str, tercero_id: int,
         con.execute("UPDATE nota SET de_id = ? WHERE id = ?", (de_id, nota_id))
 
     auditar(con, "registrar", "nota", nota_id, f"{clase} {tipo} {numero} {tot['total']}", usuario)
-    con.commit()
     return nota_id
 
 

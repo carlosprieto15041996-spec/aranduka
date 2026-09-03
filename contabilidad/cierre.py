@@ -115,20 +115,25 @@ def cerrar_ejercicio(con: sqlite3.Connection, anio: int, fecha: str | None = Non
     saldo = round(saldo, 2)   # <0 = beneficio (saldo acreedor), >0 = pérdida
 
     aid = None
-    if abs(saldo) > 0.005:
-        if saldo < 0:   # beneficio: 1290 al debe, 1200 al haber
-            lineas = [Linea(CUENTA_RESULTADO_EJERCICIO, debe=-saldo),
-                      Linea(CUENTA_RESULTADOS_ACUMULADOS, haber=-saldo)]
-        else:           # pérdida
-            lineas = [Linea(CUENTA_RESULTADOS_ACUMULADOS, debe=saldo),
-                      Linea(CUENTA_RESULTADO_EJERCICIO, haber=saldo)]
-        aid = asientos.registrar(con, fecha,
-                                 f"Traspaso del resultado del ejercicio {anio} a resultados acumulados",
-                                 lineas, referencia=f"CIERRE-{anio}", usuario=usuario)
+    try:
+        if abs(saldo) > 0.005:
+            if saldo < 0:   # beneficio: 1290 al debe, 1200 al haber
+                lineas = [Linea(CUENTA_RESULTADO_EJERCICIO, debe=-saldo),
+                          Linea(CUENTA_RESULTADOS_ACUMULADOS, haber=-saldo)]
+            else:           # pérdida
+                lineas = [Linea(CUENTA_RESULTADOS_ACUMULADOS, debe=saldo),
+                          Linea(CUENTA_RESULTADO_EJERCICIO, haber=saldo)]
+            aid = asientos.registrar(con, fecha,
+                                     f"Traspaso del resultado del ejercicio {anio} a resultados acumulados",
+                                     lineas, referencia=f"CIERRE-{anio}", usuario=usuario,
+                                     commit=False)
 
-    con.execute("UPDATE ejercicio SET cerrado = 1 WHERE anio = ?", (anio,))
-    auditar(con, "cerrar", "ejercicio", anio, f"resultado={-saldo} asiento={aid}", usuario)
-    con.commit()
+        con.execute("UPDATE ejercicio SET cerrado = 1 WHERE anio = ?", (anio,))
+        auditar(con, "cerrar", "ejercicio", anio, f"resultado={-saldo} asiento={aid}", usuario)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
     return {"anio": anio, "resultado": round(-saldo, 2), "asiento_traspaso": aid, "cerrado": True}
 
 

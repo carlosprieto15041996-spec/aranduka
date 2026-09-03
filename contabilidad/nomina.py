@@ -146,12 +146,17 @@ def contabilizar(con: sqlite3.Connection, nomina_id: int, fecha: str | None = No
     lineas = ([Linea(c, debe=round(v, 2)) for c, v in debe.items() if v] +
               [Linea(c, haber=round(v, 2)) for c, v in haber.items() if v])
     concepto = f"Nómina {n['periodo']} - {e['nombre']}"
-    asiento_id = asientos.registrar(con, fecha, concepto, lineas,
-                                    referencia=f"NOM-{nomina_id}", usuario=usuario)
-    con.execute("UPDATE nomina SET estado = 'CONTABILIZADA', asiento_id = ? WHERE id = ?",
-                (asiento_id, nomina_id))
-    auditar(con, "contabilizar", "nomina", nomina_id, f"asiento {asiento_id}", usuario)
-    con.commit()
+    try:
+        asiento_id = asientos.registrar(con, fecha, concepto, lineas,
+                                        referencia=f"NOM-{nomina_id}", usuario=usuario,
+                                        commit=False)
+        con.execute("UPDATE nomina SET estado = 'CONTABILIZADA', asiento_id = ? WHERE id = ?",
+                    (asiento_id, nomina_id))
+        auditar(con, "contabilizar", "nomina", nomina_id, f"asiento {asiento_id}", usuario)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
     return asiento_id
 
 
@@ -161,14 +166,18 @@ def pagar(con: sqlite3.Connection, nomina_id: int, fecha: str, *,
     if n["estado"] != "CONTABILIZADA":
         raise ErrorNomina("Solo se puede pagar una nómina contabilizada")
     e = obtener_empleado(con, n["empleado_id"])
-    asiento_id = asientos.registrar(
-        con, fecha, f"Pago nómina {n['periodo']} - {e['nombre']}",
-        [Linea("4650", debe=n["liquido"]), Linea(cuenta_tesoreria, haber=n["liquido"])],
-        referencia=f"NOM-{nomina_id}", usuario=usuario)
-    con.execute("UPDATE nomina SET estado = 'PAGADA', asiento_pago_id = ? WHERE id = ?",
-                (asiento_id, nomina_id))
-    auditar(con, "pagar", "nomina", nomina_id, f"asiento {asiento_id}", usuario)
-    con.commit()
+    try:
+        asiento_id = asientos.registrar(
+            con, fecha, f"Pago nómina {n['periodo']} - {e['nombre']}",
+            [Linea("4650", debe=n["liquido"]), Linea(cuenta_tesoreria, haber=n["liquido"])],
+            referencia=f"NOM-{nomina_id}", usuario=usuario, commit=False)
+        con.execute("UPDATE nomina SET estado = 'PAGADA', asiento_pago_id = ? WHERE id = ?",
+                    (asiento_id, nomina_id))
+        auditar(con, "pagar", "nomina", nomina_id, f"asiento {asiento_id}", usuario)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
     return asiento_id
 
 
@@ -177,15 +186,19 @@ def anular(con: sqlite3.Connection, nomina_id: int, fecha: str | None = None,
     n = _nomina(con, nomina_id)
     if n["estado"] == "ANULADA":
         raise ErrorNomina("La nómina ya está anulada")
-    for col in ("asiento_pago_id", "asiento_id"):
-        if n[col]:
-            try:
-                asientos.anular(con, n[col], fecha, usuario=usuario)
-            except asientos.ErrorAsiento:
-                pass
-    con.execute("UPDATE nomina SET estado = 'ANULADA' WHERE id = ?", (nomina_id,))
-    auditar(con, "anular", "nomina", nomina_id, n["periodo"], usuario)
-    con.commit()
+    try:
+        for col in ("asiento_pago_id", "asiento_id"):
+            if n[col]:
+                try:
+                    asientos.anular(con, n[col], fecha, usuario=usuario, commit=False)
+                except asientos.ErrorAsiento:
+                    pass
+        con.execute("UPDATE nomina SET estado = 'ANULADA' WHERE id = ?", (nomina_id,))
+        auditar(con, "anular", "nomina", nomina_id, n["periodo"], usuario)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
 
 
 # ------------------------------------------------------------- aguinaldo

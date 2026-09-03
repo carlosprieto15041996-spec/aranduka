@@ -120,7 +120,7 @@ def obtener(con: sqlite3.Connection, asiento_id: int) -> dict | None:
 
 
 def anular(con: sqlite3.Connection, asiento_id: int, fecha: str | None = None,
-           usuario: str = "sistema") -> int:
+           usuario: str = "sistema", commit: bool = True) -> int:
     original = obtener(con, asiento_id)
     if original is None:
         raise ErrorAsiento(f"El asiento {asiento_id} no existe")
@@ -134,12 +134,13 @@ def anular(con: sqlite3.Connection, asiento_id: int, fecha: str | None = None,
     nuevo_id = registrar(
         con, fecha or original["fecha"],
         f"Anulación asiento {asiento_id}: {original['concepto']}",
-        inverso, referencia=original["referencia"], usuario=usuario,
+        inverso, referencia=original["referencia"], usuario=usuario, commit=False,
     )
     con.execute("UPDATE asiento SET anulado = 1, anula_a = ? WHERE id = ?", (nuevo_id, asiento_id))
     con.execute("UPDATE asiento SET anulado = 1 WHERE id = ?", (nuevo_id,))
     auditar(con, "anular", "asiento", asiento_id, f"inverso={nuevo_id}", usuario)
-    con.commit()
+    if commit:
+        con.commit()
     return nuevo_id
 
 

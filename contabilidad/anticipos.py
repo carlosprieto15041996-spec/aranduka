@@ -98,16 +98,21 @@ def pagar(con: sqlite3.Connection, anticipo_id: int, fecha: str, *,
     if a["pagado"]:
         raise ErrorAnticipo("El anticipo ya está pagado")
     asiento_id = None
-    if generar_asiento:
-        cta = config.get(con, "py_anticipo_cuenta", "1360")
-        asiento_id = asientos.registrar(
-            con, fecha, f"Anticipo {a['tipo']} {a['anio']} · cuota {a['numero']}/"
-            f"{config.get_int(con, 'py_anticipo_cuotas', 4)}",
-            [Linea(cta, debe=a["monto"]), Linea(cuenta_tesoreria, haber=a["monto"])],
-            referencia=f"ANT-{a['tipo']}-{a['anio']}-{a['numero']}", usuario=usuario)
-    con.execute("UPDATE anticipo SET pagado = 1, fecha_pago = ?, asiento_id = ? WHERE id = ?",
-                (fecha, asiento_id, anticipo_id))
-    auditar(con, "pagar", "anticipo", anticipo_id, f"{a['monto']} en {fecha}", usuario)
-    con.commit()
+    try:
+        if generar_asiento:
+            cta = config.get(con, "py_anticipo_cuenta", "1360")
+            asiento_id = asientos.registrar(
+                con, fecha, f"Anticipo {a['tipo']} {a['anio']} · cuota {a['numero']}/"
+                f"{config.get_int(con, 'py_anticipo_cuotas', 4)}",
+                [Linea(cta, debe=a["monto"]), Linea(cuenta_tesoreria, haber=a["monto"])],
+                referencia=f"ANT-{a['tipo']}-{a['anio']}-{a['numero']}", usuario=usuario,
+                commit=False)
+        con.execute("UPDATE anticipo SET pagado = 1, fecha_pago = ?, asiento_id = ? WHERE id = ?",
+                    (fecha, asiento_id, anticipo_id))
+        auditar(con, "pagar", "anticipo", anticipo_id, f"{a['monto']} en {fecha}", usuario)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
     return {**dict(con.execute("SELECT * FROM anticipo WHERE id = ?", (anticipo_id,)).fetchone()),
             "pagado": True}

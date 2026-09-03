@@ -50,16 +50,20 @@ def alta_activo(con: sqlite3.Connection, nombre: str, fecha_alta: str, valor_alt
          cuenta_activo, cuenta_dep_acum, cuenta_gasto, centro_costo),
     )
     aid = cur.lastrowid
-    if generar_asiento and contrapartida:
-        asiento_id = asientos.registrar(
-            con, fecha_alta, f"Alta de activo fijo: {nombre}",
-            [Linea(cuenta_activo, debe=valor_alta, centro=centro_costo),
-             Linea(contrapartida, haber=valor_alta)],
-            referencia=f"AF-{aid}", usuario=usuario)
-        auditar(con, "alta", "activo_fijo", aid, f"asiento {asiento_id}", usuario)
-    else:
-        auditar(con, "alta", "activo_fijo", aid, nombre, usuario)
-    con.commit()
+    try:
+        if generar_asiento and contrapartida:
+            asiento_id = asientos.registrar(
+                con, fecha_alta, f"Alta de activo fijo: {nombre}",
+                [Linea(cuenta_activo, debe=valor_alta, centro=centro_costo),
+                 Linea(contrapartida, haber=valor_alta)],
+                referencia=f"AF-{aid}", usuario=usuario, commit=False)
+            auditar(con, "alta", "activo_fijo", aid, f"asiento {asiento_id}", usuario)
+        else:
+            auditar(con, "alta", "activo_fijo", aid, nombre, usuario)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
     return aid
 
 
@@ -111,14 +115,18 @@ def depreciar_periodo(con: sqlite3.Connection, anio: int, mes: int,
                         "depreciacion_id": cur.lastrowid, "cuota": cuota})
 
     asiento_id = None
-    if lineas:
-        asiento_id = asientos.registrar(
-            con, fecha, f"Depreciación de bienes de uso {periodo}",
-            lineas, referencia=f"DEP-{periodo}", usuario=usuario)
-        con.execute("UPDATE depreciacion SET asiento_id = ? WHERE periodo = ? AND asiento_id IS NULL",
-                    (asiento_id, periodo))
-    auditar(con, "depreciar", "periodo", periodo, f"{len(detalle)} bienes asiento={asiento_id}", usuario)
-    con.commit()
+    try:
+        if lineas:
+            asiento_id = asientos.registrar(
+                con, fecha, f"Depreciación de bienes de uso {periodo}",
+                lineas, referencia=f"DEP-{periodo}", usuario=usuario, commit=False)
+            con.execute("UPDATE depreciacion SET asiento_id = ? WHERE periodo = ? AND asiento_id IS NULL",
+                        (asiento_id, periodo))
+        auditar(con, "depreciar", "periodo", periodo, f"{len(detalle)} bienes asiento={asiento_id}", usuario)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
     return {"periodo": periodo, "asiento_id": asiento_id, "bienes": detalle,
             "total": round(sum(d["cuota"] for d in detalle), 2)}
 
@@ -145,12 +153,17 @@ def baja_activo(con: sqlite3.Connection, activo_id: int, fecha: str, *,
                             centro=a["centro_costo"]))
     lineas.append(Linea(a["cuenta_activo"], haber=a["valor_alta"], detalle=a["nombre"]))
 
-    asiento_id = asientos.registrar(con, fecha, f"Baja de activo fijo: {a['nombre']}",
-                                    lineas, referencia=f"AF-BAJA-{activo_id}", usuario=usuario)
-    con.execute("UPDATE activo_fijo SET estado = 'BAJA', fecha_baja = ? WHERE id = ?",
-                (fecha, activo_id))
-    auditar(con, "baja", "activo_fijo", activo_id, f"neto={neto} resultado={resultado}", usuario)
-    con.commit()
+    try:
+        asiento_id = asientos.registrar(con, fecha, f"Baja de activo fijo: {a['nombre']}",
+                                        lineas, referencia=f"AF-BAJA-{activo_id}", usuario=usuario,
+                                        commit=False)
+        con.execute("UPDATE activo_fijo SET estado = 'BAJA', fecha_baja = ? WHERE id = ?",
+                    (fecha, activo_id))
+        auditar(con, "baja", "activo_fijo", activo_id, f"neto={neto} resultado={resultado}", usuario)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
     return {"activo_id": activo_id, "valor_neto": neto, "valor_venta": valor_venta,
             "resultado": resultado, "asiento_id": asiento_id}
 
