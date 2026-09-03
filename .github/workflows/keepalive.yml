@@ -24,5 +24,6 @@ jobs:
           for i in 1 2 3 4; do
             code=$(curl -s -o /dev/null -m 60 -w "%{http_code}" "$URL" || echo "000")
             echo "$(date -u +%H:%M:%S)  ping $i -> $code"
-            [ "$i" -lt 4 ] && sleep 75
+            if [ "$i" -lt 4 ]; then sleep 75; fi
           done
+          exit 0
