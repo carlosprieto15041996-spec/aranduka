@@ -1753,6 +1753,7 @@ async def factura_ocr(archivo: UploadFile = File(...)):
         try:
             print(f"[OCR] motor={motor} conf={campos.get('confianza')} "
                   f"items={len(campos.get('items') or [])} total={campos.get('total')} "
+                  f"dudoso={campos.get('monto_dudoso')} "
                   f"rubro={campos.get('rubro')} num={campos.get('numero')} aviso={aviso}")
         except Exception:
             pass

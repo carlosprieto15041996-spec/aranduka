@@ -400,6 +400,34 @@ def test_ocr_corrige_total_contra_los_items():
     assert c["total"] == 1_320_000
 
 
+def test_ocr_no_adivina_si_las_fuentes_se_contradicen():
+    """El desglose y los renglones no coinciden entre sí, y ninguno es el otro
+    con un cero de más/menos: no hay forma limpia de saber cuál tiene razón.
+    El sistema NO debe 'corregir' con una adivinanza y confianza alta."""
+    c = ocr._normalizar_vision({
+        "numero": "X", "confianza": 0.95,
+        "gravado_10": 900_000, "iva_10": 90_000, "total": 990_000,   # coherente entre sí
+        "items": [{"descripcion": "algo", "cantidad": 1,             # pero NO con los renglones
+                   "precio_unitario": 350_000, "iva_tasa": 0.1}],
+    })
+    assert c["monto_dudoso"] is True
+    assert c["confianza"] <= 0.4
+    # no reescaló el ítem para forzarlo a cuadrar con un total que no está confirmado
+    assert c["items"][0]["precio_unitario"] == 350_000
+
+
+def test_ocr_corrige_cuando_las_fuentes_coinciden_entre_si():
+    """Caso normal: desglose y renglones coinciden -> no queda dudoso."""
+    c = ocr._normalizar_vision({
+        "numero": "X", "confianza": 0.9,
+        "gravado_10": 1_000_000, "iva_10": 100_000, "total": 1_100_000,
+        "items": [{"descripcion": "algo", "cantidad": 1,
+                   "precio_unitario": 1_100_000, "iva_tasa": 0.1}],
+    })
+    assert c["monto_dudoso"] is False
+    assert c["total"] == 1_100_000
+
+
 def test_ocr_vision_se_usa_si_hay_key(monkeypatch, tmp_path):
     llamado = {}
     def fake(ruta, insistir_items=False):

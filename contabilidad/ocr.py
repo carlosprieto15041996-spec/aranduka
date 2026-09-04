@@ -475,36 +475,55 @@ def _normalizar_vision(d: dict) -> dict:
                 return a * k
         return None
 
-    ref = desg or suma_it            # referencia = el desglose; si no, los renglones
-    if desg and suma_it and not _parecidos(desg, suma_it):
-        ref = max(desg, suma_it)     # si difieren, el mayor suele ser el correcto
+    # Solo se "corrige" cuando hay una explicación limpia (un cero de más/menos,
+    # o falta una de las tres fuentes). Si dos fuentes presentes se contradicen
+    # sin que un simple factor de 10 las reconcilie, NO se adivina cuál tiene
+    # razón: se deja tal cual y se marca dudoso -> confianza baja, que el modelo
+    # grande reintente y, si tampoco resuelve, que lo revise una persona.
+    dudoso = False
+    if desg and suma_it:
+        ref = desg if _parecidos(desg, suma_it) else max(desg, suma_it)
+        if not _parecidos(desg, suma_it):
+            dudoso = True          # el desglose y los renglones no coinciden entre sí
+    else:
+        ref = desg or suma_it
+
     if ref > 0:
-        if not tot or not _parecidos(tot, ref):
-            corr = _mismo_orden(tot, ref) if tot else None
-            campos["total"] = tot = round(corr if corr else ref, 2)
+        if not tot:
+            campos["total"] = tot = round(ref, 2)          # única fuente firme: se toma
+        elif not _parecidos(tot, ref):
+            corr = _mismo_orden(tot, ref)
+            if corr:
+                campos["total"] = tot = round(corr, 2)     # cero de más/menos: corrección limpia
+            else:
+                dudoso = True       # no cuadra y no es un problema de ceros: no se toca
     elif tot and not desg:
         # solo tenemos el total: derivamos el desglose (todo al 10%, lo más común)
         campos["gravado_10"] = round(tot / 1.10, 2)
         campos["iva_10"] = round(tot - campos["gravado_10"], 2)
 
-    # si el total quedó firme y hay renglones, escalarlos para que cuadren exacto
-    if campos["items"] and suma_it > 0 and tot and abs(suma_it - tot) <= tot * 0.15:
-        factor = tot / suma_it
-        for i in campos["items"]:
-            i["precio_unitario"] = round(i["precio_unitario"] * factor, 2)
-    # si el desglose no cuadra con el total firme, recalcularlo desde el total
-    desg = sum(campos[k] for k in ("gravado_10", "iva_10", "gravado_5", "iva_5", "exento"))
-    if tot and (not desg or abs(desg - tot) > tot * 0.02):
-        campos["gravado_10"] = round(tot / 1.10, 2)
-        campos["iva_10"] = round(tot - campos["gravado_10"], 2)
-        campos["gravado_5"] = campos["iva_5"] = campos["exento"] = 0.0
+    if not dudoso:
+        # si el total quedó firme y hay renglones, escalarlos para que cuadren exacto
+        if campos["items"] and suma_it > 0 and tot and abs(suma_it - tot) <= tot * 0.15:
+            factor = tot / suma_it
+            for i in campos["items"]:
+                i["precio_unitario"] = round(i["precio_unitario"] * factor, 2)
+        # si el desglose no cuadra con el total firme, recalcularlo desde el total
+        desg = sum(campos[k] for k in ("gravado_10", "iva_10", "gravado_5", "iva_5", "exento"))
+        if tot and (not desg or abs(desg - tot) > tot * 0.02):
+            campos["gravado_10"] = round(tot / 1.10, 2)
+            campos["iva_10"] = round(tot - campos["gravado_10"], 2)
+            campos["gravado_5"] = campos["iva_5"] = campos["exento"] = 0.0
+
     conf = d.get("confianza")
     try:
         conf = float(conf)
     except (TypeError, ValueError):
         conf = 0.0
     llenos = sum(1 for k in ("ruc_emisor", "timbrado", "numero", "fecha", "total") if campos.get(k))
-    campos["confianza"] = round(max(conf, llenos / 5) if campos["total"] else min(conf, 0.4), 2)
+    campos["confianza"] = round(min(conf, 0.4) if dudoso
+                                else (max(conf, llenos / 5) if campos["total"] else min(conf, 0.4)), 2)
+    campos["monto_dudoso"] = dudoso
     return campos
 
 
