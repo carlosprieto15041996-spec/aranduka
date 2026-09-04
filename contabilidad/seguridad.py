@@ -168,7 +168,7 @@ def activar(con: sqlite3.Connection, usuario_id: int, activo: bool, actor: str =
 def listar_usuarios(con: sqlite3.Connection) -> list[dict]:
     return [{"id": r["id"], "usuario": r["usuario"], "nombre": r["nombre"],
              "email": r["email"], "rol": r["rol"], "activo": bool(r["activo"]),
-             "ultimo_acceso": r["ultimo_acceso"]}
+             "ultimo_acceso": r["ultimo_acceso"], "totp_activo": bool(r["totp_activo"])}
             for r in con.execute("SELECT * FROM usuario ORDER BY usuario")]
 
 
@@ -309,7 +309,7 @@ def mfa_desactivar(con: sqlite3.Connection, usuario_id: int, actor: str = "siste
 
 def usuario_de_token(con: sqlite3.Connection, token: str) -> dict:
     s = con.execute(
-        "SELECT s.*, u.usuario, u.nombre, u.rol, u.activo FROM sesion s "
+        "SELECT s.*, u.usuario, u.nombre, u.rol, u.activo, u.totp_activo FROM sesion s "
         "JOIN usuario u ON u.id = s.usuario_id WHERE s.token = ?", (token,),
     ).fetchone()
     if s is None or s["revocada"] or not s["activo"]:
@@ -317,7 +317,8 @@ def usuario_de_token(con: sqlite3.Connection, token: str) -> dict:
     if s["expira_en"] < _ahora().isoformat(timespec="seconds"):
         raise ErrorSeguridad("Sesión expirada")
     return {"usuario_id": s["usuario_id"], "usuario": s["usuario"],
-            "nombre": s["nombre"], "rol": s["rol"]}
+            "nombre": s["nombre"], "rol": s["rol"],
+            "totp_activo": bool(s["totp_activo"])}
 
 
 def logout(con: sqlite3.Connection, token: str) -> None:

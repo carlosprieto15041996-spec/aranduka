@@ -74,3 +74,26 @@ def test_admin_puede_forzar_desactivacion_de_otro(cliente):
 
 def test_mfa_iniciar_exige_estar_logueado(cliente):
     assert cliente.post("/auth/mfa/iniciar").status_code == 401
+
+
+def test_totp_activo_en_auth_me_y_en_usuarios(cliente):
+    tok_cont = cliente.h("cont")
+    tok_admin = cliente.h("admin")
+    # antes de activar: totp_activo en falso en /auth/me y en GET /usuarios
+    assert cliente.get("/auth/me", headers=tok_cont).json()["totp_activo"] is False
+    fila = next(u for u in cliente.get("/usuarios", headers=tok_admin).json() if u["usuario"] == "cont")
+    assert fila["totp_activo"] is False
+    # activa el MFA de "cont"
+    secreto = cliente.post("/auth/mfa/iniciar", headers=tok_cont).json()["secreto"]
+    r = cliente.post("/auth/mfa/confirmar", headers=tok_cont, json={"codigo": _codigo(secreto)})
+    assert r.status_code == 200
+    # después de activar: totp_activo en verdadero en ambos lugares
+    tok_cont2 = cliente.h("cont", codigo_totp=_codigo(secreto))
+    assert cliente.get("/auth/me", headers=tok_cont2).json()["totp_activo"] is True
+    fila = next(u for u in cliente.get("/usuarios", headers=tok_admin).json() if u["usuario"] == "cont")
+    assert fila["totp_activo"] is True
+    # se autoservicio-desactiva y vuelve a falso
+    assert cliente.post("/auth/mfa/desactivar", headers=tok_cont2).status_code == 200
+    assert cliente.get("/auth/me", headers=tok_cont2).json()["totp_activo"] is False
+    fila = next(u for u in cliente.get("/usuarios", headers=tok_admin).json() if u["usuario"] == "cont")
+    assert fila["totp_activo"] is False

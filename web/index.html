@@ -725,6 +725,136 @@ function panelAvisos(){
   });
 }
 
+/* ---------- seguridad de la cuenta: autoservicio de verificación en dos pasos (MFA/TOTP) ---------- */
+function panelSeguridad(){
+  if(!USR) return;   // el botón que abre esto solo existe si USR existe, pero por las dudas
+
+  let activo = !!USR.totp_activo;
+  const bg = el(`<div class="modal-bg"><div class="modal" style="max-width:440px"></div></div>`);
+  const car = bg.querySelector(".modal");
+  document.body.appendChild(bg);
+
+  function cerrar(){ bg.remove(); document.removeEventListener("keydown", onEsc); }
+  function onEsc(e){ if(e.key === "Escape") cerrar(); }
+  document.addEventListener("keydown", onEsc);
+  bg.onclick = (e)=>{ if(e.target === bg) cerrar(); };
+
+  function vistaActivada(){
+    return `
+      <div class="hdr"><h2 style="margin:0">Verificación en dos pasos</h2><button class="cierra">×</button></div>
+      <p style="margin:0 0 10px"><span class="badge ok">Activada</span></p>
+      <p style="margin:0 0 18px;color:var(--muted);font-size:13px">Tu cuenta pide un código de tu app de autenticación además de la contraseña al iniciar sesión.</p>
+      <div class="err" id="ms-err"></div>
+      <div class="row" style="justify-content:flex-end;margin:0">
+        <button class="gh" data-cerrar>Cerrar</button>
+        <button class="gh" id="ms-desactivar">Desactivar</button>
+      </div>`;
+  }
+
+  function vistaDesactivada(){
+    return `
+      <div class="hdr"><h2 style="margin:0">Verificación en dos pasos</h2><button class="cierra">×</button></div>
+      <p style="margin:0 0 10px"><span class="badge mut">Desactivada</span></p>
+      <p style="margin:0 0 18px;color:var(--muted);font-size:13px">La verificación en dos pasos agrega un código de 6 dígitos, generado por una app como Google Authenticator o Authy, al iniciar sesión. Aunque alguien consiga tu contraseña, no va a poder entrar sin ese código.</p>
+      <div class="err" id="ms-err"></div>
+      <div class="row" style="justify-content:flex-end;margin:0 0 4px">
+        <button class="gh" data-cerrar>Cerrar</button>
+        <button class="act" id="ms-activar">Activar</button>
+      </div>
+      <div id="ms-setup" hidden style="margin-top:14px;padding-top:16px;border-top:1px solid var(--line)"></div>`;
+  }
+
+  function pintar(){
+    car.innerHTML = activo ? vistaActivada() : vistaDesactivada();
+    car.querySelector(".cierra").onclick = cerrar;
+    car.querySelector("[data-cerrar]").onclick = cerrar;
+    if(activo) car.querySelector("#ms-desactivar").onclick = onDesactivar;
+    else car.querySelector("#ms-activar").onclick = onActivar;
+  }
+
+  function mostrarErr(msg){
+    const e = car.querySelector("#ms-err");
+    if(!e) return;
+    e.textContent = msg; e.style.display = "block";
+  }
+
+  function onDesactivar(){
+    confirmar(
+      "Vas a desactivar la verificación en dos pasos. Tu cuenta va a quedar protegida solo con la contraseña. ¿Confirmás?",
+      "Desactivar",
+      async ()=>{
+        try{
+          await api("/auth/mfa/desactivar", {method:"POST"});
+          USR = await api("/auth/me");
+          activo = false;
+          pintar();
+        }catch(e){ pintar(); mostrarErr(A.humanizeError(e)); }
+      }
+    );
+  }
+
+  async function onActivar(){
+    const btn = car.querySelector("#ms-activar");
+    btn.disabled = true; btn.textContent = "Generando código…";
+    let d;
+    try{
+      d = await api("/auth/mfa/iniciar", {method:"POST"});
+    }catch(e){
+      btn.disabled = false; btn.textContent = "Activar";
+      mostrarErr(A.humanizeError(e));   // nunca deja el modal en blanco
+      return;
+    }
+    btn.remove();
+    const setup = car.querySelector("#ms-setup");
+    setup.innerHTML = `
+      <p style="margin:0 0 10px;font-weight:600;font-size:13px">Escaneá este código con tu app de autenticación (Google Authenticator, Authy, etc.)</p>
+      <div id="ms-qr" style="display:flex;justify-content:center;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px"></div>
+      <p style="margin:0 0 5px;font-size:12px;color:var(--soft)">¿No podés escanear? Cargá este código manualmente:</p>
+      <div style="font-family:ui-monospace,Menlo,monospace;font-size:13px;letter-spacing:.03em;user-select:all;word-break:break-all;background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:9px 11px;margin-bottom:18px">${d.secreto}</div>
+      <label for="ms-codigo" style="display:block;font-size:12px;color:var(--muted);margin:0 0 5px">Código de la app de autenticación</label>
+      <input id="ms-codigo" inputmode="numeric" autocomplete="one-time-code" maxlength="6" style="width:100%">
+      <div class="err" id="ms-err2" style="margin-top:10px"></div>
+      <div class="row" style="justify-content:flex-end;margin:14px 0 0">
+        <button class="act" id="ms-confirmar">Confirmar</button>
+      </div>`;
+    // qr_svg es un <svg>...</svg> completo generado por el propio backend
+    // (segno) — contenido de confianza, seguro de insertar con innerHTML.
+    // Se fuerza el tamaño del <svg> ya insertado (no hay ningún reset global
+    // en esta app que limite el ancho de un SVG crudo) para que nunca se
+    // salga del modal, sea cual sea el tamaño con que venga del backend.
+    setup.querySelector("#ms-qr").innerHTML = d.qr_svg;
+    const svg = setup.querySelector("#ms-qr svg");
+    if(svg){ svg.style.width = "200px"; svg.style.height = "200px"; svg.style.maxWidth = "100%"; }
+    setup.hidden = false;
+    const codigoEl = setup.querySelector("#ms-codigo");
+    codigoEl.focus();
+    const confirmarBtn = setup.querySelector("#ms-confirmar");
+    confirmarBtn.onclick = ()=>onConfirmar(codigoEl, confirmarBtn);
+    codigoEl.addEventListener("keydown", e=>{ if(e.key === "Enter") onConfirmar(codigoEl, confirmarBtn); });
+  }
+
+  async function onConfirmar(codigoEl, btn){
+    if(btn.disabled) return;   // evita doble submit (doble clic, o Enter + clic)
+    const err2 = car.querySelector("#ms-err2");
+    err2.style.display = "none";
+    btn.disabled = true; btn.textContent = "Confirmando…";
+    try{
+      await apiJson("/auth/mfa/confirmar", {codigo: codigoEl.value});
+      USR = await api("/auth/me");
+      activo = true;
+      pintar();   // el cambio a badge verde "Activada" es el estado de éxito
+    }catch(e){
+      btn.disabled = false; btn.textContent = "Confirmar";
+      // re-pinta el mismo bloque, reusa el QR/secreto ya obtenidos —
+      // no se vuelve a pedir /auth/mfa/iniciar
+      err2.textContent = A.humanizeError(e); err2.style.display = "block";
+      codigoEl.value = ""; codigoEl.focus();
+    }
+  }
+
+  pintar();
+}
+
 /* ---------------- multiempresa ---------------- */
 let EMP_NOMBRE = null;
 async function pantallaEmpresas(msg, editar){
@@ -1167,7 +1297,7 @@ function renderNav(){
   const rol = USR ? USR.rol : (CFG.pais||"") + " · " + (CFG.moneda||"");
   su.innerHTML = `<div class="who"><span class="av">${(nombre[0]||"?").toUpperCase()}</span>
     <div><div style="font-weight:600;color:#fff">${nombre}</div><div style="color:var(--side-muted)">${rol}</div></div></div>
-    ${USR?'<button onclick="cerrarSesion()">Cerrar sesión</button>':''}`;
+    ${USR?'<button onclick="panelSeguridad()">Seguridad</button><button onclick="cerrarSesion()">Cerrar sesión</button>':''}`;
 }
 async function route(){
   clrErr();
@@ -2451,7 +2581,8 @@ async function viewUsuarios(view){
       <p class="muted" style="margin:0">Un solo login para todo el estudio. El rol define qué puede hacer cada persona.</p></div>
     <div class="panel"><h2>Usuarios (${usuarios.length})</h2>` + tbl(
       [{t:"Usuario",k:"usuario"},{t:"Nombre",k:"nombre"},{t:"Email",f:u=>u.email||"—"},
-       {t:"Rol",f:u=>u.usuario===USR.usuario?`<b>${u.rol}</b>`:selRol(u.id,u.rol)},
+       {t:"Rol",f:u=>(u.usuario===USR.usuario?`<b>${u.rol}</b>`:selRol(u.id,u.rol))+
+         (u.totp_activo?' <span title="Verificación en dos pasos activada" style="cursor:default">🔒</span>':'')},
        {t:"Clientes",f:u=>{const c=clientesDe(u.usuario); return u.rol==="ADMIN"?'<span class="muted">todos</span>':(c.length?c.join(", "):'<span class="muted">—</span>');}},
        {t:"Estado",f:u=>u.activo?'<span class="ok">activo</span>':'<span class="muted">inactivo</span>'},
        {t:"",f:u=>u.usuario===USR.usuario?'<span class="muted">tu cuenta</span>':

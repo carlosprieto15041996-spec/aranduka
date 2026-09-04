@@ -132,6 +132,26 @@ def test_mfa_flujo_completo(con):
     assert seguridad.login(con, "mfa1", "clave-fuerte-1")["token"]
 
 
+def test_totp_activo_en_usuario_de_token_y_listar_usuarios(con):
+    uid = seguridad.crear_usuario(con, "mfa3", "M3", "clave-fuerte-3", rol="AUDITOR")
+    tok = seguridad.login(con, "mfa3", "clave-fuerte-3")["token"]
+    # sin MFA: totp_activo en falso en ambos lugares
+    assert seguridad.usuario_de_token(con, tok)["totp_activo"] is False
+    fila = next(u for u in seguridad.listar_usuarios(con) if u["usuario"] == "mfa3")
+    assert fila["totp_activo"] is False
+    # activa el MFA
+    r = seguridad.mfa_generar_secreto(con, uid)
+    seguridad.mfa_confirmar(con, uid, _codigo_valido(r["secreto"]))
+    assert seguridad.usuario_de_token(con, tok)["totp_activo"] is True
+    fila = next(u for u in seguridad.listar_usuarios(con) if u["usuario"] == "mfa3")
+    assert fila["totp_activo"] is True
+    # y vuelve a falso al desactivarlo
+    seguridad.mfa_desactivar(con, uid)
+    assert seguridad.usuario_de_token(con, tok)["totp_activo"] is False
+    fila = next(u for u in seguridad.listar_usuarios(con) if u["usuario"] == "mfa3")
+    assert fila["totp_activo"] is False
+
+
 def test_mfa_codigo_incorrecto_cuenta_para_el_bloqueo(con):
     uid = seguridad.crear_usuario(con, "mfa2", "M2", "clave-fuerte-2", rol="AUDITOR")
     r = seguridad.mfa_generar_secreto(con, uid)
