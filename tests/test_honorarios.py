@@ -1,4 +1,5 @@
 """Honorarios del estudio: plan mensual, generación y cobro."""
+import os
 import sys
 from pathlib import Path
 
@@ -8,6 +9,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from contabilidad import honorarios, empresas
 from contabilidad.db import conectar, inicializar
+
+# empresas.crear() siembra una base por empresa (RAIZ en tmp_path, SQLite);
+# en PostgreSQL cada una viviría en una base `_e_<slug>` real, que esta
+# fixture no arma — se skippea en vez de fingir que corrió sobre Postgres
+# (ver el mismo comentario en test_empresas.py).
+_PG = os.environ.get("ARANDUKA_TEST_PG") == "1" and os.environ.get("DATABASE_URL")
+pytestmark = pytest.mark.skipif(bool(_PG), reason="usa una base SQLite por empresa (RAIZ en tmp_path)")
 
 
 @pytest.fixture

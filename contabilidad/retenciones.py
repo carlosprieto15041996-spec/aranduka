@@ -177,10 +177,15 @@ def libro(con, periodo: str, sentido: str) -> dict:
 
 # --------------------------------------------------------------- comprobante de retención
 def _next_numero_ret(con, est: str, punto: str) -> str:
-    fila = con.execute(
-        "SELECT MAX(CAST(SUBSTR(numero, -7) AS INTEGER)) AS n FROM retencion "
-        "WHERE sentido='PRACTICADA' AND numero LIKE ?", (f"{est}-{punto}-%",)).fetchone()
-    return f"{est}-{punto}-{(fila['n'] or 0) + 1:07d}"
+    # el último tramo de 7 dígitos se saca en Python, no en SQL: SUBSTR(x, -7)
+    # significa "los últimos 7 caracteres" en SQLite pero "desde la posición -7"
+    # (o sea: la cadena entera) en PostgreSQL — con datos reales el CAST a
+    # entero fallaba ahí en producción a partir del segundo comprobante.
+    filas = con.execute(
+        "SELECT numero FROM retencion WHERE sentido='PRACTICADA' AND numero LIKE ?",
+        (f"{est}-{punto}-%",)).fetchall()
+    ultimo = max((int(f["numero"][-7:]) for f in filas if f["numero"]), default=0)
+    return f"{est}-{punto}-{ultimo + 1:07d}"
 
 
 def numerar(con, retencion_ids: list[int], usuario: str = "sistema") -> str:

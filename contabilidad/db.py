@@ -74,9 +74,12 @@ def _traducir(sql: str, con_params: bool, quiere_id: bool = True) -> tuple[str, 
                  r"(\1)::date - (\2)::date", sql, flags=re.I)
     # ROUND(expr, n): PostgreSQL solo tiene round(numeric, int)
     sql = re.sub(r"\bROUND\s*\(\s*([^(),]+?)\s*,\s*(\d+)\s*\)", r"ROUND((\1)::numeric, \2)", sql, flags=re.I)
+    # ("INSERT OR REPLACE" NO se traduce a propósito: sin la columna de
+    #  conflicto no hay forma segura de armar el ON CONFLICT DO UPDATE. Nadie
+    #  lo usa hoy — si alguien lo agrega, mejor que falle fuerte en PostgreSQL
+    #  [sintaxis inválida] a que se cuele como un INSERT liso y silencioso.)
     or_ignore = re.search(r"INSERT\s+OR\s+IGNORE\s+INTO", sql, re.I) is not None
     sql = re.sub(r"INSERT\s+OR\s+IGNORE\s+INTO", "INSERT INTO", sql, flags=re.I)
-    sql = re.sub(r"INSERT\s+OR\s+REPLACE\s+INTO", "INSERT INTO", sql, flags=re.I)
 
     add_id = False
     mins = re.match(r"\s*INSERT\s+INTO\s+(\w+)", sql, re.I)

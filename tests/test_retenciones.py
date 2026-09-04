@@ -118,3 +118,19 @@ def test_comprobante_retencion(con, datos):
 
     archivo = retenciones.archivo_marangatu(con, "2026-02", "PRACTICADA")
     assert "|1|80011122|Servicios ACME|" in archivo and "|300000" in archivo
+
+
+def test_numerar_dos_comprobantes_seguidos(con, datos):
+    """Regresión de portabilidad: _next_numero_ret() sacaba los últimos 7
+    dígitos con SUBSTR(numero, -7) — en SQLite son "los últimos 7 caracteres",
+    pero en PostgreSQL un índice negativo devuelve la cadena ENTERA (no hay
+    equivalente de "contar desde el final"), así que el CAST a entero fallaba
+    en el segundo comprobante en adelante. El primero nunca lo disparaba
+    porque no había ningún 'numero' previo que pasar por SUBSTR."""
+    doc = facturas.obtener(con, 1)["documento_id"]   # factura de compra, Gs 11.000.000
+    cartera.aplicar(con, doc, 5_000_000, "2026-02-10", "banco", retencion_iva=100_000)
+    cartera.aplicar(con, doc, 6_000_000, "2026-02-11", "banco", retencion_iva=100_000)
+    ids = sorted(r["id"] for r in retenciones.listar(con, sentido="PRACTICADA"))
+    assert len(ids) == 2
+    assert retenciones.numerar(con, [ids[0]]) == "001-001-0000001"
+    assert retenciones.numerar(con, [ids[1]]) == "001-001-0000002"

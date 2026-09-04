@@ -11,6 +11,14 @@ from contabilidad import empresas, config, asientos, reportes
 from contabilidad.asientos import Linea
 from contabilidad.db import conectar, conectar_empresa, inicializar, slugificar
 
+# La fixture usa un archivo SQLite por empresa (RAIZ apunta a tmp_path); en
+# PostgreSQL cada empresa vive en una base `_e_<slug>` real (createdb/dropdb),
+# que este archivo no arma — se skippea en vez de fingir que corrió sobre
+# Postgres (antes corría igual, forzando SQLite con delenv(DATABASE_URL), y
+# CI lo reportaba como parte del leg de PostgreSQL sin haberlo tocado nunca).
+_PG = os.environ.get("ARANDUKA_TEST_PG") == "1" and os.environ.get("DATABASE_URL")
+pytestmark = pytest.mark.skipif(bool(_PG), reason="usa una base SQLite por empresa (RAIZ en tmp_path)")
+
 
 @pytest.fixture
 def control(tmp_path, monkeypatch):

@@ -64,9 +64,12 @@ def buscar_por_nombre(con_control, texto: str, limite: int = 15) -> list[dict]:
     t = f"%{(texto or '').strip()}%"
     if len(t) < 4:
         return []
+    # UPPER() en los dos lados en vez de LIKE a secas: LIKE es insensible a
+    # mayúsculas en SQLite (por defecto, ASCII) pero sensible en PostgreSQL —
+    # sin esto, buscar "acme" no encontraba "ACME S.A." en producción.
     return [dict(r) for r in con_control.execute(
         "SELECT ruc, dv, nombre, estado FROM padron_ruc "
-        "WHERE nombre LIKE ? ORDER BY (estado = 'ACTIVO') DESC, nombre LIMIT ?",
+        "WHERE UPPER(nombre) LIKE UPPER(?) ORDER BY (estado = 'ACTIVO') DESC, nombre LIMIT ?",
         (t, limite))]
 
 
