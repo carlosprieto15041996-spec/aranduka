@@ -148,6 +148,21 @@ Ninguna contraseña de usuario del sistema (login del estudio) vive en un
 secret — esas están hasheadas (PBKDF2) en la base, se resetean con
 `seguridad.cambiar_clave` / `PUT /usuarios/{id}/clave`.
 
+## Decisiones pendientes del dueño del sistema
+
+Estas cuatro cosas no las puede resolver un cambio de código — son cuentas o
+plata de terceros, así que quedan anotadas acá hasta que se decidan:
+
+| Pendiente | Por qué importa | Próximo paso concreto |
+|---|---|---|
+| **Monitoreo de errores (Sentry o similar)** | Hoy el único diagnóstico de un error en producción es leer los logs de Render a mano (ver "El sitio no responde" más arriba) — no hay alerta ni agregación de excepciones. | Crear una cuenta gratis en sentry.io, un proyecto Python. Con el DSN que da, avisar — la integración (`sentry-sdk`, unas líneas en `api/main.py`) es un cambio de código chico que se hace después. |
+| **Render Starter (~US$7/mes)** | El plan free duerme el servicio tras ~15 min sin tráfico (mitigado a medias por `keepalive.yml`) y tiene menos CPU/memoria — la primera visita del día puede tardar. | Panel de Render → el servicio `aranduka-app` → Settings → cambiar de plan. Requiere que ya tengas un método de pago cargado ahí; no es algo que yo pueda tocar. |
+| **Backup cifrado fuera de GitHub/Neon** | Hoy las dos copias que hay (Neon point-in-time ~24h, `backup.yml` diario a un artefacto de GitHub) viven dentro del mismo par de proveedores — un problema serio con la cuenta de GitHub o de Neon podría afectar a las dos a la vez. | Elegir un tercer lugar independiente (Backblaze B2 tiene una capa gratis de 10 GB, o alcanza con una carpeta cifrada en tu Google Drive/Dropbox personal). Una vez elegido, puedo escribir el paso de cifrado + subida como parte de `backup.yml` — solo hace falta la cuenta y las credenciales como secret del repo. |
+| **Segunda vía de OCR (2ª key de Gemini o crédito en Anthropic)** | Gemini es gratis pero comparte cuota; Anthropic es el respaldo pero hoy está sin saldo (ver `docs/aranduka-facturas` / RUNBOOK "Gemini está lento"). Si Gemini tiene un problema serio, el sistema cae a Tesseract (sin IA) hasta que se resuelva. | O pedís aumento de cuota / una key nueva en Google AI Studio, o cargás saldo en la consola de Anthropic (console.anthropic.com → Billing). Cualquiera de las dos alcanza; no hace falta las dos. |
+
+Ninguna de estas cuatro bloquea el uso normal del sistema hoy — son mejoras
+de resiliencia, no hay nada roto mientras tanto.
+
 ## Contactos / accesos que hacen falta para operar esto
 
 Ver `docs/entrega.md` y `docs/neon.md` para el detalle de cada panel. En
