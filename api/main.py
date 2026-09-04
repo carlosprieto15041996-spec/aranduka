@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.responses import (HTMLResponse, JSONResponse, PlainTextResponse,
                                RedirectResponse)
 from fastapi.staticfiles import StaticFiles
@@ -68,77 +68,30 @@ _BUILD = _build_id()
 
 app = FastAPI(title="Aranduka · Sistema Contable", version=VERSION)
 
-# Permiso requerido por (método, patrón de ruta). Solo se aplica si seguridad_activa = 1.
-_PERMISOS_RUTA = [
-    ("POST", r"/asientos$", "asiento.crear"),
-    ("POST", r"/asientos/\d+/anular$", "asiento.anular"),
-    ("POST", r"/cuentas$", "cuenta.crear"),
-    ("POST", r"/documentos$", "cartera.documento"),
-    ("POST", r"/facturas$", "cartera.documento"),
-    ("POST", r"/facturas/ocr$", "cartera.documento"),
-    ("POST", r"/facturas/\d+/anular$", "cartera.documento"),
-    ("PUT", r"/facturas/\d+$", "cartera.documento"),
-    ("PATCH", r"/facturas/\d+/cuenta$", "cartera.documento"),
-    ("DELETE", r"/facturas/\d+$", "cartera.documento"),
-    ("POST", r"/notas$", "cartera.documento"),
-    ("POST", r"/notas/\d+/anular$", "cartera.documento"),
-    ("POST", r"/importar/", "*"),
-    ("POST", r"/documentos/\d+/aplicar$", "cartera.aplicar"),
-    ("POST", r"/documentos/\d+/anular$", "cartera.documento"),
-    ("POST", r"/retenciones$", "cartera.aplicar"),
-    ("POST", r"/retenciones/\d+/anular$", "cartera.aplicar"),
-    ("POST", r"/retenciones/\d+/numerar$", "cartera.aplicar"),
-    ("POST", r"/bancos/\d+/conciliar-automatico$", "banco.conciliar"),
-    ("POST", r"/movimientos-banco/\d+/conciliar$", "banco.conciliar"),
-    ("POST", r"/movimientos-banco/\d+/deshacer$", "banco.conciliar"),
-    ("POST", r"/bancos/reglas$", "banco.regla"),
-    ("POST", r"/bancos/\d+/aplicar-reglas$", "banco.conciliar"),
-    ("POST", r"/bancos/\d+/importar$", "banco.conciliar"),
-    ("POST", r"/productos", "inventario.entrada"),
-    ("POST", r"/empleados/\d+/vacaciones$", "nomina.contabilizar"),
-    ("POST", r"/empleados/\d+/aguinaldo$", "nomina.calcular"),
-    ("POST", r"/aguinaldos/generar$", "nomina.calcular"),
-    ("POST", r"/anticipos/\d+/plan$", "asiento.crear"),
-    ("POST", r"/anticipos/\d+/pagar$", "asiento.crear"),
-    ("POST", r"/ejercicios$", "asiento.crear"),
-    ("POST", r"/familiares$", "asiento.crear"),
-    ("DELETE", r"/familiares/\d+$", "asiento.crear"),
-    ("POST", r"/empleados/\d+/liquidacion$", "nomina.contabilizar"),
-    ("POST", r"/liquidaciones/\d+/contabilizar$", "nomina.contabilizar"),
-    ("POST", r"/empleados", "empleado.gestionar"),
-    ("POST", r"/nominas/calcular$", "nomina.calcular"),
-    ("POST", r"/nominas/\d+/contabilizar$", "nomina.contabilizar"),
-    ("POST", r"/nominas/\d+/pagar$", "nomina.pagar"),
-    ("POST", r"/nominas/\d+/anular$", "nomina.contabilizar"),
-    ("POST", r"/facturacion-electronica/emitir$", "de.emitir"),
-    ("POST", r"/facturacion-electronica/\d+/transmitir$", "de.transmitir"),
-    ("POST", r"/facturacion-electronica/\d+/cancelar$", "de.cancelar"),
-    ("PUT", r"/parametros/", "parametro.editar"),
-    ("POST", r"/centros$", "cuenta.crear"),
-    ("POST", r"/activos$", "asiento.crear"),
-    ("POST", r"/activos/depreciar$", "asiento.crear"),
-    ("POST", r"/activos/\d+/baja$", "asiento.crear"),
-    ("POST", r"/cierre/\d+/regularizar$", "ejercicio.cerrar"),
-    ("POST", r"/cierre/\d+/cerrar$", "ejercicio.cerrar"),
-    ("POST", r"/cierre/\d+/reabrir$", "*"),
-    ("POST", r"/usuarios", "*"),
-    ("POST", r"/backups", "*"),
-    # vistas del estudio (agregan TODOS los clientes) -> solo ADMIN.
-    # los contadores ven cada uno lo suyo por el filtro de empresa_usuario.
-    ("GET", r"/estudio/", "*"),
-    ("PUT", r"/estudio/", "*"),
-    ("POST", r"/estudio/", "*"),
-    ("GET", r"/honorarios($|/)", "*"),
-    ("GET", r"/empresas/[^/]+/equipo$", "*"),
-    # los operadores pueden crear un cliente y tomar uno libre (queda bloqueado
-    # para los demás); reasignar sigue siendo solo del ADMIN
-    ("POST", r"/empresas/[^/]+/reclamar$", "cliente.tomar"),
-    ("POST", r"/empresas$", "cliente.tomar"),
-    # pantallas de sistema (usuarios del estudio, auditoría global) -> solo ADMIN
-    ("GET", r"/usuarios", "*"),
-    ("GET", r"/roles$", "*"),
-    ("GET", r"/auditoria", "*"),
-]
+# --- Autorización: cada endpoint declara su permiso con Depends(Perm("...")) ---
+# (antes: una tabla de regex en el middleware; ahora es explícito por ruta y un
+#  chequeo al arrancar garantiza que ninguna ruta quede sin control.)
+_PERMISOS_VALIDOS = set().union(*seguridad.ROLES.values()) | {"*", "lectura"}
+
+
+def Perm(permiso: str):
+    """Dependencia de FastAPI: exige `permiso` al rol del usuario del request.
+    Uso:  @app.post("/x", dependencies=[Perm("asiento.crear")])"""
+    if permiso not in _PERMISOS_VALIDOS:
+        raise RuntimeError(f"Perm(): permiso desconocido '{permiso}'")
+
+    def _dep(request: Request):
+        usr = getattr(request.state, "usuario", None)
+        if usr is None:                      # seguridad desactivada -> ADMIN implícito
+            return
+        if not seguridad.tiene_permiso(usr["rol"], permiso):
+            raise HTTPException(
+                403, f"El rol {usr['rol']} no tiene el permiso '{permiso}'")
+
+    _dep._aranduka_perm = permiso            # marca para el chequeo de arranque
+    return Depends(_dep)
+
+
 _ABIERTAS = ("/ui", "/docs", "/openapi.json", "/redoc", "/auth/login", "/",
              "/favicon.ico", "/config/publico", "/version", "/salud",
              "/auth/necesita-setup", "/auth/setup", "/cron/avisos")
@@ -182,6 +135,7 @@ async def guardia_seguridad(request: Request, call_next):
             tok_e = EMPRESA_ACTUAL.set(slug)
 
         if not config.seguridad_activa(con):
+            request.state.usuario = None      # sin seguridad: los Perm() dejan pasar
             return await call_next(request)
 
         auth = request.headers.get("authorization", "")
@@ -193,19 +147,8 @@ async def guardia_seguridad(request: Request, call_next):
             usr = seguridad.usuario_de_token(con, token)
         except seguridad.ErrorSeguridad as e:
             return JSONResponse({"detail": str(e)}, status_code=401)
-
-        permiso = "lectura"
-        for metodo, patron, perm in _PERMISOS_RUTA:
-            if request.method == metodo and re.match(patron, path):
-                permiso = perm
-                break
-        else:
-            if request.method != "GET":
-                permiso = "*"
-        if not seguridad.tiene_permiso(usr["rol"], permiso):
-            return JSONResponse(
-                {"detail": f"El rol {usr['rol']} no tiene el permiso '{permiso}'"},
-                status_code=403)
+        # el permiso fino lo chequea cada endpoint con Depends(Perm("..."))
+        request.state.usuario = usr
         # cada usuario solo ve los clientes que tiene asignados (el ADMIN, todos).
         # las rutas del "plano de control" (auth, directorio de empresas, config,
         # usuarios) usan la base de control, no la de la empresa: no exigen acceso
@@ -263,7 +206,7 @@ async def cabeceras_seguridad(request: Request, call_next):
     return resp
 
 
-@app.get("/dashboard")
+@app.get("/dashboard", dependencies=[Perm("lectura")])
 def get_dashboard(hasta: Optional[str] = None):
     con = db()
     try:
@@ -337,7 +280,7 @@ class AsientoIn(BaseModel):
 
 
 # ---------- cuentas ----------
-@app.get("/cuentas")
+@app.get("/cuentas", dependencies=[Perm("lectura")])
 def listar_cuentas():
     con = db()
     try:
@@ -346,7 +289,7 @@ def listar_cuentas():
         con.close()
 
 
-@app.post("/cuentas", status_code=201)
+@app.post("/cuentas", status_code=201, dependencies=[Perm("cuenta.crear")])
 def crear_cuenta(c: CuentaIn):
     con = db()
     try:
@@ -359,7 +302,7 @@ def crear_cuenta(c: CuentaIn):
 
 
 # ---------- asientos ----------
-@app.get("/asientos")
+@app.get("/asientos", dependencies=[Perm("lectura")])
 def listar_asientos(anio: Optional[int] = None, incluir_anulados: bool = True):
     con = db()
     try:
@@ -368,7 +311,7 @@ def listar_asientos(anio: Optional[int] = None, incluir_anulados: bool = True):
         con.close()
 
 
-@app.get("/asientos/{asiento_id}")
+@app.get("/asientos/{asiento_id}", dependencies=[Perm("lectura")])
 def ver_asiento(asiento_id: int):
     con = db()
     try:
@@ -380,7 +323,7 @@ def ver_asiento(asiento_id: int):
         con.close()
 
 
-@app.post("/asientos", status_code=201)
+@app.post("/asientos", status_code=201, dependencies=[Perm("asiento.crear")])
 def crear_asiento(a: AsientoIn):
     con = db()
     try:
@@ -396,7 +339,7 @@ def crear_asiento(a: AsientoIn):
         con.close()
 
 
-@app.post("/asientos/{asiento_id}/anular", status_code=201)
+@app.post("/asientos/{asiento_id}/anular", status_code=201, dependencies=[Perm("asiento.anular")])
 def anular_asiento(asiento_id: int, fecha: Optional[str] = None):
     con = db()
     try:
@@ -408,7 +351,7 @@ def anular_asiento(asiento_id: int, fecha: Optional[str] = None):
         con.close()
 
 
-@app.delete("/asientos/{asiento_id}")
+@app.delete("/asientos/{asiento_id}", dependencies=[Perm("*")])
 def eliminar_asiento_huerfano(asiento_id: int):
     """Borra un asiento suelto (sin factura/nota/cobro que lo apunte). ADMIN."""
     con = db()
@@ -461,7 +404,7 @@ class AplicacionIn(BaseModel):
     ret_timbrado: Optional[str] = None
 
 
-@app.get("/terceros")
+@app.get("/terceros", dependencies=[Perm("lectura")])
 def listar_terceros(tipo: Optional[str] = None):
     con = db()
     try:
@@ -470,7 +413,7 @@ def listar_terceros(tipo: Optional[str] = None):
         con.close()
 
 
-@app.post("/terceros", status_code=201)
+@app.post("/terceros", status_code=201, dependencies=[Perm("cartera.documento")])
 def crear_tercero(t: TerceroIn):
     con = db()
     try:
@@ -482,7 +425,7 @@ def crear_tercero(t: TerceroIn):
         con.close()
 
 
-@app.get("/terceros/{tercero_id}/estado-cuenta")
+@app.get("/terceros/{tercero_id}/estado-cuenta", dependencies=[Perm("lectura")])
 def estado_cuenta_tercero(tercero_id: int):
     con = db()
     try:
@@ -493,7 +436,7 @@ def estado_cuenta_tercero(tercero_id: int):
         con.close()
 
 
-@app.post("/documentos", status_code=201)
+@app.post("/documentos", status_code=201, dependencies=[Perm("cartera.documento")])
 def crear_documento(d: DocumentoIn):
     con = db()
     try:
@@ -512,7 +455,7 @@ def crear_documento(d: DocumentoIn):
         con.close()
 
 
-@app.post("/documentos/{documento_id}/aplicar", status_code=201)
+@app.post("/documentos/{documento_id}/aplicar", status_code=201, dependencies=[Perm("cartera.aplicar")])
 def aplicar_documento(documento_id: int, a: AplicacionIn):
     con = db()
     try:
@@ -528,7 +471,7 @@ def aplicar_documento(documento_id: int, a: AplicacionIn):
         con.close()
 
 
-@app.post("/documentos/{documento_id}/anular", status_code=200)
+@app.post("/documentos/{documento_id}/anular", status_code=200, dependencies=[Perm("cartera.documento")])
 def anular_documento(documento_id: int):
     con = db()
     try:
@@ -540,7 +483,7 @@ def anular_documento(documento_id: int):
         con.close()
 
 
-@app.get("/cartera/pendientes")
+@app.get("/cartera/pendientes", dependencies=[Perm("lectura")])
 def cartera_pendientes(sentido: Optional[str] = None, a_fecha: Optional[str] = None):
     con = db()
     try:
@@ -549,7 +492,7 @@ def cartera_pendientes(sentido: Optional[str] = None, a_fecha: Optional[str] = N
         con.close()
 
 
-@app.get("/cartera/vencidos")
+@app.get("/cartera/vencidos", dependencies=[Perm("lectura")])
 def cartera_vencidos(sentido: Optional[str] = None, a_fecha: Optional[str] = None,
                      dias_aviso: int = 0):
     con = db()
@@ -559,7 +502,7 @@ def cartera_vencidos(sentido: Optional[str] = None, a_fecha: Optional[str] = Non
         con.close()
 
 
-@app.get("/cartera/aging")
+@app.get("/cartera/aging", dependencies=[Perm("lectura")])
 def cartera_aging(sentido: str, a_fecha: Optional[str] = None):
     con = db()
     try:
@@ -585,7 +528,7 @@ class RetencionIn(BaseModel):
     documento_id: Optional[int] = None
 
 
-@app.get("/retenciones")
+@app.get("/retenciones", dependencies=[Perm("lectura")])
 def retenciones_listar(sentido: Optional[str] = None, desde: Optional[str] = None,
                        hasta: Optional[str] = None, orden: str = "asc"):
     con = db()
@@ -595,7 +538,7 @@ def retenciones_listar(sentido: Optional[str] = None, desde: Optional[str] = Non
         con.close()
 
 
-@app.get("/retenciones/libro/{periodo}")
+@app.get("/retenciones/libro/{periodo}", dependencies=[Perm("lectura")])
 def retenciones_libro(periodo: str, sentido: str = "SUFRIDA"):
     con = db()
     try:
@@ -604,7 +547,7 @@ def retenciones_libro(periodo: str, sentido: str = "SUFRIDA"):
         con.close()
 
 
-@app.post("/retenciones", status_code=201)
+@app.post("/retenciones", status_code=201, dependencies=[Perm("cartera.aplicar")])
 def retenciones_crear(r: RetencionIn):
     con = db()
     try:
@@ -619,7 +562,7 @@ def retenciones_crear(r: RetencionIn):
         con.close()
 
 
-@app.post("/retenciones/{retencion_id}/anular", status_code=200)
+@app.post("/retenciones/{retencion_id}/anular", status_code=200, dependencies=[Perm("cartera.aplicar")])
 def retenciones_anular(retencion_id: int, fecha: Optional[str] = None):
     con = db()
     try:
@@ -631,7 +574,7 @@ def retenciones_anular(retencion_id: int, fecha: Optional[str] = None):
         con.close()
 
 
-@app.post("/retenciones/{retencion_id}/numerar")
+@app.post("/retenciones/{retencion_id}/numerar", dependencies=[Perm("cartera.aplicar")])
 def retenciones_numerar(retencion_id: int):
     con = db()
     try:
@@ -648,7 +591,7 @@ def retenciones_numerar(retencion_id: int):
         con.close()
 
 
-@app.get("/retenciones/{ref}/comprobante", response_class=HTMLResponse)
+@app.get("/retenciones/{ref}/comprobante", response_class=HTMLResponse, dependencies=[Perm("lectura")])
 def retenciones_comprobante(ref: str):
     con = db()
     try:
@@ -659,7 +602,7 @@ def retenciones_comprobante(ref: str):
         con.close()
 
 
-@app.get("/retenciones/{periodo}/archivo", response_class=PlainTextResponse)
+@app.get("/retenciones/{periodo}/archivo", response_class=PlainTextResponse, dependencies=[Perm("lectura")])
 def retenciones_archivo(periodo: str, sentido: str = "PRACTICADA"):
     con = db()
     try:
@@ -691,7 +634,7 @@ class ConciliarIn(BaseModel):
     nota: Optional[str] = None
 
 
-@app.get("/bancos")
+@app.get("/bancos", dependencies=[Perm("lectura")])
 def listar_bancos():
     con = db()
     try:
@@ -700,7 +643,7 @@ def listar_bancos():
         con.close()
 
 
-@app.post("/bancos", status_code=201)
+@app.post("/bancos", status_code=201, dependencies=[Perm("*")])
 def crear_banco(c: CuentaBancariaIn):
     con = db()
     try:
@@ -711,7 +654,7 @@ def crear_banco(c: CuentaBancariaIn):
         con.close()
 
 
-@app.post("/bancos/{cb_id}/importar")
+@app.post("/bancos/{cb_id}/importar", dependencies=[Perm("banco.conciliar")])
 async def importar_extracto(cb_id: int, archivo: UploadFile = File(...),
                             delimiter: str = ";", decimal: str = ","):
     import tempfile
@@ -732,7 +675,7 @@ async def importar_extracto(cb_id: int, archivo: UploadFile = File(...),
         con.close()
 
 
-@app.get("/bancos/{cb_id}/sugerencias")
+@app.get("/bancos/{cb_id}/sugerencias", dependencies=[Perm("lectura")])
 def banco_sugerencias(cb_id: int, dias: int = 4):
     con = db()
     try:
@@ -743,7 +686,7 @@ def banco_sugerencias(cb_id: int, dias: int = 4):
         con.close()
 
 
-@app.post("/bancos/{cb_id}/conciliar-automatico")
+@app.post("/bancos/{cb_id}/conciliar-automatico", dependencies=[Perm("banco.conciliar")])
 def banco_conciliar_auto(cb_id: int, dias: int = 4):
     con = db()
     try:
@@ -754,7 +697,7 @@ def banco_conciliar_auto(cb_id: int, dias: int = 4):
         con.close()
 
 
-@app.post("/movimientos-banco/{mb_id}/conciliar", status_code=201)
+@app.post("/movimientos-banco/{mb_id}/conciliar", status_code=201, dependencies=[Perm("banco.conciliar")])
 def banco_conciliar_manual(mb_id: int, c: ConciliarIn):
     con = db()
     try:
@@ -765,7 +708,7 @@ def banco_conciliar_manual(mb_id: int, c: ConciliarIn):
         con.close()
 
 
-@app.post("/movimientos-banco/{mb_id}/deshacer")
+@app.post("/movimientos-banco/{mb_id}/deshacer", dependencies=[Perm("banco.conciliar")])
 def banco_deshacer(mb_id: int):
     con = db()
     try:
@@ -777,7 +720,7 @@ def banco_deshacer(mb_id: int):
         con.close()
 
 
-@app.post("/bancos/reglas", status_code=201)
+@app.post("/bancos/reglas", status_code=201, dependencies=[Perm("banco.regla")])
 def crear_regla(r: ReglaIn):
     con = db()
     try:
@@ -791,7 +734,7 @@ def crear_regla(r: ReglaIn):
         con.close()
 
 
-@app.post("/bancos/{cb_id}/aplicar-reglas")
+@app.post("/bancos/{cb_id}/aplicar-reglas", dependencies=[Perm("banco.conciliar")])
 def banco_aplicar_reglas(cb_id: int):
     con = db()
     try:
@@ -802,7 +745,7 @@ def banco_aplicar_reglas(cb_id: int):
         con.close()
 
 
-@app.get("/bancos/{cb_id}/conciliacion")
+@app.get("/bancos/{cb_id}/conciliacion", dependencies=[Perm("lectura")])
 def banco_estado_conciliacion(cb_id: int, hasta: Optional[str] = None):
     con = db()
     try:
@@ -849,7 +792,7 @@ class AjusteIn(BaseModel):
     concepto: Optional[str] = None
 
 
-@app.get("/productos")
+@app.get("/productos", dependencies=[Perm("lectura")])
 def listar_productos():
     con = db()
     try:
@@ -858,7 +801,7 @@ def listar_productos():
         con.close()
 
 
-@app.post("/productos", status_code=201)
+@app.post("/productos", status_code=201, dependencies=[Perm("inventario.entrada")])
 def crear_producto(p: ProductoIn):
     con = db()
     try:
@@ -873,7 +816,7 @@ def crear_producto(p: ProductoIn):
         con.close()
 
 
-@app.post("/productos/{pid}/entrada", status_code=201)
+@app.post("/productos/{pid}/entrada", status_code=201, dependencies=[Perm("inventario.entrada")])
 def producto_entrada(pid: int, e: EntradaIn):
     con = db()
     try:
@@ -887,7 +830,7 @@ def producto_entrada(pid: int, e: EntradaIn):
         con.close()
 
 
-@app.post("/productos/{pid}/salida", status_code=201)
+@app.post("/productos/{pid}/salida", status_code=201, dependencies=[Perm("inventario.entrada")])
 def producto_salida(pid: int, s: SalidaIn):
     con = db()
     try:
@@ -900,7 +843,7 @@ def producto_salida(pid: int, s: SalidaIn):
         con.close()
 
 
-@app.post("/productos/{pid}/ajuste", status_code=201)
+@app.post("/productos/{pid}/ajuste", status_code=201, dependencies=[Perm("inventario.entrada")])
 def producto_ajuste(pid: int, a: AjusteIn):
     con = db()
     try:
@@ -913,7 +856,7 @@ def producto_ajuste(pid: int, a: AjusteIn):
         con.close()
 
 
-@app.get("/productos/{pid}/kardex")
+@app.get("/productos/{pid}/kardex", dependencies=[Perm("lectura")])
 def producto_kardex(pid: int, desde: Optional[str] = None, hasta: Optional[str] = None):
     con = db()
     try:
@@ -924,7 +867,7 @@ def producto_kardex(pid: int, desde: Optional[str] = None, hasta: Optional[str] 
         con.close()
 
 
-@app.get("/inventario/valoracion")
+@app.get("/inventario/valoracion", dependencies=[Perm("lectura")])
 def inventario_valoracion(a_fecha: Optional[str] = None):
     con = db()
     try:
@@ -933,7 +876,7 @@ def inventario_valoracion(a_fecha: Optional[str] = None):
         con.close()
 
 
-@app.get("/inventario/bajo-minimo")
+@app.get("/inventario/bajo-minimo", dependencies=[Perm("lectura")])
 def inventario_bajo_minimo():
     con = db()
     try:
@@ -942,7 +885,7 @@ def inventario_bajo_minimo():
         con.close()
 
 
-@app.get("/inventario/cuadre")
+@app.get("/inventario/cuadre", dependencies=[Perm("lectura")])
 def inventario_cuadre(cuenta_existencias: str = "3000", a_fecha: Optional[str] = None):
     con = db()
     try:
@@ -1070,7 +1013,7 @@ def _ctx_usuario():
     return u, (r or "AUDITOR")
 
 
-@app.get("/empresas")
+@app.get("/empresas", dependencies=[Perm("lectura")])
 def empresas_listar():
     con = db_control()
     try:
@@ -1080,7 +1023,7 @@ def empresas_listar():
         con.close()
 
 
-@app.post("/empresas", status_code=201)
+@app.post("/empresas", status_code=201, dependencies=[Perm("cliente.tomar")])
 def empresas_crear(e: EmpresaIn):
     con = db_control()
     try:
@@ -1100,7 +1043,7 @@ def empresas_crear(e: EmpresaIn):
         con.close()
 
 
-@app.get("/empresas/disponibles")
+@app.get("/empresas/disponibles", dependencies=[Perm("lectura")])
 def empresas_disponibles():
     con = db_control()
     try:
@@ -1109,7 +1052,7 @@ def empresas_disponibles():
         con.close()
 
 
-@app.post("/empresas/{slug}/reclamar", status_code=201)
+@app.post("/empresas/{slug}/reclamar", status_code=201, dependencies=[Perm("cliente.tomar")])
 def empresa_reclamar(slug: str):
     con = db_control()
     try:
@@ -1125,7 +1068,7 @@ def empresa_reclamar(slug: str):
         con.close()
 
 
-@app.get("/empresas/{slug}/equipo")
+@app.get("/empresas/{slug}/equipo", dependencies=[Perm("*")])
 def empresa_equipo(slug: str):
     con = db_control()
     try:
@@ -1142,7 +1085,7 @@ class AsignacionIn(BaseModel):
     encargado: bool = False
 
 
-@app.post("/empresas/{slug}/equipo", status_code=201)
+@app.post("/empresas/{slug}/equipo", status_code=201, dependencies=[Perm("*")])
 def empresa_asignar(slug: str, a: AsignacionIn):
     con = db_control()
     try:
@@ -1155,7 +1098,7 @@ def empresa_asignar(slug: str, a: AsignacionIn):
         con.close()
 
 
-@app.delete("/empresas/{slug}/equipo/{usuario}")
+@app.delete("/empresas/{slug}/equipo/{usuario}", dependencies=[Perm("*")])
 def empresa_desasignar(slug: str, usuario: str):
     con = db_control()
     try:
@@ -1165,7 +1108,7 @@ def empresa_desasignar(slug: str, usuario: str):
         con.close()
 
 
-@app.get("/estudio/tablero")
+@app.get("/estudio/tablero", dependencies=[Perm("*")])
 def estudio_tablero(periodo: Optional[str] = None):
     from contabilidad import estudio as estudio_mod
     con = db_control()
@@ -1175,7 +1118,7 @@ def estudio_tablero(periodo: Optional[str] = None):
         con.close()
 
 
-@app.get("/estudio/checklist")
+@app.get("/estudio/checklist", dependencies=[Perm("*")])
 def estudio_checklist(periodo: Optional[str] = None):
     from contabilidad import estudio as estudio_mod
     con = db_control()
@@ -1185,7 +1128,7 @@ def estudio_checklist(periodo: Optional[str] = None):
         con.close()
 
 
-@app.get("/estudio/avisos")
+@app.get("/estudio/avisos", dependencies=[Perm("*")])
 def estudio_avisos(dias: int = 7):
     from contabilidad import estudio as estudio_mod
     con = db_control()
@@ -1199,7 +1142,7 @@ _ESTUDIO_CFG = ("smtp_host", "smtp_port", "smtp_user", "smtp_from", "smtp_tls",
                 "avisos_email_a", "avisos_email_activo")
 
 
-@app.get("/estudio/config")
+@app.get("/estudio/config", dependencies=[Perm("*")])
 def estudio_config():
     con = db_control()
     try:
@@ -1215,7 +1158,7 @@ class EstudioCfgIn(BaseModel):
     valor: str
 
 
-@app.put("/estudio/config")
+@app.put("/estudio/config", dependencies=[Perm("*")])
 def estudio_config_set(c: EstudioCfgIn):
     if c.clave not in _ESTUDIO_CFG and c.clave != "smtp_pass":
         raise HTTPException(400, "Parámetro no permitido")
@@ -1227,7 +1170,7 @@ def estudio_config_set(c: EstudioCfgIn):
         con.close()
 
 
-@app.post("/estudio/avisos/enviar")
+@app.post("/estudio/avisos/enviar", dependencies=[Perm("*")])
 def estudio_avisos_enviar(forzar: bool = True):
     from contabilidad import notificaciones
     con = db_control()
@@ -1257,7 +1200,7 @@ class TareaMesIn(BaseModel):
     nota: Optional[str] = None
 
 
-@app.put("/estudio/checklist/{slug}")
+@app.put("/estudio/checklist/{slug}", dependencies=[Perm("*")])
 def estudio_checklist_set(slug: str, t: TareaMesIn):
     from contabilidad import estudio as estudio_mod
     con = db_control()
@@ -1283,7 +1226,7 @@ class HonorarioIn(BaseModel):
     notas: Optional[str] = None
 
 
-@app.get("/honorarios/tablero")
+@app.get("/honorarios/tablero", dependencies=[Perm("*")])
 def honorarios_tablero(periodo: Optional[str] = None):
     from contabilidad import honorarios as hon
     con = db_control()
@@ -1293,7 +1236,7 @@ def honorarios_tablero(periodo: Optional[str] = None):
         con.close()
 
 
-@app.get("/honorarios")
+@app.get("/honorarios", dependencies=[Perm("*")])
 def honorarios_listar(periodo: Optional[str] = None):
     from contabilidad import honorarios as hon
     con = db_control()
@@ -1303,7 +1246,7 @@ def honorarios_listar(periodo: Optional[str] = None):
         con.close()
 
 
-@app.put("/empresas/{slug}/honorario-plan")
+@app.put("/empresas/{slug}/honorario-plan", dependencies=[Perm("*")])
 def honorario_plan_set(slug: str, p: HonorarioPlanIn):
     from contabilidad import honorarios as hon
     con = db_control()
@@ -1315,7 +1258,7 @@ def honorario_plan_set(slug: str, p: HonorarioPlanIn):
         con.close()
 
 
-@app.post("/honorarios/generar")
+@app.post("/honorarios/generar", dependencies=[Perm("*")])
 def honorarios_generar(periodo: str):
     from contabilidad import honorarios as hon
     con = db_control()
@@ -1325,7 +1268,7 @@ def honorarios_generar(periodo: str):
         con.close()
 
 
-@app.post("/honorarios", status_code=201)
+@app.post("/honorarios", status_code=201, dependencies=[Perm("*")])
 def honorarios_crear(h: HonorarioIn):
     from contabilidad import honorarios as hon
     con = db_control()
@@ -1336,7 +1279,7 @@ def honorarios_crear(h: HonorarioIn):
         con.close()
 
 
-@app.post("/honorarios/{hon_id}/emitir")
+@app.post("/honorarios/{hon_id}/emitir", dependencies=[Perm("*")])
 def honorarios_emitir(hon_id: int, numero: Optional[str] = None):
     from contabilidad import honorarios as hon
     con = db_control()
@@ -1346,7 +1289,7 @@ def honorarios_emitir(hon_id: int, numero: Optional[str] = None):
         con.close()
 
 
-@app.post("/honorarios/{hon_id}/pagar")
+@app.post("/honorarios/{hon_id}/pagar", dependencies=[Perm("*")])
 def honorarios_pagar(hon_id: int, fecha: Optional[str] = None):
     from contabilidad import honorarios as hon
     con = db_control()
@@ -1356,7 +1299,7 @@ def honorarios_pagar(hon_id: int, fecha: Optional[str] = None):
         con.close()
 
 
-@app.put("/empresas/{slug}")
+@app.put("/empresas/{slug}", dependencies=[Perm("*")])
 def empresas_editar(slug: str, e: EmpresaEdit):
     con = db_control()
     try:
@@ -1369,7 +1312,7 @@ def empresas_editar(slug: str, e: EmpresaEdit):
         con.close()
 
 
-@app.post("/empresas/{slug}/archivar")
+@app.post("/empresas/{slug}/archivar", dependencies=[Perm("*")])
 def empresas_archivar(slug: str, activa: bool = True):
     con = db_control()
     try:
@@ -1382,7 +1325,7 @@ def empresas_archivar(slug: str, activa: bool = True):
         con.close()
 
 
-@app.delete("/empresas/{slug}")
+@app.delete("/empresas/{slug}", dependencies=[Perm("*")])
 def empresas_eliminar(slug: str, confirmar: str = ""):
     if confirmar != slug:
         raise HTTPException(400, "Para borrar, pasá ?confirmar=<slug> (borra TODA la base de esa empresa).")
@@ -1397,7 +1340,7 @@ def empresas_eliminar(slug: str, confirmar: str = ""):
         con.close()
 
 
-@app.get("/parametros")
+@app.get("/parametros", dependencies=[Perm("lectura")])
 def listar_parametros():
     con = db()
     try:
@@ -1406,7 +1349,7 @@ def listar_parametros():
         con.close()
 
 
-@app.put("/parametros/{clave}")
+@app.put("/parametros/{clave}", dependencies=[Perm("parametro.editar")])
 def set_parametro(clave: str, valor: str):
     con = db()
     try:
@@ -1448,7 +1391,7 @@ class CalcularNominaIn(BaseModel):
     novedades: Optional[NovedadesIn] = None
 
 
-@app.get("/empleados")
+@app.get("/empleados", dependencies=[Perm("lectura")])
 def listar_empleados():
     con = db()
     try:
@@ -1457,7 +1400,7 @@ def listar_empleados():
         con.close()
 
 
-@app.post("/empleados", status_code=201)
+@app.post("/empleados", status_code=201, dependencies=[Perm("empleado.gestionar")])
 def crear_empleado(e: EmpleadoIn):
     con = db()
     try:
@@ -1472,7 +1415,7 @@ def crear_empleado(e: EmpleadoIn):
         con.close()
 
 
-@app.post("/nominas/calcular", status_code=201)
+@app.post("/nominas/calcular", status_code=201, dependencies=[Perm("nomina.calcular")])
 def calcular_nomina_ep(c: CalcularNominaIn):
     con = db()
     try:
@@ -1485,7 +1428,7 @@ def calcular_nomina_ep(c: CalcularNominaIn):
         con.close()
 
 
-@app.get("/nominas/{nomina_id}/recibo")
+@app.get("/nominas/{nomina_id}/recibo", dependencies=[Perm("lectura")])
 def ver_recibo(nomina_id: int):
     con = db()
     try:
@@ -1496,7 +1439,7 @@ def ver_recibo(nomina_id: int):
         con.close()
 
 
-@app.post("/nominas/{nomina_id}/contabilizar")
+@app.post("/nominas/{nomina_id}/contabilizar", dependencies=[Perm("nomina.contabilizar")])
 def contabilizar_nomina_ep(nomina_id: int, fecha: Optional[str] = None):
     con = db()
     try:
@@ -1507,7 +1450,7 @@ def contabilizar_nomina_ep(nomina_id: int, fecha: Optional[str] = None):
         con.close()
 
 
-@app.post("/nominas/{nomina_id}/pagar")
+@app.post("/nominas/{nomina_id}/pagar", dependencies=[Perm("nomina.pagar")])
 def pagar_nomina_ep(nomina_id: int, fecha: str, cuenta_tesoreria: str = "5720"):
     con = db()
     try:
@@ -1518,7 +1461,7 @@ def pagar_nomina_ep(nomina_id: int, fecha: str, cuenta_tesoreria: str = "5720"):
         con.close()
 
 
-@app.post("/nominas/{nomina_id}/anular")
+@app.post("/nominas/{nomina_id}/anular", dependencies=[Perm("nomina.contabilizar")])
 def anular_nomina_ep(nomina_id: int):
     con = db()
     try:
@@ -1530,7 +1473,7 @@ def anular_nomina_ep(nomina_id: int):
         con.close()
 
 
-@app.post("/empleados/{empleado_id}/aguinaldo", status_code=201)
+@app.post("/empleados/{empleado_id}/aguinaldo", status_code=201, dependencies=[Perm("nomina.calcular")])
 def aguinaldo_ep(empleado_id: int, anio: int, fecha_pago: str):
     con = db()
     try:
@@ -1542,7 +1485,7 @@ def aguinaldo_ep(empleado_id: int, anio: int, fecha_pago: str):
         con.close()
 
 
-@app.get("/aguinaldos/{anio}")
+@app.get("/aguinaldos/{anio}", dependencies=[Perm("lectura")])
 def aguinaldos_resumen(anio: int):
     con = db()
     try:
@@ -1551,7 +1494,7 @@ def aguinaldos_resumen(anio: int):
         con.close()
 
 
-@app.post("/aguinaldos/generar")
+@app.post("/aguinaldos/generar", dependencies=[Perm("nomina.calcular")])
 def aguinaldos_generar(anio: int, fecha_pago: str):
     con = db()
     try:
@@ -1560,7 +1503,7 @@ def aguinaldos_generar(anio: int, fecha_pago: str):
         con.close()
 
 
-@app.get("/nominas/libro-sueldos")
+@app.get("/nominas/libro-sueldos", dependencies=[Perm("lectura")])
 def libro_sueldos_ep(periodo: str):
     con = db()
     try:
@@ -1569,7 +1512,7 @@ def libro_sueldos_ep(periodo: str):
         con.close()
 
 
-@app.get("/nominas/planilla-ips")
+@app.get("/nominas/planilla-ips", dependencies=[Perm("lectura")])
 def planilla_ips_ep(periodo: str):
     con = db()
     try:
@@ -1579,7 +1522,7 @@ def planilla_ips_ep(periodo: str):
 
 
 # ---------- reportes ----------
-@app.get("/reportes/mayor/{cuenta}")
+@app.get("/reportes/mayor/{cuenta}", dependencies=[Perm("lectura")])
 def r_mayor(cuenta: str, desde: Optional[str] = None, hasta: Optional[str] = None):
     con = db()
     try:
@@ -1588,7 +1531,7 @@ def r_mayor(cuenta: str, desde: Optional[str] = None, hasta: Optional[str] = Non
         con.close()
 
 
-@app.get("/reportes/balance-comprobacion")
+@app.get("/reportes/balance-comprobacion", dependencies=[Perm("lectura")])
 def r_balance_comprobacion(desde: Optional[str] = None, hasta: Optional[str] = None):
     con = db()
     try:
@@ -1597,7 +1540,7 @@ def r_balance_comprobacion(desde: Optional[str] = None, hasta: Optional[str] = N
         con.close()
 
 
-@app.get("/reportes/balance-general")
+@app.get("/reportes/balance-general", dependencies=[Perm("lectura")])
 def r_balance_general(hasta: Optional[str] = None):
     con = db()
     try:
@@ -1606,7 +1549,7 @@ def r_balance_general(hasta: Optional[str] = None):
         con.close()
 
 
-@app.get("/reportes/estado-resultados")
+@app.get("/reportes/estado-resultados", dependencies=[Perm("lectura")])
 def r_estado_resultados(desde: Optional[str] = None, hasta: Optional[str] = None):
     con = db()
     try:
@@ -1615,7 +1558,7 @@ def r_estado_resultados(desde: Optional[str] = None, hasta: Optional[str] = None
         con.close()
 
 
-@app.get("/reportes/libro-mayor")
+@app.get("/reportes/libro-mayor", dependencies=[Perm("lectura")])
 def r_libro_mayor(desde: Optional[str] = None, hasta: Optional[str] = None,
                   incluir_sin_movimiento: bool = False):
     con = db()
@@ -1625,7 +1568,7 @@ def r_libro_mayor(desde: Optional[str] = None, hasta: Optional[str] = None,
         con.close()
 
 
-@app.get("/ejercicios")
+@app.get("/ejercicios", dependencies=[Perm("lectura")])
 def r_ejercicios():
     con = db()
     try:
@@ -1634,7 +1577,7 @@ def r_ejercicios():
         con.close()
 
 
-@app.post("/ejercicios", status_code=201)
+@app.post("/ejercicios", status_code=201, dependencies=[Perm("asiento.crear")])
 def abrir_ejercicio(anio: int):
     """Abre un ejercicio contable (año). Idempotente."""
     con = db()
@@ -1673,7 +1616,7 @@ class FacturaIn(BaseModel):
 FACTURAS_DIR = WEB_DIR.parent / "data" / "facturas"
 
 
-@app.get("/facturas")
+@app.get("/facturas", dependencies=[Perm("lectura")])
 def listar_facturas(tipo: Optional[str] = None, desde: Optional[str] = None,
                     hasta: Optional[str] = None, orden: str = "asc"):
     con = db()
@@ -1683,7 +1626,7 @@ def listar_facturas(tipo: Optional[str] = None, desde: Optional[str] = None,
         con.close()
 
 
-@app.get("/facturas/sugerir-cuenta")
+@app.get("/facturas/sugerir-cuenta", dependencies=[Perm("lectura")])
 def facturas_sugerir_cuenta(tipo: str, tercero_id: Optional[int] = None, texto: str = ""):
     con = db()
     try:
@@ -1692,7 +1635,7 @@ def facturas_sugerir_cuenta(tipo: str, tercero_id: Optional[int] = None, texto: 
         con.close()
 
 
-@app.get("/facturas/{factura_id}")
+@app.get("/facturas/{factura_id}", dependencies=[Perm("lectura")])
 def ver_factura(factura_id: int):
     con = db()
     try:
@@ -1703,7 +1646,7 @@ def ver_factura(factura_id: int):
         con.close()
 
 
-@app.post("/facturas", status_code=201)
+@app.post("/facturas", status_code=201, dependencies=[Perm("cartera.documento")])
 def crear_factura(f: FacturaIn):
     con = db()
     try:
@@ -1720,7 +1663,7 @@ def crear_factura(f: FacturaIn):
         con.close()
 
 
-@app.post("/facturas/{factura_id}/anular")
+@app.post("/facturas/{factura_id}/anular", dependencies=[Perm("cartera.documento")])
 def anular_factura(factura_id: int, fecha: Optional[str] = None):
     con = db()
     try:
@@ -1732,7 +1675,7 @@ def anular_factura(factura_id: int, fecha: Optional[str] = None):
         con.close()
 
 
-@app.put("/facturas/{factura_id}")
+@app.put("/facturas/{factura_id}", dependencies=[Perm("cartera.documento")])
 def editar_factura(factura_id: int, f: FacturaIn):
     con = db()
     try:
@@ -1751,7 +1694,7 @@ class CuentaFacturaIn(BaseModel):
     cuenta: str
 
 
-@app.patch("/facturas/{factura_id}/cuenta")
+@app.patch("/facturas/{factura_id}/cuenta", dependencies=[Perm("cartera.documento")])
 def reimputar_factura(factura_id: int, c: CuentaFacturaIn):
     con = db()
     try:
@@ -1763,7 +1706,7 @@ def reimputar_factura(factura_id: int, c: CuentaFacturaIn):
         con.close()
 
 
-@app.delete("/facturas/{factura_id}")
+@app.delete("/facturas/{factura_id}", dependencies=[Perm("cartera.documento")])
 def eliminar_factura(factura_id: int):
     con = db()
     try:
@@ -1775,7 +1718,7 @@ def eliminar_factura(factura_id: int):
         con.close()
 
 
-@app.post("/facturas/ocr")
+@app.post("/facturas/ocr", dependencies=[Perm("cartera.documento")])
 async def factura_ocr(archivo: UploadFile = File(...)):
     """Sube la foto de una factura y devuelve un borrador con los datos leídos."""
     FACTURAS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1875,7 +1818,7 @@ async def factura_ocr(archivo: UploadFile = File(...)):
         con.close()
 
 
-@app.get("/facturas-imagen/{nombre}")
+@app.get("/facturas-imagen/{nombre}", dependencies=[Perm("lectura")])
 def factura_imagen(nombre: str):
     from fastapi.responses import FileResponse
     p = FACTURAS_DIR / os.path.basename(nombre)
@@ -1899,7 +1842,7 @@ class NotaIn(BaseModel):
     emitir_de: bool = False
 
 
-@app.get("/notas")
+@app.get("/notas", dependencies=[Perm("lectura")])
 def listar_notas(tipo: Optional[str] = None, clase: Optional[str] = None,
                  desde: Optional[str] = None, hasta: Optional[str] = None, orden: str = "asc"):
     con = db()
@@ -1909,7 +1852,7 @@ def listar_notas(tipo: Optional[str] = None, clase: Optional[str] = None,
         con.close()
 
 
-@app.get("/notas/{nota_id}")
+@app.get("/notas/{nota_id}", dependencies=[Perm("lectura")])
 def ver_nota(nota_id: int):
     con = db()
     try:
@@ -1920,7 +1863,7 @@ def ver_nota(nota_id: int):
         con.close()
 
 
-@app.post("/notas", status_code=201)
+@app.post("/notas", status_code=201, dependencies=[Perm("cartera.documento")])
 def crear_nota(n: NotaIn):
     con = db()
     try:
@@ -1936,7 +1879,7 @@ def crear_nota(n: NotaIn):
         con.close()
 
 
-@app.post("/notas/{nota_id}/anular")
+@app.post("/notas/{nota_id}/anular", dependencies=[Perm("cartera.documento")])
 def anular_nota(nota_id: int, fecha: Optional[str] = None):
     con = db()
     try:
@@ -1958,12 +1901,12 @@ _IMPORT_TIPOS = {
 }
 
 
-@app.get("/importar/plantillas")
+@app.get("/importar/plantillas", dependencies=[Perm("lectura")])
 def importar_plantillas():
     return {k: "\n".join(v) for k, v in importar_mod.PLANTILLAS.items()}
 
 
-@app.get("/importar/{tipo}/plantilla.csv")
+@app.get("/importar/{tipo}/plantilla.csv", dependencies=[Perm("lectura")])
 def importar_plantilla(tipo: str):
     from fastapi.responses import Response
     filas = importar_mod.PLANTILLAS.get(tipo)
@@ -1973,7 +1916,7 @@ def importar_plantilla(tipo: str):
                     headers={"Content-Disposition": f'attachment; filename="{tipo}.csv"'})
 
 
-@app.post("/importar/{tipo}")
+@app.post("/importar/{tipo}", dependencies=[Perm("*")])
 async def importar_archivo(tipo: str, archivo: UploadFile = File(...),
                            fecha: Optional[str] = None):
     if tipo not in _IMPORT_TIPOS:
@@ -2001,7 +1944,7 @@ async def importar_archivo(tipo: str, archivo: UploadFile = File(...),
 
 
 # ---------- exportación a Excel ----------
-@app.get("/export/{informe}.xlsx")
+@app.get("/export/{informe}.xlsx", dependencies=[Perm("lectura")])
 def exportar_xlsx(informe: str, desde: Optional[str] = None, hasta: Optional[str] = None):
     from fastapi.responses import Response
     from contabilidad import export_excel
@@ -2020,7 +1963,7 @@ def exportar_xlsx(informe: str, desde: Optional[str] = None, hasta: Optional[str
 
 
 # ---------- RUC / padrón / facturación electrónica ----------
-@app.get("/ruc/{numero}")
+@app.get("/ruc/{numero}", dependencies=[Perm("lectura")])
 def validar_ruc(numero: str, online: bool = True):
     """Valida el DV y trae la razón social del padrón (caché local + consulta online)."""
     from contabilidad import padron as padron_mod
@@ -2035,7 +1978,7 @@ def validar_ruc(numero: str, online: bool = True):
             "ruc_completo": info["ruc_completo"], **info}
 
 
-@app.get("/padron/buscar")
+@app.get("/padron/buscar", dependencies=[Perm("lectura")])
 def padron_buscar(q: str):
     from contabilidad import padron as padron_mod
     con = db_control()
@@ -2048,7 +1991,7 @@ def padron_buscar(q: str):
         con.close()
 
 
-@app.post("/padron/importar")
+@app.post("/padron/importar", dependencies=[Perm("*")])
 async def padron_importar(archivos: list[UploadFile] = File(...)):
     """Carga uno o más rucN.zip del padrón oficial de la DNIT."""
     from contabilidad import padron as padron_mod
@@ -2062,7 +2005,7 @@ async def padron_importar(archivos: list[UploadFile] = File(...)):
         con.close()
 
 
-@app.post("/padron/descargar")
+@app.post("/padron/descargar", dependencies=[Perm("*")])
 def padron_descargar(digitos: str = ""):
     """Descarga el padrón desde la DNIT y lo importa. `digitos`='' = los 10 archivos."""
     from contabilidad import padron as padron_mod
@@ -2099,7 +2042,7 @@ class EmitirDEIn(BaseModel):
     transmitir: bool = False
 
 
-@app.get("/facturacion-electronica")
+@app.get("/facturacion-electronica", dependencies=[Perm("lectura")])
 def listar_de(estado: Optional[str] = None):
     con = db()
     try:
@@ -2108,7 +2051,7 @@ def listar_de(estado: Optional[str] = None):
         con.close()
 
 
-@app.post("/facturacion-electronica/emitir", status_code=201)
+@app.post("/facturacion-electronica/emitir", status_code=201, dependencies=[Perm("de.emitir")])
 def emitir_de(data: EmitirDEIn):
     con = db()
     try:
@@ -2131,7 +2074,7 @@ def emitir_de(data: EmitirDEIn):
         con.close()
 
 
-@app.get("/facturacion-electronica/{de_id}")
+@app.get("/facturacion-electronica/{de_id}", dependencies=[Perm("lectura")])
 def ver_de(de_id: int):
     con = db()
     try:
@@ -2142,7 +2085,7 @@ def ver_de(de_id: int):
         con.close()
 
 
-@app.get("/facturacion-electronica/{de_id}/xml", response_class=PlainTextResponse)
+@app.get("/facturacion-electronica/{de_id}/xml", response_class=PlainTextResponse, dependencies=[Perm("lectura")])
 def ver_de_xml(de_id: int):
     con = db()
     try:
@@ -2154,7 +2097,7 @@ def ver_de_xml(de_id: int):
         con.close()
 
 
-@app.get("/facturacion-electronica/{de_id}/kude", response_class=HTMLResponse)
+@app.get("/facturacion-electronica/{de_id}/kude", response_class=HTMLResponse, dependencies=[Perm("lectura")])
 def ver_de_kude(de_id: int):
     con = db()
     try:
@@ -2165,7 +2108,7 @@ def ver_de_kude(de_id: int):
         con.close()
 
 
-@app.post("/facturacion-electronica/{de_id}/transmitir")
+@app.post("/facturacion-electronica/{de_id}/transmitir", dependencies=[Perm("de.transmitir")])
 def transmitir_de(de_id: int):
     con = db()
     try:
@@ -2176,7 +2119,7 @@ def transmitir_de(de_id: int):
         con.close()
 
 
-@app.post("/facturacion-electronica/{de_id}/cancelar")
+@app.post("/facturacion-electronica/{de_id}/cancelar", dependencies=[Perm("de.cancelar")])
 def cancelar_de(de_id: int, motivo: str):
     con = db()
     try:
@@ -2196,7 +2139,7 @@ class IntegracionIn(BaseModel):
     config: Optional[dict] = None
 
 
-@app.get("/integraciones")
+@app.get("/integraciones", dependencies=[Perm("lectura")])
 def listar_integraciones():
     con = db()
     try:
@@ -2205,7 +2148,7 @@ def listar_integraciones():
         con.close()
 
 
-@app.post("/integraciones", status_code=201)
+@app.post("/integraciones", status_code=201, dependencies=[Perm("*")])
 def crear_integracion(i: IntegracionIn):
     con = db()
     try:
@@ -2216,7 +2159,7 @@ def crear_integracion(i: IntegracionIn):
         con.close()
 
 
-@app.post("/integraciones/{slug}/webhook", status_code=202)
+@app.post("/integraciones/{slug}/webhook", status_code=202, dependencies=[Perm("*")])
 def webhook(slug: str, evento: dict, x_api_key: str = Header(...)):
     con = db()
     try:
@@ -2235,7 +2178,7 @@ def webhook(slug: str, evento: dict, x_api_key: str = Header(...)):
         con.close()
 
 
-@app.get("/integraciones/{slug}/eventos")
+@app.get("/integraciones/{slug}/eventos", dependencies=[Perm("lectura")])
 def listar_eventos(slug: str, estado: Optional[str] = None):
     con = db()
     try:
@@ -2244,7 +2187,7 @@ def listar_eventos(slug: str, estado: Optional[str] = None):
         con.close()
 
 
-@app.post("/integraciones/{slug}/procesar")
+@app.post("/integraciones/{slug}/procesar", dependencies=[Perm("*")])
 def procesar_integracion(slug: str):
     con = db()
     try:
@@ -2307,7 +2250,7 @@ def auth_login(d: LoginIn):
         con.close()
 
 
-@app.get("/auth/me")
+@app.get("/auth/me", dependencies=[Perm("lectura")])
 def auth_me(authorization: str = Header("")):
     con = db_control()
     try:
@@ -2319,7 +2262,7 @@ def auth_me(authorization: str = Header("")):
         con.close()
 
 
-@app.post("/auth/logout")
+@app.post("/auth/logout", dependencies=[Perm("lectura")])
 def auth_logout(authorization: str = Header("")):
     con = db_control()
     try:
@@ -2330,12 +2273,12 @@ def auth_logout(authorization: str = Header("")):
         con.close()
 
 
-@app.get("/roles")
+@app.get("/roles", dependencies=[Perm("*")])
 def listar_roles():
     return {rol: sorted(perms) for rol, perms in seguridad.ROLES.items()}
 
 
-@app.get("/usuarios")
+@app.get("/usuarios", dependencies=[Perm("*")])
 def listar_usuarios():
     con = db_control()
     try:
@@ -2344,7 +2287,7 @@ def listar_usuarios():
         con.close()
 
 
-@app.post("/usuarios", status_code=201)
+@app.post("/usuarios", status_code=201, dependencies=[Perm("*")])
 def crear_usuario(u: UsuarioIn):
     con = db_control()
     try:
@@ -2356,7 +2299,7 @@ def crear_usuario(u: UsuarioIn):
         con.close()
 
 
-@app.put("/usuarios/{usuario_id}/rol")
+@app.put("/usuarios/{usuario_id}/rol", dependencies=[Perm("*")])
 def cambiar_rol(usuario_id: int, rol: str):
     con = db_control()
     try:
@@ -2368,7 +2311,7 @@ def cambiar_rol(usuario_id: int, rol: str):
         con.close()
 
 
-@app.put("/usuarios/{usuario_id}/activo")
+@app.put("/usuarios/{usuario_id}/activo", dependencies=[Perm("*")])
 def activar_usuario(usuario_id: int, activo: bool):
     con = db_control()
     try:
@@ -2382,7 +2325,7 @@ class ClaveIn(BaseModel):
     clave: str
 
 
-@app.put("/usuarios/{usuario_id}/clave")
+@app.put("/usuarios/{usuario_id}/clave", dependencies=[Perm("*")])
 def resetear_clave(usuario_id: int, c: ClaveIn):
     if len(c.clave) < 8:
         raise HTTPException(400, "La contraseña debe tener al menos 8 caracteres")
@@ -2395,7 +2338,7 @@ def resetear_clave(usuario_id: int, c: ClaveIn):
 
 
 # ---------- auditoría ----------
-@app.get("/auditoria")
+@app.get("/auditoria", dependencies=[Perm("*")])
 def ver_auditoria(entidad: Optional[str] = None, usuario: Optional[str] = None,
                   accion: Optional[str] = None, limite: int = 200):
     con = db()
@@ -2406,7 +2349,7 @@ def ver_auditoria(entidad: Optional[str] = None, usuario: Optional[str] = None,
         con.close()
 
 
-@app.get("/auditoria/verificar")
+@app.get("/auditoria/verificar", dependencies=[Perm("*")])
 def verificar_auditoria():
     con = db()
     try:
@@ -2416,12 +2359,12 @@ def verificar_auditoria():
 
 
 # ---------- backups ----------
-@app.get("/backups")
+@app.get("/backups", dependencies=[Perm("lectura")])
 def listar_backups():
     return backups.listar_backups()
 
 
-@app.post("/backups", status_code=201)
+@app.post("/backups", status_code=201, dependencies=[Perm("*")])
 def crear_backup(comprimir: bool = True, etiqueta: Optional[str] = None):
     try:
         return backups.crear_backup(comprimir=comprimir, etiqueta=etiqueta)
@@ -2446,7 +2389,7 @@ class LiquidacionIn(BaseModel):
     vacaciones_pendientes_dias: Optional[float] = None
 
 
-@app.post("/empleados/{empleado_id}/vacaciones", status_code=201)
+@app.post("/empleados/{empleado_id}/vacaciones", status_code=201, dependencies=[Perm("nomina.contabilizar")])
 def registrar_vacaciones(empleado_id: int, v: VacacionesIn):
     con = db()
     try:
@@ -2459,7 +2402,7 @@ def registrar_vacaciones(empleado_id: int, v: VacacionesIn):
         con.close()
 
 
-@app.post("/empleados/{empleado_id}/liquidacion", status_code=201)
+@app.post("/empleados/{empleado_id}/liquidacion", status_code=201, dependencies=[Perm("nomina.contabilizar")])
 def calcular_liquidacion(empleado_id: int, l: LiquidacionIn):
     con = db()
     try:
@@ -2475,7 +2418,7 @@ def calcular_liquidacion(empleado_id: int, l: LiquidacionIn):
         con.close()
 
 
-@app.get("/liquidaciones/{liquidacion_id}/recibo")
+@app.get("/liquidaciones/{liquidacion_id}/recibo", dependencies=[Perm("lectura")])
 def recibo_liquidacion(liquidacion_id: int):
     con = db()
     try:
@@ -2486,7 +2429,7 @@ def recibo_liquidacion(liquidacion_id: int):
         con.close()
 
 
-@app.post("/liquidaciones/{liquidacion_id}/contabilizar")
+@app.post("/liquidaciones/{liquidacion_id}/contabilizar", dependencies=[Perm("nomina.contabilizar")])
 def contabilizar_liquidacion(liquidacion_id: int, fecha: Optional[str] = None):
     con = db()
     try:
@@ -2497,7 +2440,7 @@ def contabilizar_liquidacion(liquidacion_id: int, fecha: Optional[str] = None):
         con.close()
 
 
-@app.get("/empleados/{empleado_id}/irp-anual")
+@app.get("/empleados/{empleado_id}/irp-anual", dependencies=[Perm("lectura")])
 def irp_anual(empleado_id: int, anio: int, gastos_deducibles: float = 0):
     con = db()
     try:
@@ -2509,7 +2452,7 @@ def irp_anual(empleado_id: int, anio: int, gastos_deducibles: float = 0):
         con.close()
 
 
-@app.get("/anticipos/{anio}")
+@app.get("/anticipos/{anio}", dependencies=[Perm("lectura")])
 def anticipos_listar(anio: int, tipo: Optional[str] = None):
     from contabilidad import anticipos as ant
     con = db()
@@ -2519,7 +2462,7 @@ def anticipos_listar(anio: int, tipo: Optional[str] = None):
         con.close()
 
 
-@app.post("/anticipos/{anio}/plan")
+@app.post("/anticipos/{anio}/plan", dependencies=[Perm("asiento.crear")])
 def anticipos_plan(anio: int, tipo: str = "IRE", impuesto_anterior: Optional[float] = None):
     from contabilidad import anticipos as ant
     con = db()
@@ -2531,7 +2474,7 @@ def anticipos_plan(anio: int, tipo: str = "IRE", impuesto_anterior: Optional[flo
         con.close()
 
 
-@app.post("/anticipos/{anticipo_id}/pagar")
+@app.post("/anticipos/{anticipo_id}/pagar", dependencies=[Perm("asiento.crear")])
 def anticipos_pagar(anticipo_id: int, fecha: str, cuenta_tesoreria: str = "5720"):
     from contabilidad import anticipos as ant
     con = db()
@@ -2543,7 +2486,7 @@ def anticipos_pagar(anticipo_id: int, fecha: str, cuenta_tesoreria: str = "5720"
         con.close()
 
 
-@app.get("/ire/{anio}")
+@app.get("/ire/{anio}", dependencies=[Perm("lectura")])
 def ire_contribuyente(anio: int,
                       ajustes_no_deducibles: float = 0.0,
                       ingresos_no_gravados: float = 0.0,
@@ -2561,7 +2504,7 @@ def ire_contribuyente(anio: int,
         con.close()
 
 
-@app.get("/irp/{anio}")
+@app.get("/irp/{anio}", dependencies=[Perm("lectura")])
 def irp_contribuyente(anio: int,
                       ingresos_trabajo: Optional[float] = None,
                       ingresos_capital: float = 0.0,
@@ -2580,7 +2523,7 @@ def irp_contribuyente(anio: int,
         con.close()
 
 
-@app.get("/irp/{anio}/ddjj")
+@app.get("/irp/{anio}/ddjj", dependencies=[Perm("lectura")])
 def irp_ddjj(anio: int, aporte_ips: float = 0.0):
     """DDJJ informativa del IRP (form. 515): liquidación + detalle por cuenta + familiares."""
     con = db()
@@ -2599,7 +2542,7 @@ class FamiliarIn(BaseModel):
     hasta: Optional[str] = None
 
 
-@app.get("/familiares")
+@app.get("/familiares", dependencies=[Perm("lectura")])
 def familiares_listar():
     con = db()
     try:
@@ -2608,7 +2551,7 @@ def familiares_listar():
         con.close()
 
 
-@app.post("/familiares", status_code=201)
+@app.post("/familiares", status_code=201, dependencies=[Perm("asiento.crear")])
 def familiares_crear(f: FamiliarIn):
     con = db()
     try:
@@ -2618,7 +2561,7 @@ def familiares_crear(f: FamiliarIn):
         con.close()
 
 
-@app.delete("/familiares/{familiar_id}")
+@app.delete("/familiares/{familiar_id}", dependencies=[Perm("asiento.crear")])
 def familiares_eliminar(familiar_id: int):
     con = db()
     try:
@@ -2634,7 +2577,7 @@ class CentroIn(BaseModel):
     nombre: str
 
 
-@app.get("/centros")
+@app.get("/centros", dependencies=[Perm("lectura")])
 def listar_centros():
     con = db()
     try:
@@ -2643,7 +2586,7 @@ def listar_centros():
         con.close()
 
 
-@app.post("/centros", status_code=201)
+@app.post("/centros", status_code=201, dependencies=[Perm("cuenta.crear")])
 def crear_centro(c: CentroIn):
     con = db()
     try:
@@ -2655,7 +2598,7 @@ def crear_centro(c: CentroIn):
         con.close()
 
 
-@app.get("/centros/resultado")
+@app.get("/centros/resultado", dependencies=[Perm("lectura")])
 def resultado_centros(desde: Optional[str] = None, hasta: Optional[str] = None):
     con = db()
     try:
@@ -2664,7 +2607,7 @@ def resultado_centros(desde: Optional[str] = None, hasta: Optional[str] = None):
         con.close()
 
 
-@app.get("/centros/{codigo}/detalle")
+@app.get("/centros/{codigo}/detalle", dependencies=[Perm("lectura")])
 def detalle_centro(codigo: str, desde: Optional[str] = None, hasta: Optional[str] = None):
     con = db()
     try:
@@ -2689,7 +2632,7 @@ class ActivoIn(BaseModel):
     generar_asiento: bool = False
 
 
-@app.get("/activos")
+@app.get("/activos", dependencies=[Perm("lectura")])
 def listar_activos(a_fecha: Optional[str] = None):
     con = db()
     try:
@@ -2698,7 +2641,7 @@ def listar_activos(a_fecha: Optional[str] = None):
         con.close()
 
 
-@app.post("/activos", status_code=201)
+@app.post("/activos", status_code=201, dependencies=[Perm("asiento.crear")])
 def alta_activo(a: ActivoIn):
     con = db()
     try:
@@ -2714,7 +2657,7 @@ def alta_activo(a: ActivoIn):
         con.close()
 
 
-@app.post("/activos/depreciar")
+@app.post("/activos/depreciar", dependencies=[Perm("asiento.crear")])
 def depreciar(anio: int, mes: int, fecha: Optional[str] = None):
     con = db()
     try:
@@ -2725,7 +2668,7 @@ def depreciar(anio: int, mes: int, fecha: Optional[str] = None):
         con.close()
 
 
-@app.post("/activos/{activo_id}/baja")
+@app.post("/activos/{activo_id}/baja", dependencies=[Perm("asiento.crear")])
 def baja_activo(activo_id: int, fecha: str, valor_venta: float = 0):
     con = db()
     try:
@@ -2737,7 +2680,7 @@ def baja_activo(activo_id: int, fecha: str, valor_venta: float = 0):
 
 
 # ---------- Marangatú (SET) ----------
-@app.get("/marangatu/{periodo}")
+@app.get("/marangatu/{periodo}", dependencies=[Perm("lectura")])
 def marangatu_declaracion(periodo: str, saldo_favor_anterior: float = 0):
     con = db()
     try:
@@ -2748,7 +2691,7 @@ def marangatu_declaracion(periodo: str, saldo_favor_anterior: float = 0):
         con.close()
 
 
-@app.get("/marangatu/{periodo}/libro-ventas")
+@app.get("/marangatu/{periodo}/libro-ventas", dependencies=[Perm("lectura")])
 def marangatu_ventas(periodo: str):
     con = db()
     try:
@@ -2759,7 +2702,7 @@ def marangatu_ventas(periodo: str):
         con.close()
 
 
-@app.get("/marangatu/{periodo}/libro-compras")
+@app.get("/marangatu/{periodo}/libro-compras", dependencies=[Perm("lectura")])
 def marangatu_compras(periodo: str):
     con = db()
     try:
@@ -2770,7 +2713,7 @@ def marangatu_compras(periodo: str):
         con.close()
 
 
-@app.get("/marangatu/{periodo}/validar")
+@app.get("/marangatu/{periodo}/validar", dependencies=[Perm("lectura")])
 def marangatu_validar(periodo: str):
     con = db()
     try:
@@ -2781,7 +2724,7 @@ def marangatu_validar(periodo: str):
         con.close()
 
 
-@app.get("/marangatu/{periodo}/archivo/{libro}", response_class=PlainTextResponse)
+@app.get("/marangatu/{periodo}/archivo/{libro}", response_class=PlainTextResponse, dependencies=[Perm("lectura")])
 def marangatu_archivo(periodo: str, libro: str):
     from fastapi.responses import Response
     con = db()
@@ -2801,7 +2744,7 @@ def marangatu_archivo(periodo: str, libro: str):
         con.close()
 
 
-@app.get("/marangatu/{periodo}/paquete.zip")
+@app.get("/marangatu/{periodo}/paquete.zip", dependencies=[Perm("lectura")])
 def marangatu_paquete(periodo: str):
     from fastapi.responses import Response
     con = db()
@@ -2817,7 +2760,7 @@ def marangatu_paquete(periodo: str):
 
 
 # ---------- cierre contable ----------
-@app.get("/cierre/{anio}")
+@app.get("/cierre/{anio}", dependencies=[Perm("lectura")])
 def get_cierre(anio: int):
     con = db()
     try:
@@ -2828,7 +2771,7 @@ def get_cierre(anio: int):
         con.close()
 
 
-@app.post("/cierre/{anio}/regularizar")
+@app.post("/cierre/{anio}/regularizar", dependencies=[Perm("ejercicio.cerrar")])
 def post_regularizar(anio: int, fecha: Optional[str] = None):
     con = db()
     try:
@@ -2839,7 +2782,7 @@ def post_regularizar(anio: int, fecha: Optional[str] = None):
         con.close()
 
 
-@app.post("/cierre/{anio}/cerrar")
+@app.post("/cierre/{anio}/cerrar", dependencies=[Perm("ejercicio.cerrar")])
 def post_cerrar(anio: int, fecha: Optional[str] = None):
     con = db()
     try:
@@ -2850,7 +2793,7 @@ def post_cerrar(anio: int, fecha: Optional[str] = None):
         con.close()
 
 
-@app.post("/cierre/{anio}/reabrir")
+@app.post("/cierre/{anio}/reabrir", dependencies=[Perm("*")])
 def post_reabrir(anio: int):
     con = db()
     try:
@@ -2864,7 +2807,7 @@ def post_reabrir(anio: int):
 
 # ---------- Hechauka (agentes de información: F211 compras / F221 ventas) ----------
 # el orden importa: las rutas literales van antes que /{periodo}/{libro}
-@app.get("/hechauka/{periodo}/paquete.zip")
+@app.get("/hechauka/{periodo}/paquete.zip", dependencies=[Perm("lectura")])
 def hechauka_paquete(periodo: str):
     from fastapi.responses import Response
     con = db()
@@ -2878,7 +2821,7 @@ def hechauka_paquete(periodo: str):
         con.close()
 
 
-@app.get("/hechauka/{periodo}/{libro}/archivo", response_class=PlainTextResponse)
+@app.get("/hechauka/{periodo}/{libro}/archivo", response_class=PlainTextResponse, dependencies=[Perm("lectura")])
 def hechauka_archivo(periodo: str, libro: str):
     from fastapi.responses import Response
     con = db()
@@ -2897,7 +2840,7 @@ def hechauka_archivo(periodo: str, libro: str):
         con.close()
 
 
-@app.get("/hechauka/{periodo}/{libro}")
+@app.get("/hechauka/{periodo}/{libro}", dependencies=[Perm("lectura")])
 def hechauka_libro(periodo: str, libro: str):
     con = db()
     try:
@@ -2913,7 +2856,7 @@ def hechauka_libro(periodo: str, libro: str):
 
 
 # ---------- libros fiscales ----------
-@app.get("/libros/iva-ventas")
+@app.get("/libros/iva-ventas", dependencies=[Perm("lectura")])
 def libro_iva_ventas(desde: Optional[str] = None, hasta: Optional[str] = None):
     con = db()
     try:
@@ -2922,7 +2865,7 @@ def libro_iva_ventas(desde: Optional[str] = None, hasta: Optional[str] = None):
         con.close()
 
 
-@app.get("/libros/iva-compras")
+@app.get("/libros/iva-compras", dependencies=[Perm("lectura")])
 def libro_iva_compras(desde: Optional[str] = None, hasta: Optional[str] = None):
     con = db()
     try:
@@ -2931,7 +2874,7 @@ def libro_iva_compras(desde: Optional[str] = None, hasta: Optional[str] = None):
         con.close()
 
 
-@app.get("/libros/resumen-iva")
+@app.get("/libros/resumen-iva", dependencies=[Perm("lectura")])
 def resumen_iva(desde: Optional[str] = None, hasta: Optional[str] = None):
     con = db()
     try:
@@ -2940,7 +2883,7 @@ def resumen_iva(desde: Optional[str] = None, hasta: Optional[str] = None):
         con.close()
 
 
-@app.get("/libros/diario")
+@app.get("/libros/diario", dependencies=[Perm("lectura")])
 def libro_diario(desde: Optional[str] = None, hasta: Optional[str] = None):
     con = db()
     try:
@@ -2949,7 +2892,7 @@ def libro_diario(desde: Optional[str] = None, hasta: Optional[str] = None):
         con.close()
 
 
-@app.get("/libros/flujo-caja")
+@app.get("/libros/flujo-caja", dependencies=[Perm("lectura")])
 def flujo_caja(desde: Optional[str] = None, hasta: Optional[str] = None):
     con = db()
     try:
@@ -2966,3 +2909,29 @@ def raiz():
 
 if WEB_DIR.is_dir():
     app.mount("/ui", StaticFiles(directory=str(WEB_DIR), html=True), name="ui")
+
+
+def _verificar_permisos_de_rutas() -> None:
+    """Al importar el módulo: ninguna ruta puede quedar sin control de permiso.
+    Si alguien agrega un endpoint y olvida el Depends(Perm(...)), la app no arranca."""
+    from fastapi.routing import APIRoute
+
+    def _abierta(p: str) -> bool:
+        return p == "/" or any(p == a or p.startswith(a + "/") for a in _ABIERTAS + _SIN_DB)
+
+    faltan = []
+    for route in app.routes:
+        if not isinstance(route, APIRoute) or _abierta(route.path):
+            continue
+        deps = getattr(route.dependant, "dependencies", [])
+        tiene = any(getattr(getattr(d, "call", None), "_aranduka_perm", None)
+                    for d in deps)
+        if not tiene:
+            faltan.append(f"{sorted(route.methods - {'HEAD', 'OPTIONS'})} {route.path}")
+    if faltan:
+        raise RuntimeError(
+            "Rutas sin Depends(Perm(...)) — agregá el permiso o metelas en _ABIERTAS:\n  "
+            + "\n  ".join(faltan))
+
+
+_verificar_permisos_de_rutas()
