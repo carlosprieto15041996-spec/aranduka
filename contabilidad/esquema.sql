@@ -608,7 +608,9 @@ CREATE TABLE IF NOT EXISTS usuario (
     clave_hash    TEXT NOT NULL,
     activo        INTEGER NOT NULL DEFAULT 1,
     creado_en     TEXT NOT NULL DEFAULT (datetime('now')),
-    ultimo_acceso TEXT
+    ultimo_acceso TEXT,
+    totp_secret   TEXT,                    -- clave TOTP; NULL hasta que se confirma el 2do factor
+    totp_activo   INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS sesion (

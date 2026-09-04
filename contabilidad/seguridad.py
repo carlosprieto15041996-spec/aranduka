@@ -58,6 +58,11 @@ class ErrorPermiso(ErrorSeguridad):
     pass
 
 
+class ErrorMFARequerido(ErrorSeguridad):
+    """La contraseña es correcta pero falta el código de la app de autenticación."""
+    pass
+
+
 # --------------------------------------------------------------- contraseñas
 def hash_clave(clave: str) -> str:
     salt = secrets.token_bytes(16)
@@ -190,7 +195,8 @@ def _intentos_recientes(con, usuario: str) -> int:
     ).fetchone()[0]
 
 
-def login(con: sqlite3.Connection, usuario: str, clave: str) -> dict:
+def login(con: sqlite3.Connection, usuario: str, clave: str,
+         codigo_totp: str | None = None) -> dict:
     # el nombre de usuario no distingue mayúsculas ni espacios al costado
     usuario = (usuario or "").strip()
     if _intentos_recientes(con, usuario) >= LOGIN_MAX_INTENTOS:
@@ -199,16 +205,29 @@ def login(con: sqlite3.Connection, usuario: str, clave: str) -> dict:
             "y volvé a probar.")
     u = con.execute("SELECT * FROM usuario WHERE lower(usuario) = lower(?)",
                     (usuario,)).fetchone()
-    if u is None or not u["activo"] or not verificar_clave(clave, u["clave_hash"]):
+    clave_ok = u is not None and u["activo"] and verificar_clave(clave, u["clave_hash"])
+    # el código TOTP (si el usuario tiene MFA activo) se valida junto con la
+    # contraseña: un fallo de cualquiera de los dos cuenta igual para el bloqueo,
+    # así no se puede usar el código como forma de probar contraseñas más rápido.
+    mfa_ok = True
+    if clave_ok and u["totp_activo"]:
+        if not codigo_totp:
+            raise ErrorMFARequerido("Ingresá el código de tu app de autenticación.")
+        mfa_ok = _totp_verificar(u["totp_secret"], codigo_totp)
+    if not clave_ok or not mfa_ok:
         auditar(con, "login_fallido", "usuario", None, usuario, usuario)
         con.commit()
         restantes = LOGIN_MAX_INTENTOS - _intentos_recientes(con, usuario)
+        if not clave_ok:
+            msg = "Usuario o contraseña incorrectos."
+        else:
+            msg = "Código incorrecto."
         if 0 < restantes <= 3:
             plural = "intento" if restantes == 1 else "intentos"
             raise ErrorSeguridad(
-                f"Usuario o contraseña incorrectos. Te queda{'' if restantes == 1 else 'n'} "
+                f"{msg} Te queda{'' if restantes == 1 else 'n'} "
                 f"{restantes} {plural} antes del bloqueo temporal.")
-        raise ErrorSeguridad("Usuario o contraseña incorrectos")
+        raise ErrorSeguridad(msg)
     token = secrets.token_urlsafe(32)
     expira = (_ahora() + timedelta(hours=SESION_HORAS)).isoformat(timespec="seconds")
     con.execute("INSERT INTO sesion (token, usuario_id, expira_en) VALUES (?, ?, ?)",
@@ -219,6 +238,73 @@ def login(con: sqlite3.Connection, usuario: str, clave: str) -> dict:
     con.commit()
     return {"token": token, "expira_en": expira, "usuario": u["usuario"],
             "nombre": u["nombre"], "rol": u["rol"]}
+
+
+# --------------------------------------------------------------- MFA (TOTP)
+def _totp_verificar(secreto: str | None, codigo: str) -> bool:
+    if not secreto or not codigo:
+        return False
+    import pyotp
+    try:
+        return pyotp.TOTP(secreto).verify(codigo.strip(), valid_window=1)
+    except Exception:
+        return False
+
+
+def mfa_generar_secreto(con: sqlite3.Connection, usuario_id: int) -> dict:
+    """Genera un secreto TOTP nuevo y lo guarda SIN activar (queda pendiente de
+    `mfa_confirmar`, que recién ahí lo activa). Devuelve el secreto, la URI
+    otpauth:// y un QR en SVG para escanear con la app de autenticación."""
+    import pyotp
+    u = con.execute("SELECT usuario FROM usuario WHERE id = ?", (usuario_id,)).fetchone()
+    if u is None:
+        raise ErrorSeguridad(f"Usuario {usuario_id} no existe")
+    secreto = pyotp.random_base32()
+    con.execute("UPDATE usuario SET totp_secret = ?, totp_activo = 0 WHERE id = ?",
+                (secreto, usuario_id))
+    con.commit()
+    uri = pyotp.totp.TOTP(secreto).provisioning_uri(name=u["usuario"], issuer_name="Aranduka")
+    return {"secreto": secreto, "otpauth_uri": uri, "qr_svg": _qr_svg(uri)}
+
+
+def _qr_svg(datos_url: str, escala: int = 4) -> str:
+    try:
+        import segno
+    except ImportError:  # pragma: no cover
+        return ""
+    import io
+    buf = io.BytesIO()
+    segno.make(datos_url, error="m").save(buf, kind="svg", scale=escala, border=2, xmldecl=False)
+    return buf.getvalue().decode("utf-8")
+
+
+def mfa_confirmar(con: sqlite3.Connection, usuario_id: int, codigo: str,
+                  actor: str = "sistema") -> None:
+    """Confirma el secreto generado por `mfa_generar_secreto` con un código
+    válido de la app: recién ahí el MFA queda activo de verdad."""
+    u = con.execute("SELECT usuario, totp_secret FROM usuario WHERE id = ?",
+                    (usuario_id,)).fetchone()
+    if u is None:
+        raise ErrorSeguridad(f"Usuario {usuario_id} no existe")
+    if not u["totp_secret"]:
+        raise ErrorSeguridad("Primero generá el código QR con /auth/mfa/iniciar")
+    if not _totp_verificar(u["totp_secret"], codigo):
+        raise ErrorSeguridad("Código incorrecto")
+    con.execute("UPDATE usuario SET totp_activo = 1 WHERE id = ?", (usuario_id,))
+    auditar(con, "mfa_activar", "usuario", usuario_id, u["usuario"], actor)
+    con.commit()
+
+
+def mfa_desactivar(con: sqlite3.Connection, usuario_id: int, actor: str = "sistema") -> None:
+    """Desactiva el segundo factor (autoservicio, o un ADMIN recuperando una
+    cuenta con el dispositivo perdido)."""
+    u = con.execute("SELECT usuario FROM usuario WHERE id = ?", (usuario_id,)).fetchone()
+    if u is None:
+        raise ErrorSeguridad(f"Usuario {usuario_id} no existe")
+    con.execute("UPDATE usuario SET totp_secret = NULL, totp_activo = 0 WHERE id = ?",
+                (usuario_id,))
+    auditar(con, "mfa_desactivar", "usuario", usuario_id, u["usuario"], actor)
+    con.commit()
 
 
 def usuario_de_token(con: sqlite3.Connection, token: str) -> dict:

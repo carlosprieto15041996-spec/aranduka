@@ -104,6 +104,45 @@ def test_admin_cambia_clave_de_otro(con):
     assert seguridad.login(con, "beto", "clave-nueva-2")["token"]
 
 
+# ---------------- MFA (TOTP) ----------------
+def _codigo_valido(secreto):
+    import pyotp
+    return pyotp.TOTP(secreto).now()
+
+
+def test_mfa_flujo_completo(con):
+    uid = seguridad.crear_usuario(con, "mfa1", "M", "clave-fuerte-1", rol="AUDITOR")
+    # antes de confirmar, el login no pide código
+    assert seguridad.login(con, "mfa1", "clave-fuerte-1")["token"]
+    r = seguridad.mfa_generar_secreto(con, uid)
+    assert r["secreto"] and r["otpauth_uri"].startswith("otpauth://") and "<svg" in r["qr_svg"]
+    # todavía no está activo: el login sigue sin pedir código
+    assert seguridad.login(con, "mfa1", "clave-fuerte-1")["token"]
+    with pytest.raises(seguridad.ErrorSeguridad, match="incorrecto"):
+        seguridad.mfa_confirmar(con, uid, "000000")
+    seguridad.mfa_confirmar(con, uid, _codigo_valido(r["secreto"]))
+    # ahora sí: sin código, rebota pidiéndolo
+    with pytest.raises(seguridad.ErrorMFARequerido):
+        seguridad.login(con, "mfa1", "clave-fuerte-1")
+    with pytest.raises(seguridad.ErrorSeguridad, match="Código incorrecto"):
+        seguridad.login(con, "mfa1", "clave-fuerte-1", codigo_totp="000000")
+    assert seguridad.login(con, "mfa1", "clave-fuerte-1",
+                           codigo_totp=_codigo_valido(r["secreto"]))["token"]
+    seguridad.mfa_desactivar(con, uid)
+    assert seguridad.login(con, "mfa1", "clave-fuerte-1")["token"]
+
+
+def test_mfa_codigo_incorrecto_cuenta_para_el_bloqueo(con):
+    uid = seguridad.crear_usuario(con, "mfa2", "M2", "clave-fuerte-2", rol="AUDITOR")
+    r = seguridad.mfa_generar_secreto(con, uid)
+    seguridad.mfa_confirmar(con, uid, _codigo_valido(r["secreto"]))
+    for _ in range(seguridad.LOGIN_MAX_INTENTOS):
+        with pytest.raises(seguridad.ErrorSeguridad):
+            seguridad.login(con, "mfa2", "clave-fuerte-2", codigo_totp="000000")
+    with pytest.raises(seguridad.ErrorSeguridad, match="Demasiados intentos"):
+        seguridad.login(con, "mfa2", "clave-fuerte-2", codigo_totp=_codigo_valido(r["secreto"]))
+
+
 # ---------------- auditoría encadenada ----------------
 def test_auditoria_cadena_integra(con):
     asientos.registrar(con, "2026-01-02", "a", [Linea("5720", debe=100), Linea("1000", haber=100)])

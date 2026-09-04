@@ -2201,6 +2201,7 @@ def procesar_integracion(slug: str):
 class LoginIn(BaseModel):
     usuario: str
     clave: str
+    codigo_totp: Optional[str] = None
 
 
 class UsuarioIn(BaseModel):
@@ -2243,10 +2244,77 @@ def auth_setup(d: SetupIn):
 def auth_login(d: LoginIn):
     con = db_control()
     try:
-        return seguridad.login(con, d.usuario, d.clave)
+        return seguridad.login(con, d.usuario, d.clave, codigo_totp=d.codigo_totp)
+    except seguridad.ErrorMFARequerido as e:
+        # 'mfa_requerido' va como campo aparte, no adentro de 'detail': el
+        # front (humanizeError) espera que 'detail' sea siempre un string.
+        return JSONResponse({"detail": str(e), "mfa_requerido": True}, status_code=401)
     except seguridad.ErrorSeguridad as e:
         codigo = 429 if "Demasiados intentos" in str(e) else 401
         raise HTTPException(codigo, str(e))
+    finally:
+        con.close()
+
+
+class MFACodigoIn(BaseModel):
+    codigo: str
+
+
+@app.post("/auth/mfa/iniciar", dependencies=[Perm("lectura")])
+def auth_mfa_iniciar(request: Request):
+    """Autoservicio: genera un secreto TOTP nuevo (pendiente de confirmar) y
+    el QR para escanearlo con la app de autenticación."""
+    usr = getattr(request.state, "usuario", None)
+    if usr is None:
+        raise HTTPException(400, "La seguridad de acceso está desactivada")
+    con = db_control()
+    try:
+        return seguridad.mfa_generar_secreto(con, usr["usuario_id"])
+    except seguridad.ErrorSeguridad as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/auth/mfa/confirmar", dependencies=[Perm("lectura")])
+def auth_mfa_confirmar(d: MFACodigoIn, request: Request):
+    usr = getattr(request.state, "usuario", None)
+    if usr is None:
+        raise HTTPException(400, "La seguridad de acceso está desactivada")
+    con = db_control()
+    try:
+        seguridad.mfa_confirmar(con, usr["usuario_id"], d.codigo, actor=usr["usuario"])
+        return {"ok": True}
+    except seguridad.ErrorSeguridad as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/auth/mfa/desactivar", dependencies=[Perm("lectura")])
+def auth_mfa_desactivar(request: Request):
+    """Autoservicio: el propio usuario apaga su segundo factor."""
+    usr = getattr(request.state, "usuario", None)
+    if usr is None:
+        raise HTTPException(400, "La seguridad de acceso está desactivada")
+    con = db_control()
+    try:
+        seguridad.mfa_desactivar(con, usr["usuario_id"], actor=usr["usuario"])
+        return {"ok": True}
+    finally:
+        con.close()
+
+
+@app.put("/usuarios/{usuario_id}/mfa", dependencies=[Perm("*")])
+def usuarios_mfa_forzar(usuario_id: int, request: Request):
+    """Un ADMIN apaga el MFA de otro usuario (recuperación por dispositivo
+    perdido: la persona vuelve a entrar solo con contraseña y puede re-activarlo)."""
+    usr = getattr(request.state, "usuario", None)
+    actor = usr["usuario"] if usr else "sistema"
+    con = db_control()
+    try:
+        seguridad.mfa_desactivar(con, usuario_id, actor=actor)
+        return {"ok": True}
     finally:
         con.close()
 

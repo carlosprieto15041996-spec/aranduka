@@ -2675,24 +2675,44 @@ function renderLogin(msg){
     <form id="lg-form">
       <div class="mark">${MARK}</div>
       <h1>Iniciar sesión</h1>
-      <p>Ingresá con tu usuario del sistema.</p>
+      <p id="lg-sub">Ingresá con tu usuario del sistema.</p>
       <div class="err" id="err" style="${msg?'display:block':''}">${msg||""}</div>
       <label for="lg-user">Usuario</label>
       <input id="lg-user" autocomplete="username" autofocus>
       <label for="lg-pass">Contraseña</label>
       <input id="lg-pass" type="password" autocomplete="current-password">
+      <div id="lg-mfa" style="display:none">
+        <label for="lg-totp">Código de la app de autenticación</label>
+        <input id="lg-totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
+      </div>
       <button class="act" type="submit">Iniciar sesión</button>
     </form>`);
   document.getElementById("lg-form").onsubmit = async (e)=>{
     e.preventDefault();
+    const body = {usuario: document.getElementById("lg-user").value,
+                  clave: document.getElementById("lg-pass").value};
+    const totpEl = document.getElementById("lg-totp");
+    if(totpEl.value) body.codigo_totp = totpEl.value;
     try{
-      const r = await apiJson("/auth/login", {
-        usuario: document.getElementById("lg-user").value,
-        clave: document.getElementById("lg-pass").value});
-      TOKEN = r.token;
+      // fetch crudo (no api()/apiJson()): necesitamos leer 'mfa_requerido' del
+      // cuerpo, que api() no expone (todo 401 con seguridad activa lo trata
+      // como sesión expirada y redirige antes de que lo podamos inspeccionar).
+      const r = await fetch(API + "/auth/login", {method:"POST",
+        headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+      const d = await r.json().catch(()=>({}));
+      if(!r.ok){
+        if(d.mfa_requerido){
+          document.getElementById("lg-mfa").style.display = "block";
+          document.getElementById("lg-sub").textContent =
+            "Ingresá el código de tu app de autenticación.";
+          totpEl.focus();
+        }
+        return showErr(new Error(d.detail || "Usuario o contraseña incorrectos."));
+      }
+      TOKEN = d.token;
       try{ localStorage.setItem("contable_token", TOKEN); sessionStorage.setItem("contable_in","1"); }catch(e){}
       arrancar();
-    }catch(err){ renderLogin("Usuario o contraseña incorrectos."); }
+    }catch(err){ showErr(err); }
   };
 }
 

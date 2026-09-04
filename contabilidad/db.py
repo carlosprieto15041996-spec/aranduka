@@ -436,6 +436,9 @@ _MIGRACIONES = [
     ("empresa", "notas", "TEXT"),
     # cuenta de resultado habitual del tercero (imputación automática de facturas)
     ("tercero", "cuenta_resultado", "TEXT"),
+    # segundo factor de autenticación (TOTP), solo en la base de control
+    ("usuario", "totp_secret", "TEXT"),
+    ("usuario", "totp_activo", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 
