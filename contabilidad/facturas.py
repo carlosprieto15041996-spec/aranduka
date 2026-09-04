@@ -186,7 +186,7 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
               condicion: str = "CONTADO", cuenta: str | None = None,
               pagar_inmediato: bool | None = None, cuenta_tesoreria: str = "5720",
               emitir_de: bool = False, origen: str = "MANUAL", imagen: str | None = None,
-              usuario: str = "sistema") -> int:
+              usuario: str = "sistema", commit: bool = True) -> int:
     tipo = tipo.upper()
     if tipo not in ("COMPRA", "VENTA"):
         raise ErrorFactura(f"Tipo inválido: {tipo}")
@@ -279,12 +279,15 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
             con.execute("UPDATE factura SET de_id = ? WHERE id = ?", (de_id, factura_id))
 
         auditar(con, "registrar", "factura", factura_id, f"{tipo} {numero} {tot['total']}", usuario)
-        con.commit()
+        if commit:
+            con.commit()
     except (asientos.ErrorAsiento, cartera.ErrorCartera) as e:
-        con.rollback()
+        if commit:
+            con.rollback()
         raise ErrorFactura(str(e)) from e
     except Exception:
-        con.rollback()
+        if commit:
+            con.rollback()
         raise
     return factura_id
 
@@ -422,7 +425,8 @@ def reimputar(con: sqlite3.Connection, factura_id: int, cuenta: str,
     con.commit()
 
 
-def eliminar(con: sqlite3.Connection, factura_id: int, usuario: str = "sistema") -> None:
+def eliminar(con: sqlite3.Connection, factura_id: int, usuario: str = "sistema",
+            commit: bool = True) -> None:
     """Borra una factura sin movimientos (sin cobros/pagos ni e-factura) y su asiento."""
     f = con.execute("SELECT * FROM factura WHERE id = ?", (factura_id,)).fetchone()
     if f is None:
@@ -444,21 +448,33 @@ def eliminar(con: sqlite3.Connection, factura_id: int, usuario: str = "sistema")
         con.execute("DELETE FROM movimiento WHERE asiento_id = ?", (aid,))
         con.execute("DELETE FROM asiento WHERE id = ?", (aid,))
     auditar(con, "eliminar", "factura", factura_id, f"{f['tipo']} {f['numero']}", usuario)
-    con.commit()
+    if commit:
+        con.commit()
 
 
 def editar(con: sqlite3.Connection, factura_id: int, *, tercero_id: int, numero: str,
            fecha: str, items: list[Item | dict], timbrado: str | None = None,
            condicion: str = "CONTADO", cuenta: str | None = None,
            emitir_de: bool = False, usuario: str = "sistema") -> int:
-    """Reemplaza una factura sin movimientos: la borra y la vuelve a registrar."""
+    """Reemplaza una factura sin movimientos: la borra y la vuelve a registrar,
+    las dos cosas en UNA sola transacción (si falla el alta, la baja se revierte
+    y la factura original queda intacta; antes, un fallo acá perdía la factura)."""
     f = con.execute("SELECT * FROM factura WHERE id = ?", (factura_id,)).fetchone()
     if f is None:
         raise ErrorFactura(f"Factura {factura_id} no existe")
     _sin_movimientos(con, f)
     tipo, origen, imagen = f["tipo"], f["origen"], f["imagen"]
     cuenta = cuenta or f["cuenta"]
-    eliminar(con, factura_id, usuario=usuario)
-    return registrar(con, tipo, tercero_id, numero, fecha, items, timbrado=timbrado,
-                     condicion=condicion, cuenta=cuenta, emitir_de=emitir_de,
-                     origen=origen, imagen=imagen, usuario=usuario)
+    try:
+        eliminar(con, factura_id, usuario=usuario, commit=False)
+        nuevo_id = registrar(con, tipo, tercero_id, numero, fecha, items, timbrado=timbrado,
+                             condicion=condicion, cuenta=cuenta, emitir_de=emitir_de,
+                             origen=origen, imagen=imagen, usuario=usuario, commit=False)
+        con.commit()
+    except (asientos.ErrorAsiento, cartera.ErrorCartera) as e:
+        con.rollback()
+        raise ErrorFactura(str(e)) from e
+    except Exception:
+        con.rollback()
+        raise
+    return nuevo_id

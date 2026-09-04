@@ -102,6 +102,26 @@ def test_editar_factura_sin_movimientos(con):
     assert con.execute("SELECT COUNT(*) c FROM factura WHERE id=?", (fid,)).fetchone()["c"] == 0
 
 
+def test_editar_falla_no_pierde_la_factura_original(con):
+    """Si el alta de la factura nueva falla, la edición se revierte entera:
+    la factura original queda intacta (antes: se perdía, quedaba borrada)."""
+    from contabilidad import reportes
+    prov = terceros.crear(con, "PROVEEDOR", "Prov B", nif="80098765-4")
+    fid = facturas.registrar(con, "COMPRA", prov, "C1", "2026-02-10",
+                             [Item("Insumo original", 1_100_000, 1, 0.10)], condicion="CREDITO",
+                             cuenta="6000")
+    aid = facturas.obtener(con, fid)["asiento_id"]
+    with pytest.raises(ErrorFactura, match="no existe"):
+        facturas.editar(con, fid, tercero_id=999_999, numero="C1", fecha="2026-02-10",
+                        items=[Item("Insumo nuevo", 2_200_000, 1, 0.10)],
+                        condicion="CREDITO", cuenta="6000")
+    # la factura original sigue ahí, con su asiento, tal cual estaba
+    f = facturas.obtener(con, fid)
+    assert f["total"] == 1_100_000 and f["items"][0]["descripcion"] == "Insumo original"
+    assert con.execute("SELECT COUNT(*) c FROM asiento WHERE id=?", (aid,)).fetchone()["c"] == 1
+    assert reportes.balance_comprobacion(con)["cuadra"]
+
+
 def test_eliminar_factura(con):
     cli = terceros.crear(con, "CLIENTE", "Cliente A")
     fid = facturas.registrar(con, "VENTA", cli, "V9", "2026-02-01",
