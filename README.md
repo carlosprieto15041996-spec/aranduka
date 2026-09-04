@@ -4,6 +4,8 @@
 
 **Localización actual: Paraguay 🇵🇾** — moneda guaraní (Gs, sin decimales), IVA 10%, nómina según IPS (9% obrero / 16,5% patronal) e IRP (Ley 6380/2019). La configuración vive en la tabla `parametro` y está pensada para generalizarse a otros países más adelante.
 
+Este README explica **qué hace** cada módulo, con ejemplos de uso. Para **cómo está armado** el sistema (multiempresa, el traductor SQLite↔PostgreSQL, permisos, OCR, CI/CD), ver [ARCHITECTURE.md](ARCHITECTURE.md); para **qué hacer ante un incidente en producción**, [RUNBOOK.md](RUNBOOK.md).
+
 ## Estado / fases
 
 | Fase | Contenido | Estado |
