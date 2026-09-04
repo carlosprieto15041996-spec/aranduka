@@ -136,6 +136,49 @@
     return "﻿" + lines.join("\r\n");
   }
 
+  /** Formato contable: 0 -> "–" (gris), negativo -> "(1.234)" en rojo, con `dec` decimales. */
+  function formatAccounting(x, dec) {
+    const n = Number(x || 0);
+    if (Math.abs(n) < 0.005) return '<span class="z">–</span>';
+    if (n < 0) return '<span class="neg">(' + formatNumber(-n, dec) + ")</span>";
+    return formatNumber(n, dec);
+  }
+
+  /** <table> a partir de columnas y filas. cols: [{t:"Título", k:"campo", num?, f?:(fila)=>html}]. */
+  function tableHTML(cols, rows) {
+    const th = cols.map(c => '<th class="' + (c.num ? "num" : "") + '">' + c.t + "</th>").join("");
+    const tr = (rows || []).map(r => "<tr>" + cols.map(c =>
+      '<td class="' + (c.num ? "num" : "") + '">' + (c.f ? c.f(r) : (r[c.k] != null ? r[c.k] : "")) + "</td>"
+    ).join("") + "</tr>").join("");
+    return "<table><thead><tr>" + th + "</tr></thead><tbody>" + tr + "</tbody></table>";
+  }
+
+  /** Fila de una cuenta en un reporte: código, nombre e importe contable; clickeable
+   *  (drill-down al mayor) salvo que se le pase `cls` (subtotal/total, ya remarcada). */
+  function filaCtaHTML(cod, nombre, importe, cls, dec) {
+    return '<tr class="' + (cls || "") + " " + (cls ? "" : "click") + '" ' +
+      (cls ? "" : 'data-c="' + (cod || "") + '"') + ">" +
+      "<td>" + (cod || "") + "</td><td>" + nombre + '</td><td class="num">' +
+      formatAccounting(importe, dec) + "</td></tr>";
+  }
+
+  /** Barras horizontales simples (tabla) para una serie [{label, valor}]. Sin datos -> aviso. */
+  function barChartHTML(rows, labelKey, valKey, dec, simbolo) {
+    if (!rows || !rows.length) return '<p class="muted">Sin datos en el período.</p>';
+    const max = Math.max.apply(null, rows.map(r => r[valKey])) || 1;
+    return '<table class="bars"><tbody>' + rows.map(r =>
+      '<tr><td style="width:34%;color:var(--muted)">' + r[labelKey] + "</td>" +
+      '<td style="width:44%"><div class="bar" style="width:' + Math.max(3, 100 * r[valKey] / max) + '%"></div></td>' +
+      '<td class="num" style="width:22%;font-weight:650">' + formatMoney(r[valKey], dec, simbolo) + "</td></tr>"
+    ).join("") + "</tbody></table>";
+  }
+
+  /** Saludo según la hora (acepta una fecha inyectada para tests). */
+  function saludo(fecha) {
+    const h = (fecha || new Date()).getHours();
+    return h < 12 ? "Buenos días" : h < 19 ? "Buenas tardes" : "Buenas noches";
+  }
+
   return {
     buildHeaders,
     normalizeIvaTasa,
@@ -150,5 +193,10 @@
     periodQuery,
     cuentaOptionsHTML,
     cuentaLabel,
+    formatAccounting,
+    tableHTML,
+    filaCtaHTML,
+    barChartHTML,
+    saludo,
   };
 });

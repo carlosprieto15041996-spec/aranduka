@@ -116,3 +116,48 @@ test("cuentaLabel", () => {
   assert.equal(A.cuentaLabel(cuentas, "9999"), "9999");
   assert.equal(A.cuentaLabel(cuentas, ""), "—");
 });
+
+test("formatAccounting: cero gris, negativo entre paréntesis en rojo", () => {
+  assert.equal(A.formatAccounting(0, 0), '<span class="z">–</span>');
+  assert.equal(A.formatAccounting(0.001, 0), '<span class="z">–</span>');   // redondeo a cero
+  assert.equal(A.formatAccounting(1234567, 0), "1.234.567");
+  assert.equal(A.formatAccounting(-1234, 0), '<span class="neg">(1.234)</span>');
+  assert.equal(A.formatAccounting(-1234.5, 2), '<span class="neg">(1.234,50)</span>');
+  assert.equal(A.formatAccounting(null, 0), '<span class="z">–</span>');
+});
+
+test("tableHTML arma thead/tbody con columnas numéricas y render propio", () => {
+  const cols = [{ t: "Código", k: "cod" }, { t: "Debe", k: "debe", num: true },
+                { t: "Doble", num: true, f: r => r.debe * 2 }];
+  const html = A.tableHTML(cols, [{ cod: "1000", debe: 500 }]);
+  assert.ok(html.startsWith("<table><thead><tr>"));
+  assert.ok(html.includes('<th class="">Código</th><th class="num">Debe</th><th class="num">Doble</th>'));
+  assert.ok(html.includes('<td class="">1000</td><td class="num">500</td><td class="num">1000</td>'));
+  assert.equal(A.tableHTML(cols, []), '<table><thead><tr><th class="">Código</th><th class="num">Debe</th>' +
+    '<th class="num">Doble</th></tr></thead><tbody></tbody></table>');
+});
+
+test("filaCtaHTML: clickeable (drill-down) salvo que traiga clase (subtotal/total)", () => {
+  const fila = A.filaCtaHTML("6000", "Mercaderías", -1500, null, 0);
+  assert.ok(fila.includes('class=" click"'));
+  assert.ok(fila.includes('data-c="6000"'));
+  assert.ok(fila.includes('<span class="neg">(1.500)</span>'));
+  const total = A.filaCtaHTML(null, "TOTAL", 3000, "total", 0);
+  assert.ok(total.includes('class="total "'));
+  assert.ok(!total.includes("data-c="));
+});
+
+test("barChartHTML: barras proporcionales al máximo, aviso si no hay datos", () => {
+  assert.equal(A.barChartHTML([], "n", "v"), '<p class="muted">Sin datos en el período.</p>');
+  const html = A.barChartHTML([{ n: "Enero", v: 100 }, { n: "Febrero", v: 50 }], "n", "v", 0, "Gs");
+  assert.ok(html.includes("Enero") && html.includes("Febrero"));
+  assert.ok(html.includes("width:100%"));   // la barra más alta llega al 100%
+  assert.ok(html.includes("width:50%"));
+  assert.ok(html.includes("Gs 100") && html.includes("Gs 50"));
+});
+
+test("saludo según la hora, con fecha inyectada", () => {
+  assert.equal(A.saludo(new Date("2026-09-03T09:00:00")), "Buenos días");
+  assert.equal(A.saludo(new Date("2026-09-03T15:00:00")), "Buenas tardes");
+  assert.equal(A.saludo(new Date("2026-09-03T21:00:00")), "Buenas noches");
+});

@@ -395,12 +395,7 @@ function clrErr(){ const el=document.getElementById("err"); if(el) el.style.disp
 function fmt(x){ return A.formatMoney(x, +CFG.moneda_decimales, CFG.moneda_simbolo); }
 function num(x,d){ return A.formatNumber(x, d==null ? +CFG.moneda_decimales : d); }
 // formato contable: 0 -> "–", negativo -> "(1.234)" en rojo
-function fmtc(x){
-  const n = Number(x||0);
-  if(Math.abs(n) < 0.005) return '<span class="z">–</span>';
-  if(n < 0) return '<span class="neg">('+num(-n)+')</span>';
-  return num(n);
-}
+function fmtc(x){ return A.formatAccounting(x, +CFG.moneda_decimales); }
 function exportCSV(nombre, cols, rows){
   const blob = new Blob([A.toCSV(cols, rows)], {type:"text/csv;charset=utf-8"});
   const a = document.createElement("a");
@@ -521,11 +516,7 @@ async function verComprobante(id){
   bg.onclick = e=>{ if(e.target===bg) bg.remove(); };
   document.body.appendChild(bg);
 }
-function tbl(cols, rows){
-  const th = cols.map(c=>`<th class="${c.num?'num':''}">${c.t}</th>`).join("");
-  const tr = rows.map(r=>"<tr>"+cols.map(c=>`<td class="${c.num?'num':''}">${c.f?c.f(r):r[c.k]??""}</td>`).join("")+"</tr>").join("");
-  return `<table><thead><tr>${th}</tr></thead><tbody>${tr}</tbody></table>`;
-}
+function tbl(cols, rows){ return A.tableHTML(cols, rows); }
 
 /* ---------- confirmación (modal propio; window.confirm no siempre funciona embebido) ---------- */
 function confirmar(msg, textoSi, onSi){
@@ -1313,10 +1304,7 @@ async function route(){
 }
 
 /* ---------------- Inicio ---------------- */
-function saludo(){
-  const h = new Date().getHours();
-  return h < 12 ? "Buenos días" : h < 19 ? "Buenas tardes" : "Buenas noches";
-}
+function saludo(){ return A.saludo(); }
 function irA(id, cb){ current=id; persistTab(); renderNav(); route().then(()=>{ if(cb) setTimeout(cb, 250); }); }
 
 async function viewDashboard(view){
@@ -1378,12 +1366,7 @@ async function viewDashboard(view){
   qk.appendChild(q("📊","Estados financieros","Balance y resultados", ()=>irA("efin"), "#db2777"));
 }
 function barChart(rows, labelKey, valKey){
-  if(!rows.length) return '<p class="muted">Sin datos en el período.</p>';
-  const max = Math.max(...rows.map(r=>r[valKey])) || 1;
-  return `<table class="bars"><tbody>${rows.map(r=>`
-    <tr><td style="width:34%;color:var(--muted)">${r[labelKey]}</td>
-    <td style="width:44%"><div class="bar" style="width:${Math.max(3,100*r[valKey]/max)}%"></div></td>
-    <td class="num" style="width:22%;font-weight:650">${fmt(r[valKey])}</td></tr>`).join("")}</tbody></table>`;
+  return A.barChartHTML(rows, labelKey, valKey, +CFG.moneda_decimales, CFG.moneda_simbolo);
 }
 
 /* ---------------- Facturas ---------------- */
@@ -2637,8 +2620,7 @@ async function viewAuditoria(view){
 
 /* ---------------- Estados financieros ---------------- */
 function filaCta(cod, nombre, importe, cls){
-  return `<tr class="${cls||''} ${cls?'':'click'}" ${cls?'':`data-c="${cod}"`}>
-    <td>${cod||""}</td><td>${nombre}</td><td class="num">${fmtc(importe)}</td></tr>`;
+  return A.filaCtaHTML(cod, nombre, importe, cls, +CFG.moneda_decimales);
 }
 async function viewReportes(view){
   view.innerHTML = `<div class="row">
