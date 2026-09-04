@@ -18,8 +18,9 @@ def control(tmp_path, monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("CONTABILIDAD_DB", str(tmp_path / "control.db"))
     monkeypatch.setattr("contabilidad.db.RAIZ", tmp_path)   # data/empresas/<slug>.db bajo tmp
-    from contabilidad import db as _db
+    from contabilidad import db as _db, ratelimit
     _db._INICIALIZADAS.clear()
+    ratelimit.reiniciar()   # los contadores por IP son globales al proceso: no arrastrar entre tests
     c = conectar()
     inicializar(c)
     yield c

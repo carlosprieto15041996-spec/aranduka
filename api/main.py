@@ -30,7 +30,8 @@ from contabilidad.nomina import ErrorNomina
 from contabilidad.facturacion_electronica import ErrorFE
 from contabilidad.integraciones import ErrorIntegracion
 from contabilidad import (seguridad, backups, cierre, libros_fiscales, liquidaciones,
-                          centros, activos, facturas as facturas_mod, ocr as ocr_mod)
+                          centros, activos, facturas as facturas_mod, ocr as ocr_mod,
+                          ratelimit)
 from contabilidad.cierre import ErrorCierre
 from contabilidad.liquidaciones import ErrorLiquidacion
 from contabilidad.centros import ErrorCentro
@@ -89,6 +90,26 @@ def Perm(permiso: str):
                 403, f"El rol {usr['rol']} no tiene el permiso '{permiso}'")
 
     _dep._aranduka_perm = permiso            # marca para el chequeo de arranque
+    return Depends(_dep)
+
+
+def _ip_cliente(request: Request) -> str:
+    """IP real del que llama. Render (y cualquier proxy delante) manda la IP
+    original en X-Forwarded-For; sin proxy, la de la conexión TCP."""
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.client.host if request.client else "desconocida"
+
+
+def LimiteIP(bucket: str, maximo: int, ventana_seg: float):
+    """Dependencia de FastAPI: como máximo `maximo` solicitudes cada
+    `ventana_seg` segundos por IP, para el endpoint que declare esta
+    dependencia (todas comparten `bucket` entre sí, contadores en memoria del
+    proceso — ver `contabilidad.ratelimit`)."""
+    def _dep(request: Request):
+        if not ratelimit.permitir(bucket, _ip_cliente(request), maximo, ventana_seg):
+            raise HTTPException(429, "Demasiadas solicitudes. Esperá un momento y volvé a intentar.")
     return Depends(_dep)
 
 
@@ -1718,7 +1739,7 @@ def eliminar_factura(factura_id: int):
         con.close()
 
 
-@app.post("/facturas/ocr", dependencies=[Perm("cartera.documento")])
+@app.post("/facturas/ocr", dependencies=[Perm("cartera.documento"), LimiteIP("ocr", 20, 300)])
 async def factura_ocr(archivo: UploadFile = File(...)):
     """Sube la foto de una factura y devuelve un borrador con los datos leídos."""
     FACTURAS_DIR.mkdir(parents=True, exist_ok=True)
@@ -2240,7 +2261,7 @@ def auth_setup(d: SetupIn):
         con.close()
 
 
-@app.post("/auth/login")
+@app.post("/auth/login", dependencies=[LimiteIP("login", 30, 300)])
 def auth_login(d: LoginIn):
     con = db_control()
     try:

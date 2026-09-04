@@ -17,9 +17,10 @@ def cliente(tmp_path, monkeypatch):
     monkeypatch.setenv("ARANDUKA_SEGURIDAD_ACTIVA", "1")
     monkeypatch.setenv("CONTABILIDAD_DB", str(tmp_path / "mfa.db"))
     monkeypatch.delenv("DATABASE_URL", raising=False)
-    from contabilidad import conectar, inicializar, seguridad
+    from contabilidad import conectar, inicializar, seguridad, ratelimit
     from contabilidad import db as _db
     _db._INICIALIZADAS.clear()
+    ratelimit.reiniciar()   # los contadores por IP son globales al proceso: no arrastrar entre tests
     c = conectar(); inicializar(c)
     seguridad.crear_primer_admin(c, "admin", "Jefa", "clave-larga-123")
     seguridad.crear_usuario(c, "cont", "C", "clave-larga-123", rol="CONTADOR", actor="admin")
