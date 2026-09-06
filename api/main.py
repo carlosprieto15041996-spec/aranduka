@@ -476,6 +476,17 @@ def crear_documento(d: DocumentoIn):
         con.close()
 
 
+@app.get("/documentos/{documento_id}", dependencies=[Perm("lectura")])
+def documento_detalle(documento_id: int):
+    con = db()
+    try:
+        return cartera.detalle(con, documento_id)
+    except ErrorCartera as e:
+        raise HTTPException(404, str(e))
+    finally:
+        con.close()
+
+
 @app.post("/documentos/{documento_id}/aplicar", status_code=201, dependencies=[Perm("cartera.aplicar")])
 def aplicar_documento(documento_id: int, a: AplicacionIn):
     con = db()
@@ -498,6 +509,20 @@ def anular_documento(documento_id: int):
     try:
         cartera.anular_documento(con, documento_id)
         return {"ok": True}
+    except ErrorCartera as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/aplicaciones/{aplicacion_id}/anular", status_code=200, dependencies=[Perm("cartera.aplicar")])
+def anular_aplicacion(aplicacion_id: int):
+    """Deshace un cobro/pago cargado por error (revierte su asiento y sus
+    retenciones, y el documento vuelve a quedar pendiente)."""
+    con = db()
+    try:
+        doc_id = cartera.anular_aplicacion(con, aplicacion_id)
+        return {"ok": True, "documento_id": doc_id}
     except ErrorCartera as e:
         raise HTTPException(400, str(e))
     finally:

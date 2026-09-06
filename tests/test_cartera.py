@@ -59,6 +59,65 @@ def test_no_anular_con_aplicaciones(con):
         cartera.anular_documento(con, did)
 
 
+def test_anular_aplicacion_revierte_y_deja_pendiente(con):
+    from contabilidad import reportes
+    cid = terceros.crear(con, "CLIENTE", "Cliente A")
+    did = cartera.registrar_documento(con, cid, "F1", "2026-01-01", 1000.0)
+    apid = cartera.aplicar(con, did, 1000.0, "2026-01-10", medio="banco")
+    asiento_id = con.execute("SELECT asiento_id FROM aplicacion WHERE id=?", (apid,)).fetchone()[0]
+
+    cartera.anular_aplicacion(con, apid, "2026-01-15")
+
+    assert con.execute("SELECT estado FROM documento WHERE id=?", (did,)).fetchone()[0] == "PENDIENTE"
+    assert terceros.saldo(con, cid) == 1000.0                       # vuelve a deber todo
+    assert con.execute("SELECT COUNT(*) FROM aplicacion WHERE id=?", (apid,)).fetchone()[0] == 0
+    assert con.execute("SELECT anulado FROM asiento WHERE id=?", (asiento_id,)).fetchone()[0] == 1
+    assert reportes.balance_comprobacion(con)["cuadra"]
+    # y ahora sí se puede anular el documento entero
+    cartera.anular_documento(con, did)
+
+
+def test_anular_una_de_dos_aplicaciones(con):
+    cid = terceros.crear(con, "CLIENTE", "Cliente A")
+    did = cartera.registrar_documento(con, cid, "F1", "2026-01-01", 1000.0)
+    a1 = cartera.aplicar(con, did, 400.0, "2026-01-10")
+    a2 = cartera.aplicar(con, did, 600.0, "2026-01-20")
+    assert con.execute("SELECT estado FROM documento WHERE id=?", (did,)).fetchone()[0] == "SALDADO"
+
+    cartera.anular_aplicacion(con, a2)
+
+    assert con.execute("SELECT estado FROM documento WHERE id=?", (did,)).fetchone()[0] == "PARCIAL"
+    assert terceros.saldo(con, cid) == 600.0
+    assert con.execute("SELECT COUNT(*) FROM aplicacion WHERE id=?", (a1,)).fetchone()[0] == 1
+    assert con.execute("SELECT COUNT(*) FROM aplicacion WHERE id=?", (a2,)).fetchone()[0] == 0
+
+
+def test_anular_aplicacion_con_retencion(con):
+    from contabilidad import retenciones
+    pid = terceros.crear(con, "PROVEEDOR", "Prov B")
+    did = cartera.registrar_documento(con, pid, "C1", "2026-01-10", 1_000_000.0)
+    apid = cartera.aplicar(con, did, 1_000_000.0, "2026-01-20", medio="banco",
+                           retencion_iva=100_000.0, ret_numero="R-1")
+    rid = retenciones.listar(con)[0]["id"]
+
+    cartera.anular_aplicacion(con, apid)
+
+    assert con.execute("SELECT estado FROM retencion WHERE id=?", (rid,)).fetchone()[0] == "ANULADA"
+    assert con.execute("SELECT estado FROM documento WHERE id=?", (did,)).fetchone()[0] == "PENDIENTE"
+
+
+def test_detalle_lista_aplicaciones(con):
+    cid = terceros.crear(con, "CLIENTE", "Cliente A")
+    did = cartera.registrar_documento(con, cid, "F1", "2026-01-01", 1000.0)
+    cartera.aplicar(con, did, 300.0, "2026-01-10")
+    d = cartera.detalle(con, did)
+    assert d["numero"] == "F1" and d["tercero"] == "Cliente A"
+    assert d["aplicado"] == 300.0 and d["pendiente"] == 700.0
+    assert len(d["aplicaciones"]) == 1 and d["aplicaciones"][0]["importe"] == 300.0
+    with pytest.raises(ErrorCartera):
+        cartera.anular_aplicacion(con, 999_999)
+
+
 def test_factura_venta_genera_asiento(con):
     cid = terceros.crear(con, "CLIENTE", "Cliente A")
     did = cartera.registrar_documento(con, cid, "F1", "2026-01-15", 1210.0, iva=210.0)

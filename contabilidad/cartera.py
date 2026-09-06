@@ -227,6 +227,65 @@ def aplicar(con: sqlite3.Connection, documento_id: int, importe: float, fecha: s
     return aplicacion_id
 
 
+def anular_aplicacion(con: sqlite3.Connection, aplicacion_id: int,
+                      fecha_anulacion: str | None = None, usuario: str = "sistema",
+                      *, commit: bool = True) -> int:
+    """Revierte un cobro/pago ya aplicado: anula su asiento (si lo generó el
+    sistema), da de baja las retenciones que se cargaron junto con él, borra la
+    aplicación y recalcula el estado del documento. Devuelve el `documento_id`.
+
+    Es la vía para deshacer una aplicación cargada por error (monto, fecha o
+    documento equivocado); antes había que tocar la base a mano. El documento
+    vuelve a PENDIENTE/PARCIAL según lo que quede aplicado.
+    """
+    a = con.execute("SELECT * FROM aplicacion WHERE id = ?", (aplicacion_id,)).fetchone()
+    if a is None:
+        raise ErrorCartera(f"La aplicación {aplicacion_id} no existe")
+    d = con.execute("SELECT * FROM documento WHERE id = ?", (a["documento_id"],)).fetchone()
+    fecha_anulacion = fecha_anulacion or date.today().isoformat()
+    try:
+        # Las retenciones cargadas con este cobro/pago comparten SU asiento
+        # (asiento_auto=0): se marcan anuladas y se les suelta el FK a la
+        # aplicación (que se borra abajo) — el asiento lo revierte el paso
+        # siguiente. La fila queda para el historial.
+        for r in con.execute(
+                "SELECT id FROM retencion WHERE aplicacion_id = ? AND estado = 'REGISTRADA'",
+                (aplicacion_id,)).fetchall():
+            con.execute(
+                "UPDATE retencion SET estado = 'ANULADA', aplicacion_id = NULL WHERE id = ?",
+                (r["id"],))
+            auditar(con, "anular", "retencion", r["id"],
+                    f"por anular aplicación {aplicacion_id}", usuario)
+
+        if a["asiento_auto"] and a["asiento_id"]:
+            asientos.anular(con, a["asiento_id"], fecha_anulacion, usuario=usuario, commit=False)
+
+        con.execute("DELETE FROM aplicacion WHERE id = ?", (aplicacion_id,))
+
+        aplicado = con.execute(
+            "SELECT COALESCE(SUM(importe), 0) AS s FROM aplicacion WHERE documento_id = ?",
+            (a["documento_id"],)).fetchone()["s"]
+        if d["estado"] != "ANULADO":
+            nuevo = ("PENDIENTE" if aplicado <= 0.005
+                     else "SALDADO" if aplicado >= d["importe"] - 0.005
+                     else "PARCIAL")
+            con.execute("UPDATE documento SET estado = ? WHERE id = ?",
+                        (nuevo, a["documento_id"]))
+        auditar(con, "anular_aplicacion", "documento", a["documento_id"],
+                f"aplicación {aplicacion_id} ({a['importe']})", usuario)
+        if commit:
+            con.commit()
+    except asientos.ErrorAsiento as e:
+        if commit:
+            con.rollback()
+        raise ErrorCartera(f"No se pudo anular el asiento del cobro/pago: {e}") from e
+    except Exception:
+        if commit:
+            con.rollback()
+        raise
+    return a["documento_id"]
+
+
 def anular_documento(con: sqlite3.Connection, documento_id: int,
                      fecha_anulacion: str | None = None, usuario: str = "sistema") -> None:
     d, _ = _pendiente(con, documento_id)
@@ -240,6 +299,24 @@ def anular_documento(con: sqlite3.Connection, documento_id: int,
     con.execute("UPDATE documento SET estado = 'ANULADO' WHERE id = ?", (documento_id,))
     auditar(con, "anular", "documento", documento_id, d["numero"], usuario)
     con.commit()
+
+
+def detalle(con: sqlite3.Connection, documento_id: int) -> dict:
+    """El documento + sus cobros/pagos aplicados (con id, para poder anular uno)."""
+    d = con.execute(
+        "SELECT d.*, t.nombre AS tercero FROM documento d "
+        "JOIN tercero t ON t.id = d.tercero_id WHERE d.id = ?", (documento_id,)).fetchone()
+    if d is None:
+        raise ErrorCartera(f"Documento {documento_id} no existe")
+    aplic = [dict(r) for r in con.execute(
+        "SELECT id, fecha, importe, medio, nota, asiento_id, asiento_auto "
+        "FROM aplicacion WHERE documento_id = ? ORDER BY fecha, id", (documento_id,))]
+    aplicado = round(sum(a["importe"] for a in aplic), 2)
+    r = dict(d)
+    r["aplicaciones"] = aplic
+    r["aplicado"] = aplicado
+    r["pendiente"] = round(d["importe"] - aplicado, 2)
+    return r
 
 
 def pendientes(con: sqlite3.Connection, sentido: str | None = None,

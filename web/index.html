@@ -846,6 +846,52 @@ function panelSeguridad(){
   pintar();
 }
 
+/* ---------- detalle de un documento de cartera + anular un cobro/pago ---------- */
+function panelDocumento(id, onChange){
+  const bg = el(`<div class="modal-bg"><div class="modal" style="max-width:560px"></div></div>`);
+  const car = bg.querySelector(".modal");
+  document.body.appendChild(bg);
+  function cerrar(){ bg.remove(); document.removeEventListener("keydown", onEsc); if(onChange) onChange(); }
+  function onEsc(e){ if(e.key === "Escape") cerrar(); }
+  document.addEventListener("keydown", onEsc);
+  bg.onclick = (e)=>{ if(e.target === bg) cerrar(); };
+
+  async function pintar(){
+    car.innerHTML = `<div class="hdr"><h2 style="margin:0">Documento</h2><button class="cierra">×</button></div>
+      <p class="muted">Cargando…</p>`;
+    car.querySelector(".cierra").onclick = cerrar;
+    let d;
+    try{ d = await api("/documentos/"+id); }
+    catch(e){ car.querySelector("p").textContent = A.humanizeError(e); return; }
+    const badge = {PENDIENTE:"mut", PARCIAL:"warn", SALDADO:"ok", ANULADO:"bad"}[d.estado] || "mut";
+    const aplic = d.aplicaciones || [];
+    car.innerHTML = `
+      <div class="hdr"><h2 style="margin:0">${d.sentido==="COBRAR"?"Por cobrar":"Por pagar"} · ${d.numero}</h2><button class="cierra">×</button></div>
+      <p style="margin:0 0 4px"><span class="badge ${badge}">${d.estado}</span> · ${d.tercero}</p>
+      <p style="margin:0 0 14px;color:var(--muted);font-size:13px">Total ${fmt(d.importe)} · aplicado ${fmt(d.aplicado)} · pendiente ${fmt(d.pendiente)}</p>
+      <div class="err" id="pd-err"></div>
+      <h3 style="margin:0 0 6px">Cobros / pagos aplicados (${aplic.length})</h3>
+      ${aplic.length ? tbl([
+        {t:"Fecha",k:"fecha"},
+        {t:"Importe",num:1,f:a=>num(a.importe)},
+        {t:"Medio",f:a=>a.medio||"—"},
+        {t:"Nota",f:a=>a.nota||""},
+        {t:"",f:a=>`<button class="gh" data-anular="${a.id}">anular</button>`},
+      ], aplic) : '<p class="muted">Sin cobros/pagos. Nada para anular.</p>'}`;
+    car.querySelector(".cierra").onclick = cerrar;
+    car.querySelectorAll("[data-anular]").forEach(b=>b.onclick=()=>{
+      confirmar(
+        "Vas a anular este cobro/pago. Se revierte su asiento y el documento vuelve a quedar pendiente por ese importe. ¿Confirmás?",
+        "Anular el cobro/pago",
+        async ()=>{
+          try{ await apiJson(`/aplicaciones/${b.dataset.anular}/anular`, {}); bustCache(); pintar(); }
+          catch(e){ const el2=car.querySelector("#pd-err"); el2.textContent=A.humanizeError(e); el2.style.display="block"; }
+        });
+    });
+  }
+  pintar();
+}
+
 /* ---------------- multiempresa ---------------- */
 let EMP_NOMBRE = null;
 async function pantallaEmpresas(msg, editar){
@@ -1936,7 +1982,8 @@ async function viewCartera(view){
     const [pend, aging] = await Promise.all([
       api("/cartera/pendientes?sentido="+s), api("/cartera/aging?sentido="+s)]);
     document.getElementById("cx").innerHTML = `
-      <div class="panel"><h2>Documentos pendientes (${s})</h2>` + tbl(
+      <div class="panel"><h2>Documentos pendientes (${s})</h2>
+        <p class="muted" style="margin:-4px 0 8px;font-size:12px">Clic en una fila para ver sus cobros/pagos y anular uno cargado por error.</p>` + tbl(
         [{t:"Documento",k:"numero"},{t:"Tercero",k:"tercero"},{t:"Vence",k:"vencimiento"},
          {t:"Pendiente",num:1,f:r=>num(r.pendiente)},
          {t:"Días",num:1,f:r=>`<span class="${r.dias_vencido>0?'bad':'muted'}">${r.dias_vencido}</span>`}], pend) + `</div>
@@ -1945,6 +1992,10 @@ async function viewCartera(view){
          {t:"1-30",num:1,f:r=>num(r["1-30"])},{t:"31-60",num:1,f:r=>num(r["31-60"])},
          {t:"61-90",num:1,f:r=>num(r["61-90"])},{t:"+90",num:1,f:r=>num(r["+90"])},
          {t:"Total",num:1,f:r=>num(r.total)}], aging.filas) + `</div>`;
+    document.querySelectorAll("#cx .panel:first-child tbody tr").forEach((tr,i)=>{
+      tr.classList.add("click");
+      tr.onclick = ()=>panelDocumento(pend[i].id, ()=>load(s));
+    });
   };
   view.querySelectorAll("button[data-s]").forEach(b=>b.onclick=()=>load(b.dataset.s));
   load("COBRAR");
