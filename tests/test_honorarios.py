@@ -1,33 +1,14 @@
-"""Honorarios del estudio: plan mensual, generación y cobro."""
-import os
+"""Honorarios del estudio: plan mensual, generación y cobro.
+
+Usa el fixture `control` compartido de conftest.py (con bases por empresa
+reales en el leg de PostgreSQL).
+"""
 import sys
 from pathlib import Path
-
-import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from contabilidad import honorarios, empresas
-from contabilidad.db import conectar, inicializar
-
-# empresas.crear() siembra una base por empresa (RAIZ en tmp_path, SQLite);
-# en PostgreSQL cada una viviría en una base `_e_<slug>` real, que esta
-# fixture no arma — se skippea en vez de fingir que corrió sobre Postgres
-# (ver el mismo comentario en test_empresas.py).
-_PG = os.environ.get("ARANDUKA_TEST_PG") == "1" and os.environ.get("DATABASE_URL")
-pytestmark = pytest.mark.skipif(bool(_PG), reason="usa una base SQLite por empresa (RAIZ en tmp_path)")
-
-
-@pytest.fixture
-def control(tmp_path, monkeypatch):
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    monkeypatch.setenv("CONTABILIDAD_DB", str(tmp_path / "control.db"))
-    monkeypatch.setattr("contabilidad.db.RAIZ", tmp_path)
-    from contabilidad import db as _db
-    _db._INICIALIZADAS.clear()
-    c = conectar(); inicializar(c)
-    yield c
-    c.close()
 
 
 def test_plan_y_generacion(control):

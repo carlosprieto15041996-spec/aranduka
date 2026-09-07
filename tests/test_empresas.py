@@ -1,5 +1,8 @@
-"""Directorio multiempresa: crear clientes, cada uno con su base aislada."""
-import os
+"""Directorio multiempresa: crear clientes, cada uno con su base aislada.
+
+Usa el fixture `control` compartido de conftest.py: en el leg de PostgreSQL
+crea y borra las bases `<base>_e_<slug>` reales por cada test.
+"""
 import sys
 from pathlib import Path
 
@@ -10,29 +13,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from contabilidad import empresas, config, asientos, reportes
 from contabilidad.asientos import Linea
 from contabilidad.db import conectar, conectar_empresa, inicializar, slugificar
-
-# La fixture usa un archivo SQLite por empresa (RAIZ apunta a tmp_path); en
-# PostgreSQL cada empresa vive en una base `_e_<slug>` real (createdb/dropdb),
-# que este archivo no arma — se skippea en vez de fingir que corrió sobre
-# Postgres (antes corría igual, forzando SQLite con delenv(DATABASE_URL), y
-# CI lo reportaba como parte del leg de PostgreSQL sin haberlo tocado nunca).
-_PG = os.environ.get("ARANDUKA_TEST_PG") == "1" and os.environ.get("DATABASE_URL")
-pytestmark = pytest.mark.skipif(bool(_PG), reason="usa una base SQLite por empresa (RAIZ en tmp_path)")
-
-
-@pytest.fixture
-def control(tmp_path, monkeypatch):
-    """Base de control aislada + carpeta de bases de empresa dentro de tmp."""
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    monkeypatch.setenv("CONTABILIDAD_DB", str(tmp_path / "control.db"))
-    monkeypatch.setattr("contabilidad.db.RAIZ", tmp_path)   # data/empresas/<slug>.db bajo tmp
-    from contabilidad import db as _db, ratelimit
-    _db._INICIALIZADAS.clear()
-    ratelimit.reiniciar()   # los contadores por IP son globales al proceso: no arrastrar entre tests
-    c = conectar()
-    inicializar(c)
-    yield c
-    c.close()
 
 
 def test_slugificar():
@@ -326,10 +306,26 @@ def test_notificaciones_email(control):
 
 
 def test_eliminar_borra_la_base(control):
+    """`eliminar()` borra el almacenamiento de la empresa: un archivo .db en
+    SQLite, una base `_e_<slug>` en PostgreSQL."""
     import contabilidad.db as _db
     e = empresas.crear(control, "Temporal")
-    archivo = _db.RAIZ / "data" / "empresas" / f"{e['slug']}.db"
-    assert archivo.exists()
-    empresas.eliminar(control, e["slug"])
+    slug = e["slug"]
+
+    def base_existe():
+        dsn = _db.url_postgres()
+        if not dsn:
+            return (_db.RAIZ / "data" / "empresas" / f"{slug}.db").exists()
+        import psycopg
+        adm = psycopg.connect(_db._dsn_con_db(dsn, "postgres"), autocommit=True)
+        try:
+            return adm.execute(
+                "SELECT 1 FROM pg_database WHERE datname = %s",
+                (f"{_db._nombre_db(dsn)}_e_{slug}",)).fetchone() is not None
+        finally:
+            adm.close()
+
+    assert base_existe()
+    empresas.eliminar(control, slug)
     assert empresas.listar(control) == []
-    assert not archivo.exists()
+    assert not base_existe()

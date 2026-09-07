@@ -85,12 +85,18 @@ en `db.py`) antes de ejecutarla:
 
 **Consecuencia práctica:** si escribís SQL nuevo en cualquier módulo de
 `contabilidad/`, tiene que seguir usando la sintaxis SQLite de arriba — el
-traductor no entiende SQL arbitrario, solo estos patrones puntuales. El juego
-de pruebas corre **contra los dos motores** (`tests/test_db_portabilidad.py`,
-`tests/test_migracion.py`, y el job `test` de CI con un servicio PostgreSQL)
-precisamente porque este traductor es manual, no una capa como SQLAlchemy —
-es la razón por la que un cambio de esquema o una consulta nueva pueden andar
-en SQLite y romperse solo en Postgres si no se corren las dos pruebas.
+traductor no entiende SQL arbitrario, solo estos patrones puntuales. **Casi
+todo el juego de pruebas corre contra los dos motores** — el job `test` de CI
+hace `pytest` dos veces, una en SQLite y otra con un servicio PostgreSQL
+(`ARANDUKA_TEST_PG=1`), y las fixtures compartidas (`con`, `control` en
+`tests/conftest.py`) se adaptan: en Postgres cada test hace `DROP SCHEMA
+public CASCADE` y, para los tests multiempresa, crea y borra las bases
+`<base>_e_<slug>` reales. Esto importa porque el traductor es manual, no una
+capa como SQLAlchemy: un cambio de esquema o una consulta nueva pueden andar
+en SQLite y romperse solo en Postgres (pasó dos veces en 2026-09 —
+`SUBSTR(x,-7)` y `LIKE` case-sensitive). Si agregás un archivo de tests con
+su propia fixture, hacela consciente de `ARANDUKA_TEST_PG` o el leg de
+Postgres corre en SQLite en silencio y CI miente sobre la cobertura.
 
 **Migraciones incrementales:** `db._MIGRACIONES` es una lista de
 `(tabla, columna, tipo)`; `inicializar()` la corre en cada arranque y agrega
@@ -245,10 +251,5 @@ Puntos que no son obvios mirando un workflow suelto:
   contra casos reales aceptados por la DNIT: necesita que un contador
   matriculado los revise contra presentaciones reales, no es verificable
   solo con pruebas automatizadas.
-- `test_empresas.py` / `test_honorarios.py` no corren contra PostgreSQL en
-  CI (siembran una base SQLite por empresa vía `db.RAIZ` en tmp_path; el
-  equivalente en Postgres — una base `_e_<slug>` real por test, con su
-  limpieza — es una tarea aparte). Están marcados con `skipif` explícito
-  para que la brecha se vea en vez de esconderse.
 - Ver también RUNBOOK.md §"Decisiones pendientes del dueño del sistema"
   (Sentry, Render Starter, backup cifrado fuera de GitHub, 2ª vía de OCR).
