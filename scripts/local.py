@@ -119,9 +119,27 @@ def arrancar() -> int:
     return 0
 
 
+def _copia_de_seguridad() -> None:
+    """Copia comprimida y verificada de la base, con el venv. Silenciosa si algo
+    falla (no queremos que un backup roto trabe el apagado)."""
+    db_env = os.environ.get("CONTABILIDAD_DB")
+    db = Path(db_env) if db_env else RAIZ / "data" / "contabilidad.db"
+    if not VENV_PY.exists() or not db.exists():
+        return
+    try:
+        r = subprocess.run([str(VENV_PY), "-m", "scripts.backup_programado"],
+                           cwd=str(RAIZ), capture_output=True, text=True, timeout=60)
+        if r.returncode == 0:
+            print("  Copia de seguridad guardada en  data" + os.sep + "backups" + os.sep)
+    except Exception:
+        pass
+
+
 def apagar() -> int:
     corriendo = _puerto_ocupado() or PIDFILE.exists()
-    if _matar_servidor() or corriendo:
+    matado = _matar_servidor()
+    if matado or corriendo:
+        _copia_de_seguridad()
         print("  Aranduka apagado. Los datos quedan en  data" + os.sep + "contabilidad.db")
     else:
         print("  Aranduka no estaba corriendo.")
