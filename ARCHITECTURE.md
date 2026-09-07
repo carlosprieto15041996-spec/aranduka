@@ -245,5 +245,10 @@ Puntos que no son obvios mirando un workflow suelto:
   contra casos reales aceptados por la DNIT: necesita que un contador
   matriculado los revise contra presentaciones reales, no es verificable
   solo con pruebas automatizadas.
-- La UI de autoservicio para activar MFA (hoy solo existen los endpoints,
-  sin pantalla que muestre el QR) queda pendiente.
+- `test_empresas.py` / `test_honorarios.py` no corren contra PostgreSQL en
+  CI (siembran una base SQLite por empresa vía `db.RAIZ` en tmp_path; el
+  equivalente en Postgres — una base `_e_<slug>` real por test, con su
+  limpieza — es una tarea aparte). Están marcados con `skipif` explícito
+  para que la brecha se vea en vez de esconderse.
+- Ver también RUNBOOK.md §"Decisiones pendientes del dueño del sistema"
+  (Sentry, Render Starter, backup cifrado fuera de GitHub, 2ª vía de OCR).
