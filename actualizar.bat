@@ -1,20 +1,18 @@
 @echo off
 chcp 65001 >nul
-title Aranduka - actualizar a la última versión
+title Aranduka - actualizar
 cd /d "%~dp0"
-echo   Bajando la última versión de Aranduka...
-git pull
-if errorlevel 1 (
-  echo   [ERROR] No se pudo actualizar. Reviso si git está instalado y hay internet.
-  pause
-  exit /b 1
-)
+
+where git >nul 2>nul
+if errorlevel 1 goto singit
+
+python -m scripts.local actualizar
+ping -n 4 127.0.0.1 >nul
+exit /b 0
+
+:singit
 echo.
-echo   Reconstruyendo y reiniciando...
-docker compose up -d --build
-echo.
-echo   Listo. Versión actualizada.
-timeout /t 2 >nul
-curl -s http://localhost:8000/version
+echo   [ERROR] Falta Git.  Instalalo desde  https://git-scm.com/download/win
 echo.
 pause
+exit /b 1

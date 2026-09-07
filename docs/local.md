@@ -1,46 +1,68 @@
 # Aranduka en una computadora del estudio
 
-Corré Aranduka en una PC local, conectada a la **misma base de datos que
-producción** (Neon). Sirve para tenerlo rápido en el estudio y como respaldo si
-Render se cae.
+Correr Aranduka en una PC, con su propia base de datos, **sin Docker y sin
+depender de internet** (salvo la primera instalación).
 
 ## Una sola vez
 
-1. Instalá **Docker Desktop**: <https://www.docker.com/products/docker-desktop/>
-   (abrilo y esperá a que diga *running*).
-2. Instalá **Git**: <https://git-scm.com/download/win>
-3. Cloná el proyecto (o copiá la carpeta) y entrá a ella.
-4. Para usar la misma base que producción: copiá `.env.ejemplo` como `.env` y pegá
-   en `DATABASE_URL` la connection string de Neon
-   (Render → servicio → *Environment* → `DATABASE_URL`, o el panel de Neon).
-   - Si **no** creás el `.env`, la copia local usa su propia base SQLite separada.
+1. **Instalar Python** — <https://www.python.org/downloads/>
+   En el instalador, **tildá "Add python.exe to PATH"** antes de *Install Now*.
+2. **Copiar la carpeta del proyecto** a la PC (o clonarla con Git si vas a usar
+   `actualizar.bat`).
+3. Doble clic en **`arrancar.bat`**. La primera vez arma el entorno y baja los
+   componentes — tarda ~2 minutos y necesita internet **una sola vez**. Cuando
+   termina, abre el navegador solo.
+
+De ahí en más ya no hace falta internet para usarlo.
 
 ## Uso diario
 
 | Acción | Archivo (doble clic) |
 |---|---|
-| Arrancar el servidor | `arrancar.bat` |
-| Apagarlo | `apagar.bat` |
-| Actualizar a la última versión | `actualizar.bat` |
+| Arrancar | `arrancar.bat` — abre el navegador en `http://localhost:8000/ui/` |
+| Apagar | `apagar.bat` |
+| Actualizar a la última versión | `actualizar.bat` (necesita Git + internet) |
 
-Con el servidor arriba:
+- Los datos viven en **`data\contabilidad.db`** (un solo archivo).
+- El servidor corre en una ventana minimizada llamada *"Aranduka (no cerrar…)"*.
+  Cerrar esa ventana también lo apaga.
 
-- En esa PC: <http://localhost:8000/ui/>
-- Desde otra PC del estudio: `http://<ip-de-esa-pc>:8000/ui/`
-  (`arrancar.bat` te muestra la IP).
+## Copias de seguridad
 
-## Reglas para que no se pise con producción
+El archivo `data\contabilidad.db` **es** toda tu contabilidad — copialo a un
+pendrive o a la nube cada tanto.
 
-- **La base es una sola (Neon).** Cargues desde donde cargues, los datos son los
-  mismos. No hay que sincronizar nada.
-- **Los emails de vencimientos los manda solo Render.** La copia local arranca con
-  `ARANDUKA_CRON_TOKEN` vacío justamente para no mandar duplicados.
-- **Mantené la versión al día** con `actualizar.bat` cuando haya cambios
-  (Render se actualiza solo con cada push).
+Para una copia automática comprimida y verificada (conserva las 30 últimas en
+`data\backups\`), programá esto una vez en el **Programador de tareas de
+Windows** (diario, 23:00):
 
-## Acceso desde afuera del estudio (opcional)
+- Programa: `pythonw`
+- Argumentos: `-m scripts.backup_programado`
+- Iniciar en: la carpeta del proyecto
 
-Para entrar desde el celular o desde casa sin abrir puertos del router, usá
-**Cloudflare Tunnel** (gratis): instala `cloudflared`, `cloudflared tunnel --url
-http://localhost:8000` y te da una URL `https://…` temporal; para una URL fija se
-configura un túnel con nombre. (Pedir ayuda para esto la primera vez.)
+## Varias PCs del estudio contra esta
+
+Por defecto Aranduka escucha **solo en esta PC** (no se ve desde la red). Para
+que entren otras computadoras del estudio:
+
+1. Antes de `arrancar.bat`, definí la variable `ARANDUKA_HOST=0.0.0.0`
+   (Panel de control → *Editar variables de entorno* → nueva variable de
+   usuario), o creá un `.bat` propio que haga `set ARANDUKA_HOST=0.0.0.0` y
+   después llame a `arrancar.bat`.
+2. **Activá el login**: entrá a *Usuarios y accesos* y creá el usuario
+   administrador. Con varias PCs, dejar el sistema sin login expone toda la
+   contabilidad a cualquiera en la red.
+3. Permití el puerto 8000 en el Firewall de Windows la primera vez que lo pida.
+4. Desde las otras PCs: `http://<ip-de-esta-pc>:8000/ui/` (la IP la muestra
+   `arrancar.bat` cuando `ARANDUKA_HOST` no es 127.0.0.1).
+
+## Si algo falla
+
+- **"No se encuentra Python"** → instalalo y acordate de tildar *Add to PATH*.
+- **"El puerto 8000 está ocupado"** → tenés otro programa usándolo (a veces
+  Docker Desktop). Cerralo. Si antes usabas Aranduka con Docker, abrí una
+  consola en la carpeta y escribí `docker compose down`.
+- **La primera instalación falla** → suele ser la conexión. Volvé a abrir
+  `arrancar.bat`; retoma desde donde quedó.
+- **Querés empezar de cero** → borrá la carpeta `.venv` (se rehace sola en el
+  próximo arranque). Para borrar los datos, borrá `data\contabilidad.db`.
