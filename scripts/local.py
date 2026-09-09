@@ -27,6 +27,24 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parent.parent
 VENV = RAIZ / ".venv"
 PIDFILE = RAIZ / "data" / ".servidor.pid"
+
+
+def _cargar_env() -> None:
+    """Lee un `.env` de la carpeta del proyecto (CLAVE=valor por línea, `#` para
+    comentarios). Una variable de entorno real tiene prioridad. Mismo formato que
+    el que lee el servidor en scripts/local_run.py."""
+    f = RAIZ / ".env"
+    if not f.exists():
+        return
+    # utf-8-sig: tolera el BOM que agregan el Bloc de notas y PowerShell.
+    for linea in f.read_text(encoding="utf-8-sig").splitlines():
+        linea = linea.strip()
+        if linea and not linea.startswith("#") and "=" in linea:
+            k, _, v = linea.partition("=")
+            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+_cargar_env()
 PORT = int(os.environ.get("ARANDUKA_PORT", "8000"))
 HOST = os.environ.get("ARANDUKA_HOST", "127.0.0.1")
 _WIN = os.name == "nt"
@@ -147,6 +165,12 @@ def apagar() -> int:
 
 
 def actualizar() -> int:
+    if not (RAIZ / ".git").exists():
+        print("  [ERROR] Esta carpeta no es un clon de Git, asi que no se puede")
+        print("  actualizar sola. Opciones:")
+        print("    - Volve a bajar la ultima version con:  git clone <url> ...")
+        print("    - O pedile a quien te paso Aranduka la carpeta nueva.")
+        return 1
     apagar()
     print("\n  Bajando la ultima version...")
     if subprocess.run(["git", "pull"], cwd=str(RAIZ)).returncode != 0:

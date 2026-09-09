@@ -16,7 +16,22 @@ RAIZ = Path(__file__).resolve().parent.parent
 PID = RAIZ / "data" / ".servidor.pid"
 
 
+def _cargar_env() -> None:
+    """Lee un `.env` de la carpeta del proyecto (si existe). Formato: CLAVE=valor
+    por línea, `#` para comentarios. Una variable de entorno real tiene prioridad."""
+    f = RAIZ / ".env"
+    if not f.exists():
+        return
+    # utf-8-sig: tolera el BOM que agregan el Bloc de notas y PowerShell.
+    for linea in f.read_text(encoding="utf-8-sig").splitlines():
+        linea = linea.strip()
+        if linea and not linea.startswith("#") and "=" in linea:
+            k, _, v = linea.partition("=")
+            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
 def main() -> int:
+    _cargar_env()
     host = os.environ.get("ARANDUKA_HOST", "127.0.0.1")
     port = int(os.environ.get("ARANDUKA_PORT", "8000"))
 
