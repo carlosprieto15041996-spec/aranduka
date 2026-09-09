@@ -2275,16 +2275,14 @@ async function viewFiscal(view){
       ])+
       (f.retenciones_iva_practicadas?`<p class="muted" style="margin-top:10px">Retenciones de IVA <b>practicadas</b> este período: ${fmt(f.retenciones_iva_practicadas)} — se ingresan a la SET por separado (formulario de agente de retención).</p>`:"")+
       `</div>`;})():""}
-    <div class="panel"><h2><span>Hechauka · agentes de información · ${periodo}</span>
-      <span class="tools">
-        <button class="gh" onclick="descargarUrl('/hechauka/${periodo}/paquete.zip','hechauka_${periodo}.zip')">⬇ Paquete Hechauka (ZIP)</button>
-        <button class="gh" onclick="descargarUrl('/hechauka/${periodo}/ventas/archivo','hechauka_221_ventas_${periodo}.txt')">F221 Ventas .txt</button>
-        <button class="gh" onclick="descargarUrl('/hechauka/${periodo}/compras/archivo','hechauka_211_compras_${periodo}.txt')">F211 Compras .txt</button>
-      </span></h2>
-      <p class="muted">Archivos de texto (tabuladores) para importar al Software Cliente Hechauka de la DNIT: Formulario 211 (Libro de Compras) y Formulario 221 (Libro de Ventas), versión 2. Sin movimiento en el período → sólo el encabezado.</p></div>
     <div class="cards">
-      <div class="card"><div class="label">IVA ${iva.resultado}</div><div class="value">${fmt(iva.saldo)}</div>
-        <div class="sub">Débito ${fmt(iva.debito_fiscal)} − Crédito ${fmt(iva.prorrateo?iva.credito_fiscal_deducible:iva.credito_fiscal)}${iva.prorrateo?' (prorrateado)':''}</div></div>
+      ${(()=>{const f120=decl&&decl.formulario_120;
+        const res = f120 ? f120.resultado : iva.resultado+" (aprox.)";
+        const monto = f120 ? (f120.iva_a_pagar||f120.saldo_a_favor) : iva.saldo;
+        const sub = f120
+          ? `Débito ${fmt(f120.total_debito_fiscal)} − Crédito ${fmt(f120.total_credito_fiscal)}${f120.retenciones_iva_sufridas?' − Ret. '+fmt(f120.retenciones_iva_sufridas):''}`
+          : `Débito ${fmt(iva.debito_fiscal)} − Crédito ${fmt(iva.prorrateo?iva.credito_fiscal_deducible:iva.credito_fiscal)} · RUC sin configurar`;
+        return `<div class="card"><div class="label">IVA ${res}</div><div class="value">${fmt(monto)}</div><div class="sub">${sub}</div></div>`;})()}
       <div class="card"><div class="label">Flujo neto del período</div>
         <div class="value ${flujo.flujo_neto>=0?'ok':'bad'}">${fmt(flujo.flujo_neto)}</div>
         <div class="sub">Saldo final ${fmt(flujo.saldo_final)}</div></div>
@@ -2292,16 +2290,19 @@ async function viewFiscal(view){
         <div class="value" style="font-size:15px">${cierre.cerrado?'<span class="ok">CERRADO</span>':cierre.regularizado?'regularizado':'abierto'}</div>
         <div class="sub">Resultado ${fmt(cierre.resultado)}</div></div>`:""}
     </div>
-    <div class="panel"><h2>Resumen IVA — formulario 120 (${iva.desde} a ${iva.hasta})</h2>` + tbl(
+    ${iva.prorrateo?`<div class="panel"><h2>Prorrateo del crédito de IVA</h2>
+      <p class="muted">Hay <b>ventas exentas</b> este período. Por ley solo es deducible el
+      <b>${(iva.prorrateo.factor*100).toFixed(2)}%</b> del crédito fiscal — unos
+      <b>${fmt(iva.prorrateo.credito_no_deducible)}</b> menos de crédito.
+      El borrador de arriba <b>todavía no aplica este ajuste</b>: hay que hacerlo en Marangatú
+      (la Hoja de Cálculo del Anexo lo calcula) o pedir que se implemente.</p></div>`:""}
+    ${!(decl&&decl.formulario_120)?`<div class="panel"><h2>Resumen IVA — borrador (${iva.desde} a ${iva.hasta})</h2>
+      <p class="muted">La empresa no tiene el RUC configurado, así que no se puede armar el
+      formulario 120 para Marangatú. Este es un cálculo aproximado.</p>` + tbl(
       [{t:"Concepto",k:"c"},{t:"Gravado",num:1,f:r=>num(r.g)},{t:"IVA",num:1,f:r=>num(r.i)}],
       [{c:"Ventas / débito fiscal", g:iva.ventas_gravadas, i:iva.debito_fiscal},
-       ...(iva.ventas.exento?[{c:"Ventas exentas", g:iva.ventas.exento, i:""}]:[]),
        {c:"Compras / crédito fiscal", g:iva.compras_gravadas, i:iva.credito_fiscal},
-       ...(iva.prorrateo?[
-         {c:`Prorrateo del crédito (factor ${(iva.prorrateo.factor*100).toFixed(2)}%)`, g:"", i:-iva.prorrateo.credito_no_deducible},
-         {c:"Crédito fiscal deducible", g:"", i:iva.credito_fiscal_deducible}]:[]),
-       {c:"IVA "+iva.resultado, g:"", i:iva.saldo}]) +
-      (iva.prorrateo?`<p class="muted" style="font-size:12px">Hay ventas exentas: solo es deducible el ${(iva.prorrateo.factor*100).toFixed(2)}% del crédito fiscal (proporción de las ventas gravadas sobre el total).</p>`:"") + `</div>
+       {c:"IVA "+iva.resultado, g:"", i:iva.saldo}]) + `</div>`:""}
     <div class="grid2">
       <div class="panel"><h2>Libro IVA ventas (${ventas.filas.length})</h2>` + tbl(
         [{t:"Fecha",k:"fecha"},{t:"Doc",f:r=>`<span class="badge ${r.doc==='NC'?'bad':r.doc==='ND'?'warn':'mut'}">${r.doc}</span>`},
@@ -2319,7 +2320,7 @@ async function viewFiscal(view){
        ${flujo.cuadra?'<span class="ok">✓</span>':'<span class="bad">descuadre</span>'}</p></div>
     ${CFG.regimen_renta==="irp"?'<div id="irp-panel" class="panel"><h2>IRP anual — formulario 515</h2><p class="muted">Cargando…</p></div>':""}
     ${/^ire_/.test(CFG.regimen_renta||"")?'<div id="ire-panel" class="panel"><h2>IRE anual — formulario 500</h2><p class="muted">Cargando…</p></div>':""}
-    ${CFG.regimen_renta==="resimple"?'<div class="panel"><h2>RESIMPLE</h2><p class="muted">Este cliente tributa por el régimen RESIMPLE (cuota fija mensual). No liquida IRE anual.</p></div>':""}
+    ${CFG.regimen_renta==="resimple"?'<div class="panel"><h2>RESIMPLE</h2><p class="muted">Este cliente tributa por el régimen RESIMPLE: <b>4 cuotas trimestrales</b> según el tramo de ingresos brutos del año anterior (no una cuota fija mensual), y presenta la <b>declaración jurada anual de ingresos brutos, Formulario 502</b> (vto. ~26 de febrero). Aranduka todavía no calcula este régimen — hay que hacerlo a mano en Marangatú.</p></div>':""}
     ${(CFG.regimen_renta==="irp"||/^ire_/.test(CFG.regimen_renta||""))?'<div id="ant-panel" class="panel"><h2>Anticipos</h2><p class="muted">Cargando…</p></div>':""}`;
   if(CFG.regimen_renta==="irp") renderIRP(anio);
   if(/^ire_/.test(CFG.regimen_renta||"")) renderIRE(anio);

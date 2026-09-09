@@ -88,6 +88,11 @@ def test_irp_anual(con):
     # las retenciones mensuales deberían aproximar el impuesto anual
     assert abs(r["saldo"]) < r["impuesto_liquidado"] * 0.1
 
+    # el aguinaldo está exento de IRP: no debe sumar a la renta bruta gravada
+    nomina.calcular_aguinaldo(con, e, 2026, "2026-12-20")
+    r2 = liquidaciones.liquidacion_irp_anual(con, e, 2026)
+    assert r2["renta_bruta_gravada"] == r["renta_bruta_gravada"]
+
 
 def test_irp_contribuyente(con):
     # cliente persona física: registra ingresos y gastos del año
@@ -130,28 +135,43 @@ def test_irp_contribuyente_override(con):
     assert r["es_contribuyente"] is False        # 40M < umbral 80M
 
 
-def test_anticipos_ire(con):
+def _resultado(con, anio, monto):
+    asientos.registrar(con, f"{anio}-05-01", f"venta {anio}",
+                       [asientos.Linea("1000", debe=monto), asientos.Linea("7000", haber=monto)])
+
+
+def test_anticipos_ire_promedio_de_3_anios(con):
+    """RG 123/2022: la base es el promedio del IRE de los 3 ejercicios anteriores."""
     from contabilidad import anticipos
-    # impuesto IRE 2025: resultado 100M * 10% = 10M -> cuota 2.5M
-    asientos.registrar(con, "2025-05-01", "venta 25",
-                       [asientos.Linea("1000", debe=200_000_000), asientos.Linea("7000", haber=200_000_000)])
-    asientos.registrar(con, "2025-07-01", "gasto 25",
-                       [asientos.Linea("6400", debe=100_000_000), asientos.Linea("1000", haber=100_000_000)])
-    p = anticipos.plan(con, 2026, "IRE")
-    assert len(p) == 4 and p[0]["monto"] == 2_500_000
-    assert anticipos.plan(con, 2026, "IRE")[0]["monto"] == 2_500_000   # idempotente
+    for anio in (2024, 2025, 2026):
+        _resultado(con, anio, 400_000_000)          # IRE de cada año = 400M * 10% = 40M
+    # promedio de los 3 = 40M -> cuota = 40M * 25% = 10M
+    p = anticipos.plan(con, 2027, "IRE")
+    assert len(p) == 4 and p[0]["monto"] == 10_000_000
+    assert anticipos.plan(con, 2027, "IRE")[0]["monto"] == 10_000_000   # idempotente
 
-    anticipos.pagar(con, p[0]["id"], "2026-05-14")
-    anticipos.pagar(con, p[1]["id"], "2026-07-14")
-    assert anticipos.pagados_del_anio(con, 2026, "IRE") == 5_000_000
+    anticipos.pagar(con, p[0]["id"], "2027-05-14")
+    anticipos.pagar(con, p[1]["id"], "2027-07-14")
+    assert anticipos.pagados_del_anio(con, 2027, "IRE") == 20_000_000
 
-    # la liquidación anual descuenta los anticipos pagados sin pasarlos a mano
-    asientos.registrar(con, "2026-03-01", "venta 26",
-                       [asientos.Linea("1000", debe=300_000_000), asientos.Linea("7000", haber=300_000_000)])
-    r = liquidaciones.liquidacion_ire(con, 2026)
-    assert r["impuesto_liquidado"] == 30_000_000
-    assert r["creditos"]["anticipos"] == 5_000_000
-    assert r["saldo"] == 25_000_000
+    _resultado(con, 2027, 500_000_000)
+    r = liquidaciones.liquidacion_ire(con, 2027)
+    assert r["impuesto_liquidado"] == 50_000_000
+    assert r["creditos"]["anticipos"] == 20_000_000
+    assert r["saldo"] == 30_000_000
+
+
+def test_anticipos_ire_exento_si_el_promedio_no_supera_el_umbral(con):
+    """RG 123/2022: sin obligación de anticipar si el promedio de 3 años <= Gs 10M."""
+    from contabilidad import anticipos
+    _resultado(con, 2026, 100_000_000)               # IRE 2026 = 10M; 2024/2025 = 0 -> promedio 3.3M
+    p = anticipos.plan(con, 2027, "IRE")
+    assert all(c["monto"] == 0 for c in p)
+
+    # un cliente grande igual: promedio muy por encima del umbral -> anticipa
+    for anio in (2024, 2025):
+        _resultado(con, anio, 600_000_000)
+    assert anticipos.plan(con, 2027, "IRE")[0]["monto"] > 0
 
 
 def test_ire_simple(con):

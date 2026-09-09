@@ -183,10 +183,14 @@ def liquidacion_irp_anual(con: sqlite3.Connection, empleado_id: int, anio: int, 
                           gastos_deducibles: float = 0) -> dict:
     """Estimación de la liquidación anual de IRP (rentas del trabajo)."""
     e = obtener_empleado(con, empleado_id)
+    # solo las nóminas MENSUALES: el aguinaldo (tipo 'AGUINALDO', periodo
+    # 'AAAA-AGUINALDO') está exento de IRP dentro del límite legal y no debe
+    # entrar en la renta bruta gravada.
     filas = con.execute(
         "SELECT l.codigo, l.tipo, SUM(l.importe) AS imp FROM nomina_linea l "
         "JOIN nomina n ON n.id = l.nomina_id "
-        "WHERE n.empleado_id = ? AND n.estado != 'ANULADA' AND n.periodo LIKE ? "
+        "WHERE n.empleado_id = ? AND n.estado != 'ANULADA' "
+        "AND n.tipo = 'MENSUAL' AND n.periodo LIKE ? "
         "GROUP BY l.codigo, l.tipo", (empleado_id, f"{anio}-%"),
     ).fetchall()
     renta_bruta = sum(f["imp"] for f in filas if f["tipo"] == "DEVENGO" and f["codigo"] != "BFA")

@@ -1,11 +1,17 @@
 """Anticipos del impuesto a la renta (IRE / IRP) a cuenta del ejercicio.
 
-El contribuyente paga N cuotas (por defecto 4) durante el año, cada una del
-25 % del impuesto liquidado del ejercicio anterior. Al liquidar el impuesto
-anual, los anticipos pagados se descuentan del saldo.
+El contribuyente paga N cuotas (por defecto 4) durante el año. Al liquidar el
+impuesto anual, los anticipos pagados se descuentan del saldo.
+
+Base de cálculo:
+  · **IRE** (RG 123/2022, cierres 31/12 desde el ejercicio 2023): el 25 % del
+    **promedio del IRE de los últimos 3 ejercicios** (los años sin declaración
+    cuentan como 0). Si ese promedio no supera Gs 10.000.000 no hay obligación
+    de anticipar (`py_anticipo_ire_exento_hasta`).
+  · **IRP**: el 25 % del impuesto del ejercicio anterior.
 
 Los meses de vencimiento y los porcentajes son parametrizables (config
-`py_anticipo_*`); el calendario real lo fija la SET por resolución.
+`py_anticipo_*`); el calendario real lo fija la DNIT por resolución.
 """
 from __future__ import annotations
 
@@ -22,11 +28,24 @@ class ErrorAnticipo(Exception):
     pass
 
 
-def _impuesto_anio_anterior(con, tipo: str, anio: int) -> float:
+def _ire_del_anio(con, anio: int) -> float:
     from . import liquidaciones
     try:
-        if tipo == "IRE":
-            return float(liquidaciones.liquidacion_ire(con, anio - 1)["impuesto_liquidado"])
+        return float(liquidaciones.liquidacion_ire(con, anio)["impuesto_liquidado"])
+    except Exception:
+        return 0.0
+
+
+def _base_anticipo(con, tipo: str, anio: int) -> float:
+    """Impuesto base para calcular las cuotas del año `anio`."""
+    from . import liquidaciones
+    if tipo == "IRE":
+        # RG 123/2022: promedio del IRE de los 3 ejercicios anteriores
+        # (los años sin declaración = 0).
+        promedio = sum(_ire_del_anio(con, anio - k) for k in (1, 2, 3)) / 3
+        exento_hasta = config.get_float(con, "py_anticipo_ire_exento_hasta", 10_000_000)
+        return 0.0 if promedio <= exento_hasta else promedio
+    try:
         return float(liquidaciones.liquidacion_irp_contribuyente(con, anio - 1)["impuesto_total"])
     except Exception:
         return 0.0
@@ -51,7 +70,7 @@ def plan(con: sqlite3.Connection, anio: int, tipo: str = "IRE", *,
         raise ErrorAnticipo("tipo debe ser IRE o IRP")
     cuotas = config.get_int(con, "py_anticipo_cuotas", 4)
     pct = config.get_float(con, "py_anticipo_pct", 0.25)
-    base = impuesto_anterior if impuesto_anterior is not None else _impuesto_anio_anterior(con, tipo, anio)
+    base = impuesto_anterior if impuesto_anterior is not None else _base_anticipo(con, tipo, anio)
     monto_cuota = int(round(base * pct))
     vtos = _vencimientos(con, anio, cuotas)
 

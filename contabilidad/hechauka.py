@@ -1,5 +1,12 @@
 """Archivos para el **Software Cliente Hechauka** de la DNIT (ex SET).
 
+⚠️ **DISCONTINUADO.** La RG 90/2021 creó el Registro Electrónico de Comprobantes
+de Marangatú "en reemplazo de Hechauka" y derogó la RG 48/2014 desde el
+1-ene-2022 (salvo el Régimen de Turismo). Este módulo ya no se expone en la API
+(`api/main.py`); queda solo por si algún "agente de información" residual todavía
+lo necesita. Para el cumplimiento del IVA hoy: `contabilidad/marangatu.py`.
+
+
 Hechauka es el sistema integrado de recopilación de información: los *agentes
 de información* (entes públicos, autárquicos, descentralizados, grandes
 contribuyentes y demás obligados) presentan sus libros de compras y ventas

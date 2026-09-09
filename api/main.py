@@ -38,7 +38,6 @@ from contabilidad.centros import ErrorCentro
 from contabilidad.activos import ErrorActivo
 from contabilidad.facturas import Item, ErrorFactura
 from contabilidad import importar as importar_mod, notas as notas_mod, marangatu as mg_mod
-from contabilidad import hechauka as he_mod
 from contabilidad.importar import ErrorImportacion
 from contabilidad.notas import ErrorNota
 from contabilidad.marangatu import ErrorMarangatu
@@ -2920,54 +2919,10 @@ def post_reabrir(anio: int):
         con.close()
 
 
-# ---------- Hechauka (agentes de información: F211 compras / F221 ventas) ----------
-# el orden importa: las rutas literales van antes que /{periodo}/{libro}
-@app.get("/hechauka/{periodo}/paquete.zip", dependencies=[Perm("lectura")])
-def hechauka_paquete(periodo: str):
-    from fastapi.responses import Response
-    con = db()
-    try:
-        data = he_mod.paquete_hechauka(con, periodo)
-        return Response(data, media_type="application/zip", headers={"Content-Disposition":
-                        f'attachment; filename="hechauka_{periodo.replace("-", "")}.zip"'})
-    except ErrorMarangatu as e:
-        raise HTTPException(400, str(e))
-    finally:
-        con.close()
-
-
-@app.get("/hechauka/{periodo}/{libro}/archivo", response_class=PlainTextResponse, dependencies=[Perm("lectura")])
-def hechauka_archivo(periodo: str, libro: str):
-    from fastapi.responses import Response
-    con = db()
-    try:
-        if libro == "ventas":
-            txt, form = he_mod.archivo_ventas(con, periodo), "221_ventas"
-        elif libro == "compras":
-            txt, form = he_mod.archivo_compras(con, periodo), "211_compras"
-        else:
-            raise HTTPException(404, "libro debe ser 'ventas' o 'compras'")
-        return Response(txt, media_type="text/plain", headers={"Content-Disposition":
-                        f'attachment; filename="hechauka_{form}_{periodo.replace("-", "")}.txt"'})
-    except ErrorMarangatu as e:
-        raise HTTPException(400, str(e))
-    finally:
-        con.close()
-
-
-@app.get("/hechauka/{periodo}/{libro}", dependencies=[Perm("lectura")])
-def hechauka_libro(periodo: str, libro: str):
-    con = db()
-    try:
-        if libro == "ventas":
-            return he_mod.libro_ventas(con, periodo)
-        if libro == "compras":
-            return he_mod.libro_compras(con, periodo)
-        raise HTTPException(404, "libro debe ser 'ventas' o 'compras'")
-    except ErrorMarangatu as e:
-        raise HTTPException(400, str(e))
-    finally:
-        con.close()
+# Hechauka (F211/F221) se quitó de la API: la RG 90/2021 lo reemplazó por el
+# Registro Electrónico de Comprobantes de Marangatú y derogó la RG 48/2014 desde
+# el 1-ene-2022. El módulo contabilidad/hechauka.py queda por si algún "agente
+# de información" residual todavía lo necesita, pero ya no se expone.
 
 
 # ---------- libros fiscales ----------
