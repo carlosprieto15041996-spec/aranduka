@@ -200,9 +200,12 @@ def test_middleware_bloquea_cliente_no_asignado(control, monkeypatch):
         r = cli.get("/empresas", headers={"Authorization": f"Bearer {atok}"})
         assert len(r.json()) == 2
 
-        # las vistas del estudio y de sistema le dan 403 al contador
-        for ep in ("/estudio/avisos", "/estudio/checklist", "/estudio/cola", "/estudio/config",
-                   "/honorarios/tablero", f"/empresas/{a['slug']}/equipo",
+        # el calendario del estudio ahora lo ve el contador, pero SÓLO su cartera
+        for ep in ("/estudio/avisos", "/estudio/checklist", "/estudio/cola",
+                   "/estudio/calendario", "/estudio/tablero", "/estudio/obligaciones"):
+            assert cli.get(ep, headers=h).status_code == 200, ep
+        # ...y la config del estudio + las vistas de sistema le siguen dando 403
+        for ep in ("/estudio/config", "/honorarios/tablero", f"/empresas/{a['slug']}/equipo",
                    "/usuarios", "/roles", "/auditoria"):
             assert cli.get(ep, headers=h).status_code == 403, ep
         # y al admin no (algunas necesitan contexto de empresa, por eso no exijo 200)
@@ -314,7 +317,8 @@ def test_avisos_vencimientos(control):
     assert "honorario_sin_generar" in tipos
 
     # si se marca el IVA como presentado, deja de avisar
-    estudio.checklist_set(control, e["slug"], "2026-08", "iva", True)
+    from contabilidad import vencimientos
+    vencimientos.marcar(control, e["slug"], "iva_f120", "2026-08", {"presentado": True})
     a2 = estudio.avisos(control, hoy="2026-09-25")
     assert not any(x["tipo"] == "iva_vencido" for x in a2["avisos"])
 

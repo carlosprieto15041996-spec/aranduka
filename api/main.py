@@ -1021,7 +1021,17 @@ def config_publico(x_empresa: str = Header("")):
 
 
 # ---------- empresas (clientes del estudio) ----------
-class EmpresaIn(BaseModel):
+class _FichaFiscalIn(BaseModel):
+    es_agente_retencion: Optional[bool] = None
+    es_agente_percepcion: Optional[bool] = None
+    es_agente_informacion: Optional[bool] = None
+    tiene_empleados: Optional[bool] = None
+    exenta_anticipo_ire: Optional[bool] = None
+    inicio_actividades: Optional[str] = None
+    obligaciones_ruc: Optional[str] = None
+
+
+class EmpresaIn(_FichaFiscalIn):
     nombre: str
     ruc: Optional[str] = None
     tipo_persona: Optional[str] = None
@@ -1036,7 +1046,7 @@ class EmpresaIn(BaseModel):
     encargado: Optional[str] = None      # usuario del estudio a cargo del cliente
 
 
-class EmpresaEdit(BaseModel):
+class EmpresaEdit(_FichaFiscalIn):
     nombre: Optional[str] = None
     ruc: Optional[str] = None
     tipo_persona: Optional[str] = None
@@ -1153,49 +1163,165 @@ def empresa_desasignar(slug: str, usuario: str):
         con.close()
 
 
-@app.get("/estudio/tablero", dependencies=[Perm("*")])
+@app.get("/estudio/tablero", dependencies=[Perm("lectura")])
 def estudio_tablero(periodo: Optional[str] = None):
     from contabilidad import estudio as estudio_mod
     con = db_control()
     try:
-        return estudio_mod.tablero(con, periodo)
+        u, r = _ctx_usuario()
+        return estudio_mod.tablero(con, periodo, usuario=u, rol=r)
     finally:
         con.close()
 
 
-@app.get("/estudio/checklist", dependencies=[Perm("*")])
+@app.get("/estudio/checklist", dependencies=[Perm("lectura")])
 def estudio_checklist(periodo: Optional[str] = None):
     from contabilidad import estudio as estudio_mod
     con = db_control()
     try:
-        return estudio_mod.checklist(con, periodo)
+        u, r = _ctx_usuario()
+        return estudio_mod.checklist(con, periodo, usuario=u, rol=r)
     finally:
         con.close()
 
 
-@app.get("/estudio/cola", dependencies=[Perm("*")])
+@app.get("/estudio/cola", dependencies=[Perm("lectura")])
 def estudio_cola(periodo: Optional[str] = None):
-    """Trabajo pendiente priorizado para operar todos los clientes del estudio."""
+    """Trabajo pendiente priorizado para operar los clientes de la cartera."""
     from contabilidad import estudio as estudio_mod
     con = db_control()
     try:
-        return estudio_mod.cola_operativa(con, periodo)
+        u, r = _ctx_usuario()
+        return estudio_mod.cola_operativa(con, periodo, usuario=u, rol=r)
     finally:
         con.close()
 
 
-@app.get("/estudio/avisos", dependencies=[Perm("*")])
+@app.get("/estudio/avisos", dependencies=[Perm("lectura")])
 def estudio_avisos(dias: int = 7):
     from contabilidad import estudio as estudio_mod
     con = db_control()
     try:
-        return estudio_mod.avisos(con, dias_aviso=dias)
+        u, r = _ctx_usuario()
+        return estudio_mod.avisos(con, dias_aviso=dias, usuario=u, rol=r)
+    finally:
+        con.close()
+
+
+@app.get("/estudio/calendario", dependencies=[Perm("lectura")])
+def estudio_calendario(periodo: Optional[str] = None, anuales: bool = False):
+    """Grilla clientes × obligaciones del mes, con semáforo presentado/pendiente."""
+    from contabilidad import vencimientos as venc
+    con = db_control()
+    try:
+        u, r = _ctx_usuario()
+        return venc.calendario(con, periodo, usuario=u, rol=r, incluir_anuales=anuales)
+    finally:
+        con.close()
+
+
+@app.get("/estudio/calendario/{slug}", dependencies=[Perm("lectura")])
+def estudio_calendario_cliente(slug: str, anio: Optional[int] = None):
+    from contabilidad import vencimientos as venc
+    con = db_control()
+    try:
+        if not empresas_mod.puede_ver(con, slug, *_ctx_usuario()):
+            raise HTTPException(403, "No tenés acceso a este cliente")
+        return venc.calendario_cliente(con, slug, anio)
+    finally:
+        con.close()
+
+
+@app.get("/estudio/obligaciones", dependencies=[Perm("lectura")])
+def estudio_obligaciones():
+    from contabilidad import vencimientos as venc
+    return venc.catalogo_serializable()
+
+
+class PresentacionIn(BaseModel):
+    obligacion: str
+    periodo: str
+    presentado: Optional[bool] = None
+    presentado_en: Optional[str] = None
+    acuse: Optional[str] = None
+    monto_declarado: Optional[float] = None
+    pagado: Optional[bool] = None
+    pagado_en: Optional[str] = None
+    boleta: Optional[str] = None
+    monto_pagado: Optional[float] = None
+    no_aplica: Optional[bool] = None
+    responsable: Optional[str] = None
+    nota: Optional[str] = None
+
+
+@app.put("/estudio/presentacion/{slug}", dependencies=[Perm("estudio.presentar")])
+def estudio_presentacion_set(slug: str, p: PresentacionIn):
+    from contabilidad import vencimientos as venc
+    con = db_control()
+    try:
+        if not empresas_mod.puede_ver(con, slug, *_ctx_usuario()):
+            raise HTTPException(403, "No tenés acceso a este cliente")
+        u, _ = _ctx_usuario()
+        cambios = p.model_dump(exclude={"obligacion", "periodo"}, exclude_none=True)
+        try:
+            return venc.marcar(con, slug, p.obligacion, p.periodo, cambios, usuario=u or "sistema")
+        except ValueError as ex:
+            raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+class FeriadoIn(BaseModel):
+    fecha: str
+    nombre: str
+    laborable: bool = False
+    fuente: str = "manual"
+
+
+@app.get("/estudio/feriados", dependencies=[Perm("lectura")])
+def estudio_feriados(anio: Optional[int] = None):
+    from contabilidad import feriados as fer
+    con = db_control()
+    try:
+        return fer.listar(anio, con)
+    finally:
+        con.close()
+
+
+@app.put("/estudio/feriados", dependencies=[Perm("*")])
+def estudio_feriados_set(f: FeriadoIn):
+    from contabilidad import feriados as fer
+    con = db_control()
+    try:
+        return fer.set_excepcion(con, f.fecha, f.nombre, int(f.laborable), f.fuente,
+                                 USUARIO_ACTUAL.get() or "sistema")
+    finally:
+        con.close()
+
+
+@app.delete("/estudio/feriados/{fecha}", dependencies=[Perm("*")])
+def estudio_feriados_borrar(fecha: str):
+    from contabilidad import feriados as fer
+    con = db_control()
+    try:
+        fer.borrar_excepcion(con, fecha, USUARIO_ACTUAL.get() or "sistema")
+        return {"ok": True}
+    finally:
+        con.close()
+
+
+@app.post("/estudio/calendario/recalcular", dependencies=[Perm("*")])
+def estudio_calendario_recalcular(periodo: Optional[str] = None):
+    from contabilidad import vencimientos as venc
+    con = db_control()
+    try:
+        return {"actualizadas": venc.recalcular(con, periodo)}
     finally:
         con.close()
 
 
 _ESTUDIO_CFG = ("smtp_host", "smtp_port", "smtp_user", "smtp_from", "smtp_tls",
-                "avisos_email_a", "avisos_email_activo")
+                "avisos_email_a", "avisos_email_activo", "py_venc_dias_aviso")
 
 
 @app.get("/estudio/config", dependencies=[Perm("*")])
@@ -1256,11 +1382,13 @@ class TareaMesIn(BaseModel):
     nota: Optional[str] = None
 
 
-@app.put("/estudio/checklist/{slug}", dependencies=[Perm("*")])
+@app.put("/estudio/checklist/{slug}", dependencies=[Perm("estudio.presentar")])
 def estudio_checklist_set(slug: str, t: TareaMesIn):
     from contabilidad import estudio as estudio_mod
     con = db_control()
     try:
+        if not empresas_mod.puede_ver(con, slug, *_ctx_usuario()):
+            raise HTTPException(403, "No tenés acceso a este cliente")
         estudio_mod.checklist_set(con, slug, t.periodo, t.clave, t.hecho, t.nota)
         return {"ok": True}
     finally:

@@ -188,8 +188,9 @@ def dia_habil_anterior(d: _dt.date, con_control=None) -> _dt.date:
     return cur
 
 
-def listar(anio: int, con_control=None) -> list[dict]:
+def listar(anio: int | None = None, con_control=None) -> list[dict]:
     """[{fecha, nombre, estimado}] ordenado, para mostrar el calendario del año."""
+    anio = anio or _dt.date.today().year
     nombres, estimado = _con_nombres(anio, con_control)
     return [{"fecha": f, "nombre": nombres[f], "estimado": estimado}
             for f in sorted(nombres)]

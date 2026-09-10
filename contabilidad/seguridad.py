@@ -38,11 +38,11 @@ ROLES: dict[str, set[str]] = {
         "lectura", "asiento.crear", "asiento.anular", "cuenta.crear",
         "cartera.documento", "inventario.entrada", "inventario.salida", "inventario.ajuste",
         "nomina.calcular", "nomina.contabilizar", "de.emitir", "parametro.editar",
-        "ejercicio.cerrar", "cliente.tomar",
+        "ejercicio.cerrar", "cliente.tomar", "estudio.presentar",
     },
     "TESORERO": {
         "lectura", "cartera.aplicar", "banco.conciliar", "banco.regla",
-        "nomina.pagar", "de.transmitir", "de.cancelar", "cliente.tomar",
+        "nomina.pagar", "de.transmitir", "de.cancelar", "cliente.tomar", "estudio.presentar",
     },
     "RRHH": {"lectura", "empleado.gestionar", "nomina.calcular", "nomina.contabilizar",
              "cliente.tomar"},

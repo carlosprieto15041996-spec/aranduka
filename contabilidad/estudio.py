@@ -9,12 +9,17 @@ from __future__ import annotations
 import calendar
 from datetime import date
 
-from . import config
+from . import config, vencimientos
 from .db import conectar_empresa, inicializar
 
-# Calendario perpetuo de vencimientos de la SET (RG 38/2020): el día de
-# presentación del mes siguiente según la última cifra del RUC.
-VENCIMIENTO_SET = {0: 7, 1: 9, 2: 11, 3: 13, 4: 15, 5: 17, 6: 19, 7: 21, 8: 23, 9: 25}
+# Calendario perpetuo de vencimientos de la SET (RG 38/2020). El catálogo
+# completo de obligaciones y el cálculo de fechas (con traslado al día hábil)
+# viven en contabilidad/vencimientos.py; acá se re-exporta por compatibilidad.
+VENCIMIENTO_SET = vencimientos.DIA_PERPETUO
+
+
+def _scope(usuario: str | None, rol: str | None) -> bool:
+    return bool(usuario) and (rol or "ADMIN").upper() != "ADMIN"
 
 
 def _rango_periodo(periodo: str) -> tuple[str, str]:
@@ -23,23 +28,13 @@ def _rango_periodo(periodo: str) -> tuple[str, str]:
     return f"{periodo}-01", f"{periodo}-{ult:02d}"
 
 
-def vencimiento_set(ruc: str | None, periodo: str) -> str | None:
-    """Fecha (ISO) en que vence la declaración de IVA de `periodo` en la SET."""
-    if not ruc:
-        return None
-    digs = [c for c in str(ruc) if c.isdigit()]
-    if not digs:
-        return None
-    dia = VENCIMIENTO_SET[int(digs[-1])]
-    anio, mes = int(periodo[:4]), int(periodo[5:7])
-    mes += 1
-    if mes > 12:
-        mes, anio = 1, anio + 1
-    dia = min(dia, calendar.monthrange(anio, mes)[1])
-    return date(anio, mes, dia).isoformat()
+def vencimiento_set(ruc: str | None, periodo: str, con_control=None) -> str | None:
+    """Fecha (ISO) en que vence la declaración de IVA de `periodo`, ya trasladada
+    al primer día hábil siguiente (delegado en `vencimientos`)."""
+    return vencimientos.vencimiento("iva_f120", periodo, ruc, con_control=con_control)
 
 
-def _kpis_cliente(con, emp: dict, periodo: str, hoy: str) -> dict:
+def _kpis_cliente(con, emp: dict, periodo: str, hoy: str, con_control=None) -> dict:
     d, h = _rango_periodo(periodo)
     out: dict = {"alertas": []}
 
@@ -66,7 +61,7 @@ def _kpis_cliente(con, emp: dict, periodo: str, hoy: str) -> dict:
     except Exception:
         out["cobrar_vencido"] = 0.0
 
-    out["vence_iva"] = vencimiento_set(emp.get("ruc"), periodo)
+    out["vence_iva"] = vencimiento_set(emp.get("ruc"), periodo, con_control)
 
     # alertas
     if not out["asientos_periodo"]:
@@ -89,12 +84,13 @@ def _kpis_cliente(con, emp: dict, periodo: str, hoy: str) -> dict:
     return out
 
 
-def tablero(con_control, periodo: str | None = None, hoy: str | None = None) -> dict:
+def tablero(con_control, periodo: str | None = None, hoy: str | None = None,
+            *, usuario: str | None = None, rol: str | None = None) -> dict:
     hoy = hoy or date.today().isoformat()
     periodo = periodo or hoy[:7]
     from . import empresas as _emp
     clientes = []
-    for emp in _emp.listar(con_control):
+    for emp in _emp.listar(con_control, usuario=usuario, solo_asignadas=_scope(usuario, rol)):
         if not emp.get("activa"):
             continue
         fila = {k: emp.get(k) for k in ("slug", "nombre", "ruc", "dv", "tipo_persona",
@@ -103,7 +99,7 @@ def tablero(con_control, periodo: str | None = None, hoy: str | None = None) -> 
             c = conectar_empresa(emp["slug"])
             try:
                 inicializar(c)
-                fila.update(_kpis_cliente(c, emp, periodo, hoy))
+                fila.update(_kpis_cliente(c, emp, periodo, hoy, con_control))
             finally:
                 c.close()
         except Exception as e:  # una base caída no debe tumbar el tablero
@@ -123,11 +119,13 @@ def tablero(con_control, periodo: str | None = None, hoy: str | None = None) -> 
 
 # --------------------------------------------------------------- checklist mensual
 # (clave, etiqueta, auto): auto=True lo detecta el sistema, False es manual.
+# El estado fiscal (IVA presentado, retenciones, renta…) vive en la tabla
+# `presentacion` / el calendario de vencimientos. Acá quedan sólo los ítems
+# operativos internos del estudio (sin acuse ni vencimiento SET).
 CHECKLIST_ITEMS = [
     ("ventas", "Cargó ventas", True),
     ("compras", "Cargó compras", True),
     ("banco", "Concilió banco", False),
-    ("iva", "Presentó IVA (Marangatú)", False),
     ("nomina", "Cargó nómina", True),
     ("honorario", "Facturó honorarios", True),
     ("cierre", "Cerró el mes", True),
@@ -160,7 +158,8 @@ def _auto_estado(c, emp, periodo, clave, con_control):
     return None
 
 
-def checklist(con_control, periodo: str | None = None) -> dict:
+def checklist(con_control, periodo: str | None = None,
+              *, usuario: str | None = None, rol: str | None = None) -> dict:
     from . import empresas as _emp
     periodo = periodo or date.today().isoformat()[:7]
     manual = {}
@@ -169,7 +168,7 @@ def checklist(con_control, periodo: str | None = None) -> dict:
         manual[(r["empresa_slug"], r["clave"])] = (bool(r["hecho"]), r["nota"])
 
     clientes = []
-    for emp in _emp.listar(con_control):
+    for emp in _emp.listar(con_control, usuario=usuario, solo_asignadas=_scope(usuario, rol)):
         if not emp.get("activa"):
             continue
         items = []
@@ -213,7 +212,8 @@ def checklist_set(con_control, slug, periodo, clave, hecho, nota=None, usuario="
 
 
 # --------------------------------------------------------------- cola operativa
-def cola_operativa(con_control, periodo: str | None = None, hoy: str | None = None) -> dict:
+def cola_operativa(con_control, periodo: str | None = None, hoy: str | None = None,
+                   *, usuario: str | None = None, rol: str | None = None) -> dict:
     """Devuelve una única lista priorizada del trabajo pendiente del estudio.
 
     Reúne vencimientos y tareas mensuales incompletas que antes estaban en dos
@@ -224,13 +224,14 @@ def cola_operativa(con_control, periodo: str | None = None, hoy: str | None = No
     periodo = periodo or hoy[:7]
     prioridad_tarea = {
         "ventas": 2, "compras": 2, "banco": 2, "nomina": 2,
-        "iva": 2, "honorario": 1, "cierre": 1,
+        "honorario": 1, "cierre": 1,
     }
     tareas = []
 
     # Un horizonte mayor que la campana diaria permite planificar trabajo,
     # mientras que `avisos` mantiene los vencidos primero por urgencia 3.
-    for aviso in avisos(con_control, hoy=hoy, dias_aviso=30)["avisos"]:
+    for aviso in avisos(con_control, hoy=hoy, dias_aviso=30,
+                        usuario=usuario, rol=rol)["avisos"]:
         tareas.append({
             "id": f"aviso:{aviso['slug']}:{aviso['tipo']}:{aviso.get('fecha') or ''}",
             "origen": "aviso",
@@ -244,7 +245,7 @@ def cola_operativa(con_control, periodo: str | None = None, hoy: str | None = No
             "manual": False,
         })
 
-    for cliente in checklist(con_control, periodo)["clientes"]:
+    for cliente in checklist(con_control, periodo, usuario=usuario, rol=rol)["clientes"]:
         for item in cliente["items"]:
             if item["hecho"]:
                 continue
@@ -276,100 +277,13 @@ def cola_operativa(con_control, periodo: str | None = None, hoy: str | None = No
 
 
 # --------------------------------------------------------------- avisos de vencimiento
-def _mes_anterior(periodo: str) -> str:
-    anio, mes = int(periodo[:4]), int(periodo[5:7])
-    mes -= 1
-    if mes < 1:
-        mes, anio = 12, anio - 1
-    return f"{anio:04d}-{mes:02d}"
+def avisos(con_control, hoy: str | None = None, dias_aviso: int = 7,
+           *, usuario: str | None = None, rol: str | None = None) -> dict:
+    """Lista de avisos de vencimiento del estudio (IVA, retenciones, cierre del
+    ejercicio, honorarios, timbrado). Delega en `vencimientos.avisos`, que
+    recorre el catálogo completo de obligaciones y la tabla `presentacion`.
 
-
-def avisos(con_control, hoy: str | None = None, dias_aviso: int = 7) -> dict:
-    """Recorre todos los clientes activos y arma la lista de avisos de vencimiento:
-    IVA (por vencer / vencido), honorarios pendientes, cierre del ejercicio, timbrado.
-    """
-    from . import empresas as _emp
-    hoy = hoy or date.today().isoformat()
-    hoy_d = date.fromisoformat(hoy)
-    per_actual = hoy[:7]
-    per_iva = _mes_anterior(per_actual)   # el IVA que se declara ahora es el del mes pasado
-
-    # tareas marcadas como hechas (para no avisar de lo ya presentado)
-    hechas = set()
-    for r in con_control.execute(
-            "SELECT empresa_slug, clave FROM tarea_mes WHERE hecho=1 AND periodo=?", (per_iva,)):
-        hechas.add((r["empresa_slug"], r["clave"]))
-
-    out = []
-    for emp in _emp.listar(con_control):
-        if not emp.get("activa"):
-            continue
-        slug, nombre = emp["slug"], emp["nombre"]
-
-        # --- IVA ---
-        if (emp.get("regimen_iva") or "general") != "ninguno":
-            v = vencimiento_set(emp.get("ruc"), per_iva)
-            if v:
-                dias = (date.fromisoformat(v) - hoy_d).days
-                presentado = (slug, "iva") in hechas
-                if not presentado and dias < 0:
-                    out.append({"slug": slug, "cliente": nombre, "tipo": "iva_vencido",
-                                "urgencia": 3, "fecha": v,
-                                "texto": f"IVA de {per_iva} VENCIDO ({-dias} día(s))"})
-                elif not presentado and 0 <= dias <= dias_aviso:
-                    out.append({"slug": slug, "cliente": nombre, "tipo": "iva_por_vencer",
-                                "urgencia": 2, "fecha": v,
-                                "texto": f"IVA de {per_iva} vence en {dias} día(s) ({v})"})
-
-        # --- honorarios del mes ---
-        h = con_control.execute(
-            "SELECT emitido, pagado FROM honorario WHERE empresa_slug=? AND periodo=?",
-            (slug, per_actual)).fetchone()
-        plan = con_control.execute(
-            "SELECT monto FROM honorario_plan WHERE empresa_slug=?", (slug,)).fetchone()
-        if plan and plan["monto"] > 0:
-            if not h:
-                out.append({"slug": slug, "cliente": nombre, "tipo": "honorario_sin_generar",
-                            "urgencia": 1, "fecha": None,
-                            "texto": f"Honorario de {per_actual} sin generar"})
-            elif not h["pagado"]:
-                out.append({"slug": slug, "cliente": nombre, "tipo": "honorario_impago",
-                            "urgencia": 1, "fecha": None,
-                            "texto": f"Honorario de {per_actual} sin cobrar"})
-
-        # --- cierre del ejercicio + timbrado (requieren abrir la base del cliente) ---
-        try:
-            c = conectar_empresa(slug)
-            try:
-                inicializar(c)
-                mc = int(emp.get("mes_cierre") or 12)
-                if hoy_d.month == (mc % 12) + 1:   # el mes siguiente al cierre
-                    anio_cierre = hoy_d.year if mc != 12 else hoy_d.year - 1
-                    r = c.execute("SELECT cerrado FROM ejercicio WHERE anio=?", (anio_cierre,)).fetchone()
-                    if r and not r["cerrado"]:
-                        out.append({"slug": slug, "cliente": nombre, "tipo": "cierre_pendiente",
-                                    "urgencia": 2, "fecha": None,
-                                    "texto": f"Cierre del ejercicio {anio_cierre} pendiente"})
-                vto = config.get(c, "fe_timbrado_vence", "")
-                if vto:
-                    try:
-                        d = (date.fromisoformat(vto) - hoy_d).days
-                        if d < 0:
-                            out.append({"slug": slug, "cliente": nombre, "tipo": "timbrado_vencido",
-                                        "urgencia": 3, "fecha": vto,
-                                        "texto": f"Timbrado VENCIDO el {vto}"})
-                        elif d <= 30:
-                            out.append({"slug": slug, "cliente": nombre, "tipo": "timbrado_por_vencer",
-                                        "urgencia": 2, "fecha": vto,
-                                        "texto": f"Timbrado vence en {d} día(s) ({vto})"})
-                    except ValueError:
-                        pass
-            finally:
-                c.close()
-        except Exception:
-            pass
-
-    out.sort(key=lambda a: (-a["urgencia"], a["fecha"] or "9999"))
-    return {"hoy": hoy, "total": len(out),
-            "criticos": sum(1 for a in out if a["urgencia"] == 3),
-            "avisos": out}
+    Sin `usuario`/`rol` devuelve el digest de todo el estudio (lo usa
+    `notificaciones.enviar_avisos` y el cron)."""
+    return vencimientos.avisos(con_control, hoy=hoy, dias_aviso=dias_aviso,
+                               usuario=usuario, rol=rol)
