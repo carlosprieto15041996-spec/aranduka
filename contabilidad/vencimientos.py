@@ -119,6 +119,10 @@ class Obligacion:
     requiere_pago: bool = False
     presenta_sin_movimiento: bool = False
     dudoso: bool = False             # regla no confirmada: mes sin día, sin avisos críticos
+    abrev: str = ""                  # etiqueta corta para el encabezado de la grilla
+
+    def corto(self) -> str:
+        return self.abrev or (f"F{self.formulario}" if self.formulario else self.slug[:8])
 
 
 CATALOGO: list[Obligacion] = [
@@ -128,10 +132,10 @@ CATALOGO: list[Obligacion] = [
                requiere_pago=True),
     # ---- Registros / DJ informativas ----
     Obligacion("reg_comprobantes_mensual", "Registro mensual de comprobantes", "Registros", "241", "955",
-               "mensual", "dji", lambda f: f.es_agente_informacion, dudoso=True),
+               "mensual", "dji", lambda f: f.es_agente_informacion, dudoso=True, abrev="Reg. 955"),
     Obligacion("reg_comprobantes_anual", "Registro anual de comprobantes", "Registros", "241", "956",
                "anual", "cierre_mas_meses", lambda f: f.es_agente_informacion and f.regimen_iva == "ninguno",
-               params={"meses": 2}, dudoso=True),
+               params={"meses": 2}, dudoso=True, abrev="Reg. 956"),
     # ---- Retenciones ----
     Obligacion("ret_iva_f122", "Retención de IVA — Formulario 122", "Retenciones", "122", "221",
                "mensual", "dia_fijo_mes", lambda f: f.es_agente_retencion,
@@ -146,7 +150,7 @@ CATALOGO: list[Obligacion] = [
     Obligacion("anticipo_ire", "Anticipo de IRE", "Renta", "", "",
                "trimestral", "anticipo_ire",
                lambda f: f.regimen_renta == "ire_general" and not f.exenta_anticipo_ire,
-               requiere_pago=True, dudoso=True),
+               requiere_pago=True, dudoso=True, abrev="Ant. IRE"),
     Obligacion("ire_anual_f500", "DJ anual de IRE — Formulario 500", "Renta", "500", "",
                "anual", "cierre_mas_meses", lambda f: f.regimen_renta == "ire_general",
                params={"meses": 4}, requiere_pago=True),
@@ -155,7 +159,7 @@ CATALOGO: list[Obligacion] = [
                params={"meses": 4}, requiere_pago=True, dudoso=True),
     Obligacion("resimple_pago", "RESIMPLE — cuota trimestral", "Renta", "", "",
                "trimestral", "trimestre_perpetuo", lambda f: f.regimen_renta == "resimple",
-               requiere_pago=True, dudoso=True),
+               requiere_pago=True, dudoso=True, abrev="RESIMPLE"),
     Obligacion("resimple_f502", "RESIMPLE — DJ anual — Formulario 502", "Renta", "502", "",
                "anual", "cierre_mas_meses", lambda f: f.regimen_renta == "resimple",
                params={"meses": 2}, dudoso=True),
@@ -173,18 +177,19 @@ CATALOGO: list[Obligacion] = [
     # ---- Laboral ----
     Obligacion("nomina_dnit", "Nómina de personal (DNIT)", "Laboral", "", "",
                "anual", "cierre_mas_meses", lambda f: f.tiene_empleados,
-               params={"meses": 3}, dudoso=True),
+               params={"meses": 3}, dudoso=True, abrev="Nómina"),
     Obligacion("ips_obrero_patronal", "IPS — aporte obrero-patronal", "Laboral", "", "",
                "mensual", "dia_fijo_mes", lambda f: f.tiene_empleados,
-               params={"dia": 20}, requiere_pago=True, presenta_sin_movimiento=True, dudoso=True),
+               params={"dia": 20}, requiere_pago=True, presenta_sin_movimiento=True, dudoso=True,
+               abrev="IPS"),
     Obligacion("mtess_reop", "MTESS — Sistema REOP", "Laboral", "", "",
                "mensual", "dia_fijo_mes", lambda f: f.tiene_empleados,
-               params={"dia": 15}, dudoso=True),
+               params={"dia": 15}, dudoso=True, abrev="MTESS"),
     # ---- RUC ----
     Obligacion("ruc_actualizacion", "Actualización anual del RUC", "RUC", "", "",
-               "anual", "mes_por_ruc", lambda f: True, dudoso=True),
+               "anual", "mes_por_ruc", lambda f: True, dudoso=True, abrev="Act. RUC"),
     Obligacion("timbrado", "Vencimiento del timbrado", "RUC", "", "",
-               "eventual", "timbrado", lambda f: f.regimen_iva != "ninguno"),
+               "eventual", "timbrado", lambda f: f.regimen_iva != "ninguno", abrev="Timbrado"),
 ]
 POR_SLUG: dict[str, Obligacion] = {o.slug: o for o in CATALOGO}
 
@@ -495,6 +500,7 @@ def calendario(con_control, periodo: str | None = None, *, usuario: str | None =
     return {
         "periodo": periodo, "hoy": hoy, "dias_aviso": da,
         "obligaciones": [{"slug": s, "etiqueta": cols_vistas[s].etiqueta,
+                          "corto": cols_vistas[s].corto(),
                           "grupo": cols_vistas[s].grupo, "formulario": cols_vistas[s].formulario,
                           "obligacion_set": cols_vistas[s].obligacion_set,
                           "dudoso": cols_vistas[s].dudoso} for s in cols_orden],
@@ -645,7 +651,7 @@ def avisos(con_control, *, hoy: str | None = None, dias_aviso: int | None = None
 
 # ---------------------------------------------------------------- utilidades
 def catalogo_serializable() -> list[dict]:
-    return [{"slug": o.slug, "etiqueta": o.etiqueta, "grupo": o.grupo,
+    return [{"slug": o.slug, "etiqueta": o.etiqueta, "corto": o.corto(), "grupo": o.grupo,
              "formulario": o.formulario, "obligacion_set": o.obligacion_set,
              "periodicidad": o.periodicidad, "requiere_pago": o.requiere_pago,
              "dudoso": o.dudoso} for o in CATALOGO]

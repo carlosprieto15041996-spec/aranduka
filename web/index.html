@@ -247,6 +247,29 @@
   .al-iva_a_pagar,.al-vence_pronto{border-color:var(--warn,#c60);color:var(--warn,#c60)}
   .al-vencido,.al-error{border-color:var(--bad);color:var(--bad)}
   .al-sin_movimientos{color:var(--muted)}
+  /* calendario de vencimientos: grilla clientes × obligaciones */
+  .cal-tbl{border-collapse:separate;border-spacing:2px;font-size:12px}
+  .cal-tbl th{position:sticky;top:0}
+  .cal-tbl th.grp{text-align:center;background:var(--panel2);border-radius:6px;font-size:10px}
+  .cal-tbl td.cli{text-align:left;white-space:nowrap;max-width:210px;overflow:hidden;text-overflow:ellipsis}
+  .cal-cell{display:block;min-width:34px;text-align:center;padding:5px 6px;border-radius:7px;cursor:pointer;
+    font-variant-numeric:tabular-nums;border:1px solid transparent;font-weight:600}
+  .cal-cell:hover{outline:2px solid var(--accent);outline-offset:-2px}
+  .cal-gris{color:var(--muted);cursor:default;font-weight:400}
+  .cal-futuro{background:var(--panel2);color:var(--muted)}
+  .cal-amarillo{background:var(--warn-soft);color:var(--warn);border-color:color-mix(in srgb,var(--warn) 30%,transparent)}
+  .cal-rojo{background:var(--bad-soft);color:var(--bad);border-color:color-mix(in srgb,var(--bad) 35%,transparent)}
+  .cal-azul{background:var(--accent-soft);color:var(--accent)}
+  .cal-verde{background:var(--ok-soft);color:var(--ok)}
+  .cal-sin_fecha{background:var(--panel2);color:var(--muted);font-style:italic}
+  .cal-dudoso::after{content:"?";font-size:9px;vertical-align:super;opacity:.6}
+  .cal-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:6px 0}
+  .cal-bar label{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:13px;color:var(--text,inherit)}
+  .cal-bar input[type=checkbox]{width:auto;margin:0}
+  .cal-leg{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:11px;color:var(--muted);margin:2px 0 10px}
+  .cal-leg b{display:inline-block;width:10px;height:10px;border-radius:3px;vertical-align:-1px;margin-right:3px}
+  .pres-sec{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:10px 0}
+  .pres-sec h3{margin:0 0 8px;font-size:13px}
   .chk-tbl td{text-align:center}
   .chk-tbl td:first-child{text-align:left}
   .chk{display:inline-block;width:22px;height:22px;line-height:22px;border-radius:6px;font-weight:700}
@@ -292,6 +315,9 @@
   .auth .brandside .foot{opacity:.75;font-size:12px;position:relative;z-index:1}
   .auth .formside{display:grid;place-items:center;padding:32px;background:var(--panel)}
   .login-card{position:relative;background:var(--panel);border-radius:18px;width:100%;max-width:360px;padding:8px 4px}
+  .login-card.ancho{max-width:1040px}
+  .login-card.ancho button{width:auto;margin-top:0}
+  .login-card.ancho .fe-form button,.login-card.ancho form button.act{margin-top:8px}
   .login-card .mark{width:46px;height:46px;border-radius:13px;background:var(--grad-hero);display:grid;place-items:center;
     font-size:23px;color:#fff;margin-bottom:18px;box-shadow:0 10px 26px rgba(124,92,255,.4)}
   .login-card h1{font-size:22px;margin:0 0 4px;letter-spacing:-.02em;font-family:"Space Grotesk","Inter",sans-serif}
@@ -930,10 +956,9 @@ async function pantallaEmpresas(msg, editar){
     <p>${ed?"Datos del cliente "+ed.nombre:"Cada cliente del estudio tiene su contabilidad separada."}</p>
     <div class="err" id="err" style="${msg?'display:block':''}">${msg||""}</div>
     ${ed?"":'<div id="avisos-banner"></div>'}
-    ${ed||!esAdmin?"":`<div class="estudio-acc">
-      ${lista.length?'<button class="gh" id="ver-cola">⚡ Cola operativa</button><button class="gh" id="ver-tablero">📊 Tablero del estudio</button><button class="gh" id="ver-checklist">✅ Checklist mensual</button><button class="gh" id="ver-honorarios">💰 Honorarios</button>':""}
-      <button class="gh" id="cfg-avisos">🔔 Recordatorios por email</button>
-      <button class="gh" id="act-padron">🔄 Actualizar padrón RUC</button>
+    ${ed?"":`<div class="estudio-acc">
+      ${lista.length?'<button class="gh" id="ver-calendario">📅 Calendario de vencimientos</button><button class="gh" id="ver-cola">⚡ Cola operativa</button><button class="gh" id="ver-tablero">📊 Tablero del estudio</button><button class="gh" id="ver-checklist">✅ Checklist mensual</button><button class="gh" id="ver-honorarios">💰 Honorarios</button>':""}
+      ${esAdmin?'<button class="gh" id="ver-feriados">📆 Feriados</button><button class="gh" id="cfg-avisos">🔔 Recordatorios por email</button><button class="gh" id="act-padron">🔄 Actualizar padrón RUC</button>':""}
     </div>
     <div class="muted" id="padron-estado" style="font-size:12px;margin:4px 0"></div>`}
     ${ed||(lista.length+libres.length)<=6?"":'<input id="emp-buscar" placeholder="Buscar cliente por nombre o RUC…" autocomplete="off" style="width:100%;margin:4px 0 6px">'}
@@ -954,6 +979,18 @@ async function pantallaEmpresas(msg, editar){
       <input id="en-mc" type="number" min="1" max="12" value="${v("mes_cierre",12)}">
       <label for="en-ac">Actividad económica <span class="muted">(opcional)</span></label>
       <input id="en-ac" autocomplete="off" value="${v("actividad").replace(/"/g,"&quot;")}">
+      <fieldset style="border:1px solid var(--line);border-radius:9px;padding:8px 10px;margin:6px 0">
+        <legend class="muted" style="font-size:12px;padding:0 4px">Ficha fiscal <span class="mut">— define el calendario de obligaciones</span></legend>
+        <label style="font-weight:400"><input type="checkbox" id="en-ret" ${ed&&ed.es_agente_retencion?"checked":""}> Agente de retención (F122 / F525)</label>
+        <label style="font-weight:400"><input type="checkbox" id="en-perc" ${ed&&ed.es_agente_percepcion?"checked":""}> Agente de percepción</label>
+        <label style="font-weight:400"><input type="checkbox" id="en-inf" ${ed&&ed.es_agente_informacion?"checked":""}> Obligado a DJ informativas (Registro de comprobantes, nómina)</label>
+        <label style="font-weight:400"><input type="checkbox" id="en-emp" ${ed&&ed.tiene_empleados?"checked":""}> Tiene empleados (IPS / MTESS)</label>
+        <label style="font-weight:400"><input type="checkbox" id="en-exa" ${ed&&ed.exenta_anticipo_ire?"checked":""}> Exenta de anticipos de IRE</label>
+        <label for="en-ia" style="margin-top:6px">Inicio de actividades <span class="muted">(opcional)</span></label>
+        <input id="en-ia" type="date" value="${v("inicio_actividades")}">
+        <label for="en-obl">Obligaciones activas del RUC <span class="muted">(texto de Marangatú)</span></label>
+        <input id="en-obl" autocomplete="off" value="${v("obligaciones_ruc").replace(/"/g,"&quot;")}">
+      </fieldset>
       <button class="act" type="submit">${ed?"Guardar cambios":"Crear empresa"}</button>
     </form>`}
     <div class="login-foot">${ed?'<a href="#" id="emp-cancel">← Cancelar</a>':(EMPRESA?'<a href="#" id="emp-cancel">← Volver</a>':'')}</div>`);
@@ -993,6 +1030,10 @@ async function pantallaEmpresas(msg, editar){
       🔔 <b>${a.total}</b> vencimiento(s) o pendiente(s)${a.criticos?` · <b>${a.criticos} crítico(s)</b>`:""} — ver</button>`;
     banner.querySelector("button").onclick = panelAvisos;
   })();
+  const vcal = document.getElementById("ver-calendario");
+  if(vcal) vcal.onclick = ()=>pantallaCalendario();
+  const vfer = document.getElementById("ver-feriados");
+  if(vfer) vfer.onclick = pantallaFeriados;
   const vt = document.getElementById("ver-tablero");
   if(vt) vt.onclick = tableroEstudio;
   const vco = document.getElementById("ver-cola");
@@ -1052,6 +1093,13 @@ async function pantallaEmpresas(msg, editar){
       regimen_iva: document.getElementById("en-ri").value,
       mes_cierre: +document.getElementById("en-mc").value || 12,
       actividad: document.getElementById("en-ac").value.trim() || null,
+      es_agente_retencion: document.getElementById("en-ret").checked,
+      es_agente_percepcion: document.getElementById("en-perc").checked,
+      es_agente_informacion: document.getElementById("en-inf").checked,
+      tiene_empleados: document.getElementById("en-emp").checked,
+      exenta_anticipo_ire: document.getElementById("en-exa").checked,
+      inicio_actividades: document.getElementById("en-ia").value || null,
+      obligaciones_ruc: document.getElementById("en-obl").value.trim() || null,
     };
     if(!body.nombre) return;
     try{
@@ -1190,6 +1238,8 @@ async function pantallaConfigAvisos(){
     <label style="display:flex;align-items:center;gap:8px;margin:8px 0">
       <input type="checkbox" id="cf-activo" ${c.avisos_email_activo==="1"?"checked":""}> Activar el envío diario</label>
     <div class="fe-form">
+      <div class="fe-field"><label for="cf-py_venc_dias_aviso">Avisar con … días de anticipación</label>
+        <input id="cf-py_venc_dias_aviso" type="number" min="1" max="60" value="${c.py_venc_dias_aviso||7}"></div>
       ${inp("avisos_email_a","Enviar a","tu@correo.com, otro@correo.com")}
       ${inp("smtp_host","Servidor SMTP","smtp.gmail.com")}
       ${inp("smtp_port","Puerto","587")}
@@ -1211,7 +1261,7 @@ async function pantallaConfigAvisos(){
     <div class="login-foot"><a href="#" id="cf-volver">← Volver a empresas</a></div>`);
   document.getElementById("cf-volver").onclick = (e)=>{ e.preventDefault(); pantallaEmpresas(); };
   const guardar = async ()=>{
-    const claves = ["avisos_email_a","smtp_host","smtp_port","smtp_tls","smtp_user","smtp_from"];
+    const claves = ["py_venc_dias_aviso","avisos_email_a","smtp_host","smtp_port","smtp_tls","smtp_user","smtp_from"];
     for(const k of claves){
       const v = document.getElementById("cf-"+k).value.trim();
       await apiJson("/estudio/config", {clave:k, valor:v}, "PUT");
@@ -1234,6 +1284,218 @@ async function pantallaConfigAvisos(){
   };
 }
 
+/* ---------- calendario de vencimientos del estudio ---------- */
+let CAL_PER = null, CAL_ANUALES = false;
+const CAL_LABEL = {futuro:"a término", amarillo:"por vencer", rojo:"vencido",
+  azul:"presentado (falta pago)", verde:"al día", gris:"no aplica", sin_fecha:"sin fecha exacta"};
+
+function _mesNav(per, delta){
+  const [a,m] = per.split("-").map(Number); const d = new Date(a, m-1+delta, 1);
+  return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0");
+}
+function _diaDe(v){ return v ? v.slice(8,10) : "·"; }
+
+async function pantallaCalendario(){
+  let d;
+  try{ d = await api(`/estudio/calendario?anuales=${CAL_ANUALES?1:0}` + (CAL_PER?"&periodo="+CAL_PER:"")); }
+  catch(e){ return pantallaEmpresas(String(e.message||e).replace(/^\d+\s*/,"")); }
+  CAL_PER = d.periodo;
+  const grupos = [];
+  d.obligaciones.forEach(o=>{ const g = grupos.find(x=>x[0]===o.grupo); g? g[1].push(o) : grupos.push([o.grupo,[o]]); });
+  const th1 = grupos.map(([g,os])=>`<th class="grp" colspan="${os.length}">${g}</th>`).join("");
+  const th2 = grupos.flatMap(([,os])=>os.map(o=>
+    `<th title="${o.etiqueta}${o.obligacion_set?' · obligación '+o.obligacion_set:''}${o.dudoso?' — fecha a confirmar con un contador':''}">${o.corto||o.slug}${o.dudoso?' ?':''}</th>`)).join("");
+  const cols = grupos.flatMap(([,os])=>os.map(o=>o.slug));
+  const filas = d.clientes.map(c=>{
+    const cel = cols.map(s=>{
+      const x = c.celdas[s];
+      if(!x) return `<td><span class="cal-cell cal-gris">·</span></td>`;
+      const txt = x.estado==="verde"?"✓" : x.estado==="gris"?"—" : x.estado==="sin_fecha"?"?" : _diaDe(x.vence);
+      return `<td><span class="cal-cell cal-${x.estado}${x.dudoso?' cal-dudoso':''}"
+        data-slug="${c.slug}" data-ob="${s}" data-per="${x.periodo}"
+        title="${x.etiqueta} — ${x.periodo}${x.vence?' · vence '+x.vence:''} · ${CAL_LABEL[x.estado]||x.estado}">${txt}</span></td>`;
+    }).join("");
+    return `<tr><td class="cli"><button class="lk" data-cli="${c.slug}">${c.nombre}</button>
+      <br><span class="muted">${c.ruc||"sin RUC"}${c.dv!=null?"-"+c.dv:""}</span></td>${cel}</tr>`;
+  }).join("");
+  const r = d.resumen;
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>Calendario de vencimientos</h1>
+    <div class="cal-bar">
+      <button class="gh" id="cal-prev">‹</button>
+      <b>${d.periodo}</b>
+      <button class="gh" id="cal-next">›</button>
+      <label><input type="checkbox" id="cal-anuales" ${CAL_ANUALES?"checked":""}> incluir DJ anuales</label>
+      <span class="muted">${r.clientes} clientes · ${r.pendientes} pendientes${r.vencidas?` · <span class="neg">${r.vencidas} vencidas</span>`:""}</span>
+    </div>
+    <div class="cal-leg">
+      <span><b style="background:var(--ok)"></b>al día</span>
+      <span><b style="background:var(--accent)"></b>presentado, falta pago</span>
+      <span><b style="background:var(--warn)"></b>por vencer</span>
+      <span><b style="background:var(--bad)"></b>vencido</span>
+      <span><b style="background:var(--panel2);border:1px solid var(--line)"></b>a término</span>
+      <span>— no aplica · <span style="opacity:.7">?</span> fecha a confirmar</span>
+    </div>
+    <div class="err" id="err" style="display:none"></div>
+    <div style="overflow-x:auto"><table class="tbl-estudio cal-tbl">
+      <thead><tr><th></th>${th1}</tr><tr><th>Cliente</th>${th2}</tr></thead>
+      <tbody>${filas||'<tr><td class="muted">Sin clientes en tu cartera.</td></tr>'}</tbody>
+    </table></div>
+    <div class="login-foot"><a href="#" id="cal-volver">← Volver a empresas</a></div>`, true);
+  document.getElementById("cal-volver").onclick = e=>{ e.preventDefault(); pantallaEmpresas(); };
+  document.getElementById("cal-prev").onclick = ()=>{ CAL_PER = _mesNav(d.periodo,-1); pantallaCalendario(); };
+  document.getElementById("cal-next").onclick = ()=>{ CAL_PER = _mesNav(d.periodo,1); pantallaCalendario(); };
+  document.getElementById("cal-anuales").onchange = e=>{ CAL_ANUALES = e.target.checked; pantallaCalendario(); };
+  document.querySelectorAll(".cal-cell[data-slug]").forEach(s=>s.onclick=()=>
+    modalPresentacion(s.dataset.slug, s.dataset.ob, s.dataset.per, pantallaCalendario));
+  document.querySelectorAll(".lk[data-cli]").forEach(b=>b.onclick=()=>pantallaCalendarioCliente(b.dataset.cli));
+}
+
+async function modalPresentacion(slug, obligacion, periodo, alGuardar){
+  let cal, celda;
+  try{
+    cal = await api("/estudio/calendario/"+encodeURIComponent(slug));
+    for(const f of cal.obligaciones){ if(f.obligacion===obligacion)
+      for(const arr of Object.values(f.celdas)) for(const c of arr) if(c.periodo===periodo) celda = c; }
+  }catch(e){ return showErr(e); }
+  celda = celda || {obligacion, periodo, presentado:false, pagado:false, no_aplica:false, requiere_pago:true};
+  const meta = (await api("/estudio/obligaciones")).find(o=>o.slug===obligacion) || {etiqueta:obligacion};
+  const val = (k)=> celda[k]!=null ? String(celda[k]).replace(/"/g,"&quot;") : "";
+  const bg = el(`<div class="modal-bg"><div class="modal" style="max-width:460px">
+    <div class="hdr"><div><h2 style="margin:0;font-size:16px">${meta.etiqueta}</h2>
+      <span class="muted">${cal.nombre} · período ${periodo}${celda.vence?` · vence ${celda.vence}`:""}</span></div>
+      <button class="cierra">×</button></div>
+    <div class="err" id="pm-err" style="display:none"></div>
+    <div class="pres-sec"><h3>Presentación</h3>
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="p-pres" ${celda.presentado?"checked":""}> Presentada en Marangatú</label>
+      <div class="fe-form" style="margin-top:8px">
+        <div class="fe-field"><label>Fecha</label><input type="date" id="p-pres-en" value="${val('presentado_en')}"></div>
+        <div class="fe-field"><label>Nº de acuse</label><input id="p-acuse" value="${val('acuse')}"></div>
+        <div class="fe-field"><label>Monto declarado</label><input type="number" id="p-monto" value="${val('monto_declarado')}"></div>
+      </div></div>
+    ${celda.requiere_pago?`<div class="pres-sec"><h3>Pago</h3>
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="p-pag" ${celda.pagado?"checked":""}> Pagada</label>
+      <div class="fe-form" style="margin-top:8px">
+        <div class="fe-field"><label>Fecha</label><input type="date" id="p-pag-en" value="${val('pagado_en')}"></div>
+        <div class="fe-field"><label>Nº de boleta</label><input id="p-boleta" value="${val('boleta')}"></div>
+        <div class="fe-field"><label>Monto pagado</label><input type="number" id="p-mpag" value="${val('monto_pagado')}"></div>
+      </div></div>`:""}
+    <div class="pres-sec"><h3>Gestión</h3>
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="p-na" ${celda.no_aplica?"checked":""}> No aplica este período</label>
+      <div class="fe-field" style="margin-top:8px"><label>Nota</label><input id="p-nota" value="${val('nota')}"></div>
+    </div>
+    <div class="row" style="justify-content:flex-end;margin-top:6px">
+      <button class="gh" data-no>Cancelar</button><button class="act" data-si>Guardar</button></div>
+  </div></div>`);
+  const cerrar = ()=>{ bg.remove(); document.removeEventListener("keydown", esc); };
+  function esc(e){ if(e.key==="Escape") cerrar(); }
+  bg.querySelector(".cierra").onclick = cerrar;
+  bg.querySelector("[data-no]").onclick = cerrar;
+  bg.onclick = e=>{ if(e.target===bg) cerrar(); };
+  document.addEventListener("keydown", esc);
+  bg.querySelector("[data-si]").onclick = async ()=>{
+    const g = id => { const e = bg.querySelector("#"+id); return e ? (e.type==="checkbox"?e.checked:e.value.trim()) : null; };
+    const body = {obligacion, periodo,
+      presentado: g("p-pres"), presentado_en: g("p-pres-en")||null, acuse: g("p-acuse")||null,
+      monto_declarado: g("p-monto")? Number(g("p-monto")) : null,
+      no_aplica: g("p-na"), nota: g("p-nota")||null};
+    if(celda.requiere_pago){ body.pagado = g("p-pag"); body.pagado_en = g("p-pag-en")||null;
+      body.boleta = g("p-boleta")||null; body.monto_pagado = g("p-mpag")? Number(g("p-mpag")) : null; }
+    const sb = bg.querySelector("[data-si]"); sb.disabled = true; sb.textContent = "Guardando…";
+    try{ await apiJson("/estudio/presentacion/"+encodeURIComponent(slug), body, "PUT");
+      cerrar(); if(alGuardar) alGuardar(); }
+    catch(e){ sb.disabled = false; sb.textContent = "Guardar";
+      const e2 = bg.querySelector("#pm-err"); e2.textContent = String(e.message||e); e2.style.display = "block"; }
+  };
+  document.body.appendChild(bg);
+}
+
+async function pantallaCalendarioCliente(slug){
+  let d;
+  try{ d = await api("/estudio/calendario/"+encodeURIComponent(slug)); }
+  catch(e){ return pantallaCalendario(); }
+  const MESES = ["ene","feb","mar","abr","may","jun","jul","ago","sep","oct","nov","dic"];
+  const filas = d.obligaciones.map(f=>{
+    const cel = MESES.map((_,i)=>{
+      const mk = `${d.anio}-${String(i+1).padStart(2,"0")}`;
+      const arr = f.celdas[mk] || [];
+      if(!arr.length) return `<td><span class="cal-cell cal-gris">·</span></td>`;
+      return `<td>` + arr.map(c=>`<span class="cal-cell cal-${c.estado}${c.dudoso?' cal-dudoso':''}"
+        data-slug="${slug}" data-ob="${f.obligacion}" data-per="${c.periodo}"
+        title="${f.etiqueta} — ${c.periodo}${c.vence?' · vence '+c.vence:''}">${c.estado==='verde'?'✓':c.estado==='gris'?'—':_diaDe(c.vence)}</span>`).join(" ") + `</td>`;
+    }).join("");
+    return `<tr><td class="cli">${f.etiqueta}${f.dudoso?' <span class="muted">?</span>':''}</td>${cel}</tr>`;
+  }).join("");
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>${d.nombre}</h1>
+    <p><button class="gh" id="cc-prev">‹</button> <b style="margin:0 8px">${d.anio}</b>
+      <button class="gh" id="cc-next">›</button>
+      <span class="muted" style="margin-left:12px">${d.ficha.regimen_iva} · ${d.ficha.regimen_renta} · cierre mes ${d.ficha.mes_cierre}</span></p>
+    <div class="err" id="err" style="display:none"></div>
+    <div style="overflow-x:auto"><table class="tbl-estudio cal-tbl">
+      <thead><tr><th>Obligación</th>${MESES.map(m=>`<th>${m}</th>`).join("")}</tr></thead>
+      <tbody>${filas}</tbody></table></div>
+    <div class="login-foot"><a href="#" id="cc-volver">← Volver al calendario</a></div>`, true);
+  document.getElementById("cc-volver").onclick = e=>{ e.preventDefault(); pantallaCalendario(); };
+  document.getElementById("cc-prev").onclick = ()=>_ccNav(slug, d.anio-1);
+  document.getElementById("cc-next").onclick = ()=>_ccNav(slug, d.anio+1);
+  document.querySelectorAll(".cal-cell[data-slug]").forEach(s=>s.onclick=()=>
+    modalPresentacion(s.dataset.slug, s.dataset.ob, s.dataset.per, ()=>pantallaCalendarioCliente(slug)));
+}
+async function _ccNav(slug, anio){
+  CAL_ANIO_CLI = anio;
+  const d = await api(`/estudio/calendario/${encodeURIComponent(slug)}?anio=${anio}`).catch(()=>null);
+  if(d) pantallaCalendarioCliente(slug);   // el back respeta ?anio; recargamos con estado local
+}
+let CAL_ANIO_CLI = null;
+
+async function pantallaFeriados(){
+  const anio = CAL_FER_ANIO || new Date().getFullYear();
+  let lst;
+  try{ lst = await api("/estudio/feriados?anio="+anio); }
+  catch(e){ return pantallaEmpresas(String(e.message||e).replace(/^\d+\s*/,"")); }
+  const filas = lst.map(f=>`<tr><td>${f.fecha}</td><td>${f.nombre}${f.editable?` <span class="muted">· ${f.fuente}</span>`:''}</td>
+    <td class="r">${f.editable?`<button class="gh fer-del" data-f="${f.fecha}">quitar</button>`
+      :`<button class="gh fer-lab" data-f="${f.fecha}" data-n="${f.nombre.replace(/"/g,'&quot;')}">marcar laborable</button>`}</td></tr>`).join("");
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>Feriados nacionales</h1>
+    <p><button class="gh" id="fer-prev">‹</button> <b style="margin:0 8px">${anio}</b>
+      <button class="gh" id="fer-next">›</button>
+      ${lst[0]&&lst[0].estimado?' <span class="badge warn">año estimado — verificar con los decretos</span>':''}</p>
+    <p class="muted">Agregá acá un asueto decretado, o marcá <i>laborable</i> un feriado que este año se corrió de fecha.</p>
+    <div class="err" id="err" style="display:none"></div>
+    <div class="fe-form" style="max-width:520px">
+      <div class="fe-field"><label>Fecha</label><input type="date" id="fer-fecha"></div>
+      <div class="fe-field"><label>Nombre</label><input id="fer-nombre" placeholder="Asueto…"></div>
+      <div class="fe-field"><label>&nbsp;</label><label style="font-weight:400"><input type="checkbox" id="fer-lab"> no es feriado (laborable)</label></div>
+    </div>
+    <button class="gh" id="fer-add" style="margin:8px 0">Agregar excepción</button>
+    <div style="overflow-x:auto"><table class="tbl-estudio">
+      <thead><tr><th>Fecha</th><th>Nombre</th><th></th></tr></thead><tbody>${filas}</tbody></table></div>
+    <div class="login-foot"><a href="#" id="fer-volver">← Volver a empresas</a></div>`, true);
+  document.getElementById("fer-volver").onclick = e=>{ e.preventDefault(); pantallaEmpresas(); };
+  document.getElementById("fer-prev").onclick = ()=>{ CAL_FER_ANIO = anio-1; pantallaFeriados(); };
+  document.getElementById("fer-next").onclick = ()=>{ CAL_FER_ANIO = anio+1; pantallaFeriados(); };
+  document.getElementById("fer-add").onclick = async ()=>{
+    const fecha = document.getElementById("fer-fecha").value, nombre = document.getElementById("fer-nombre").value.trim();
+    if(!fecha || !nombre) return showErr("Poné la fecha y el nombre");
+    try{ await apiJson("/estudio/feriados", {fecha, nombre, laborable: document.getElementById("fer-lab").checked}, "PUT");
+      pantallaFeriados(); }catch(e){ showErr(e); }
+  };
+  document.querySelectorAll(".fer-del").forEach(b=>b.onclick=async ()=>{
+    try{ await api("/estudio/feriados/"+encodeURIComponent(b.dataset.f), {method:"DELETE"}); pantallaFeriados(); }
+    catch(e){ showErr(e); }
+  });
+  document.querySelectorAll(".fer-lab").forEach(b=>b.onclick=async ()=>{
+    try{ await apiJson("/estudio/feriados", {fecha:b.dataset.f, nombre:b.dataset.n+" (corrido)", laborable:true}, "PUT");
+      pantallaFeriados(); }catch(e){ showErr(e); }
+  });
+}
+let CAL_FER_ANIO = null;
+
 let CHK_PER = null;
 async function pantallaColaOperativa(){
   let d;
@@ -1255,7 +1517,7 @@ async function pantallaColaOperativa(){
       <thead><tr><th>Prioridad</th><th>Cliente</th><th>Trabajo</th><th></th></tr></thead>
       <tbody>${filas||'<tr><td colspan="4" class="muted">Todo al día. ✓</td></tr>'}</tbody>
     </table></div>
-    <div class="login-foot"><a href="#" id="cola-volver">← Volver a empresas</a></div>`);
+    <div class="login-foot"><a href="#" id="cola-volver">← Volver a empresas</a></div>`, true);
   document.getElementById("cola-volver").onclick = (e)=>{ e.preventDefault(); pantallaEmpresas(); };
   document.querySelectorAll(".cola-hecho").forEach(b=>b.onclick=async e=>{
     e.stopPropagation();
@@ -1290,7 +1552,7 @@ async function pantallaChecklist(){
     <div style="overflow-x:auto"><table class="tbl-estudio chk-tbl">
       <thead><tr><th>Cliente</th>${head}</tr></thead><tbody>${filas||'<tr><td>Sin clientes.</td></tr>'}</tbody>
     </table></div>
-    <div class="login-foot"><a href="#" id="chk-volver">← Volver a empresas</a></div>`);
+    <div class="login-foot"><a href="#" id="chk-volver">← Volver a empresas</a></div>`, true);
   document.getElementById("chk-ver").onclick = ()=>{ CHK_PER = document.getElementById("chk-per").value; pantallaChecklist(); };
   document.getElementById("chk-volver").onclick = (e)=>{ e.preventDefault(); pantallaEmpresas(); };
   document.querySelectorAll(".chk-tbl .lk").forEach(b=>b.onclick=()=>{
@@ -1333,7 +1595,7 @@ async function tableroEstudio(){
       <thead><tr><th>Cliente</th><th>Asientos<br>del mes</th><th>IVA del<br>período</th><th>Vence<br>SET</th><th>Alertas</th></tr></thead>
       <tbody>${filas||'<tr><td colspan="5" class="muted">Sin clientes activos.</td></tr>'}</tbody>
     </table></div>
-    <div class="login-foot"><a href="#" id="te-volver">← Volver a empresas</a></div>`);
+    <div class="login-foot"><a href="#" id="te-volver">← Volver a empresas</a></div>`, true);
   document.querySelectorAll(".tbl-estudio tbody tr[data-slug]").forEach(tr=>tr.onclick=()=>{
     setEmpresa(tr.dataset.slug);
     EMP_NOMBRE = tr.querySelector("strong").textContent;
@@ -2842,7 +3104,7 @@ function authArt(){
     <text x="150" y="320" text-anchor="middle" dominant-baseline="central" font-family="Space Grotesk, Inter, sans-serif" font-size="25" font-weight="700" fill="#fff">Gs</text>
   </svg>`;
 }
-function authShell(inner){
+function authShell(inner, ancho){
   const empresa = CFG.fe_razon_social || "Aranduka";
   const amb = CFG.fe_ambiente==="produccion" ? "🟢 Ambiente de producción" : "🧪 Ambiente de pruebas";
   const foot = [(empresa && empresa!=="Aranduka") ? empresa : null, CFG.pais||"PY", CFG.moneda||"PYG", amb].filter(Boolean).join(" · ");
@@ -2856,7 +3118,7 @@ function authShell(inner){
         <div class="art">${authArt()}</div>
         <div class="foot">${foot}</div>
       </div>
-      <div class="formside"><div class="login-card">${inner}</div></div>
+      <div class="formside"><div class="login-card${ancho?' ancho':''}">${inner}</div></div>
     </div>`;
 }
 function renderWelcome(){

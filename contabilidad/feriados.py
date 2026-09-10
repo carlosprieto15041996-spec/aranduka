@@ -127,8 +127,11 @@ def _base_calculada(anio: int) -> dict[str, str]:
 _CACHE_BASE: dict[int, dict[str, str]] = {}
 
 
-def _con_nombres(anio: int, con_control=None) -> tuple[dict[str, str], bool]:
-    """({fecha_iso: nombre}, estimado) del año, con las excepciones de la base."""
+def _con_nombres(anio: int, con_control=None, con_fuente: bool = False):
+    """({fecha_iso: nombre}, estimado) del año, con las excepciones de la base.
+    Si `con_fuente`, los valores son (nombre, fuente) donde fuente es
+    'calculado' | 'ley' | 'decreto' | 'manual' — sólo las != 'calculado' se
+    pueden quitar desde la pantalla."""
     if anio in FERIADOS_POR_ANIO:
         base = dict(FERIADOS_POR_ANIO[anio])
         estimado = False
@@ -137,19 +140,24 @@ def _con_nombres(anio: int, con_control=None) -> tuple[dict[str, str], bool]:
             _CACHE_BASE[anio] = _base_calculada(anio)
         base = dict(_CACHE_BASE[anio])
         estimado = True
+    fuentes = {f: "calculado" for f in base}
 
     if con_control is not None:
         try:
             filas = con_control.execute(
-                "SELECT fecha, nombre, laborable FROM feriado WHERE fecha BETWEEN ? AND ?",
+                "SELECT fecha, nombre, laborable, fuente FROM feriado WHERE fecha BETWEEN ? AND ?",
                 (f"{anio}-01-01", f"{anio}-12-31")).fetchall()
         except Exception:
             filas = []
         for f in filas:
             if f["laborable"]:
                 base.pop(f["fecha"], None)
+                fuentes.pop(f["fecha"], None)
             else:
                 base[f["fecha"]] = f["nombre"]
+                fuentes[f["fecha"]] = f["fuente"] or "manual"
+    if con_fuente:
+        return {k: (base[k], fuentes.get(k, "calculado")) for k in base}, estimado
     return base, estimado
 
 
@@ -189,11 +197,15 @@ def dia_habil_anterior(d: _dt.date, con_control=None) -> _dt.date:
 
 
 def listar(anio: int | None = None, con_control=None) -> list[dict]:
-    """[{fecha, nombre, estimado}] ordenado, para mostrar el calendario del año."""
+    """[{fecha, nombre, fuente, editable, estimado}] ordenado, para la pantalla."""
     anio = anio or _dt.date.today().year
-    nombres, estimado = _con_nombres(anio, con_control)
-    return [{"fecha": f, "nombre": nombres[f], "estimado": estimado}
-            for f in sorted(nombres)]
+    datos, estimado = _con_nombres(anio, con_control, con_fuente=True)
+    out = []
+    for f in sorted(datos):
+        nombre, fuente = datos[f]
+        out.append({"fecha": f, "nombre": nombre, "fuente": fuente,
+                    "editable": fuente != "calculado", "estimado": estimado})
+    return out
 
 
 def set_excepcion(con_control, fecha: str, nombre: str, laborable: int = 0,
