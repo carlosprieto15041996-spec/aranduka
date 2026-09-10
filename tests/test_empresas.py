@@ -226,6 +226,27 @@ def test_ficha_rechaza_dv_malo(control):
         empresas.crear(control, "Y SA", ficha={"mes_cierre": 13})
 
 
+def test_ficha_fiscal(control):
+    e = empresas.crear(control, "Retenedora SA", "80017578-6", ficha={
+        "es_agente_retencion": True, "tiene_empleados": True,
+        "inicio_actividades": "2019-03-01", "obligaciones_ruc": "211 - 725 - 955"})
+    f = empresas.obtener(control, e["slug"])
+    assert f["es_agente_retencion"] == 1 and f["tiene_empleados"] == 1
+    assert f["es_agente_percepcion"] == 0                      # default
+    assert f["inicio_actividades"] == "2019-03-01"
+    # el flag de agente de retención se refleja en la base del cliente
+    ce = conectar_empresa(e["slug"])
+    assert config.get(ce, "es_agente_retencion") == "1"
+    ce.close()
+
+    # un False explícito no se pierde
+    empresas.actualizar(control, e["slug"], {"es_agente_retencion": False})
+    assert empresas.obtener(control, e["slug"])["es_agente_retencion"] == 0
+
+    with pytest.raises(empresas.ErrorEmpresa):
+        empresas.actualizar(control, e["slug"], {"inicio_actividades": "ayer"})
+
+
 def test_tablero_estudio(control):
     from contabilidad import estudio
     empresas.crear(control, "Aurora SA", "80012345-0")

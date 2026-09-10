@@ -38,6 +38,7 @@ DEFAULTS: dict[str, str] = {
     "py_anticipo_meses": "5,7,9,11",     # meses del año en que vence cada cuota
     "py_anticipo_cuenta": "4774",        # cuenta del activo donde se registran los anticipos pagados
     "py_anticipo_ire_exento_hasta": "10000000",  # IRE: sin anticipos si el promedio de 3 años ≤ esto (RG 123/2022)
+    "py_venc_dias_aviso": "7",           # días de anticipación de la franja ámbar del calendario del estudio
     # --- facturación electrónica (SIFEN) — completar con los datos reales del emisor ---
     "fe_ruc": "80000000",               # RUC del emisor sin DV
     "fe_dv": "0",

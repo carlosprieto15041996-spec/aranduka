@@ -18,13 +18,20 @@ class ErrorEmpresa(Exception):
 
 
 _COLS = ("id, slug, nombre, ruc, dv, tipo_persona, regimen_iva, regimen_renta, "
-         "mes_cierre, actividad, email, telefono, notas, activa, creado_en")
+         "mes_cierre, actividad, email, telefono, notas, "
+         "es_agente_retencion, es_agente_percepcion, es_agente_informacion, "
+         "tiene_empleados, exenta_anticipo_ire, inicio_actividades, obligaciones_ruc, "
+         "activa, creado_en")
 
 TIPOS_PERSONA = ("fisica", "juridica")
 REGIMENES_IVA = ("general", "simplificado", "ninguno")
 REGIMENES_RENTA = ("ire_general", "ire_simple", "resimple", "irp", "ninguno")
+# campos booleanos de la ficha fiscal (0/1); se preservan aunque lleguen como False
+CAMPOS_FISCAL_BOOL = ("es_agente_retencion", "es_agente_percepcion", "es_agente_informacion",
+                      "tiene_empleados", "exenta_anticipo_ire")
 CAMPOS_FICHA = ("nombre", "ruc", "tipo_persona", "regimen_iva", "regimen_renta",
-                "mes_cierre", "actividad", "email", "telefono", "notas")
+                "mes_cierre", "actividad", "email", "telefono", "notas",
+                "inicio_actividades", "obligaciones_ruc", *CAMPOS_FISCAL_BOOL)
 
 
 def _ruc_y_dv(ruc: str | None):
@@ -76,9 +83,20 @@ def _normalizar_ficha(datos: dict) -> dict:
         if not 1 <= m <= 12:
             raise ErrorEmpresa("mes_cierre debe estar entre 1 y 12")
         out["mes_cierre"] = m
-    for campo in ("actividad", "email", "telefono", "notas"):
+    for campo in ("actividad", "email", "telefono", "notas", "obligaciones_ruc"):
         if campo in datos:
             out[campo] = (datos[campo] or "").strip() or None
+    if "inicio_actividades" in datos:
+        v = (datos["inicio_actividades"] or "").strip()
+        if v:
+            try:
+                date.fromisoformat(v)
+            except ValueError:
+                raise ErrorEmpresa("inicio_actividades debe ser una fecha AAAA-MM-DD")
+        out["inicio_actividades"] = v or None
+    for campo in CAMPOS_FISCAL_BOOL:
+        if campo in datos:              # 'in', no .get(): no perder un False explícito
+            out[campo] = 1 if datos[campo] else 0
     return out
 
 
@@ -202,7 +220,9 @@ def _sembrar_base(slug: str, ficha: dict, plan_base: bool) -> None:
             config.set(c, "fe_ruc", ficha["ruc"])
             if ficha.get("dv") is not None:
                 config.set(c, "fe_dv", str(ficha["dv"]))
-        if ficha.get("regimen_renta") == "resimple" or ficha.get("regimen_iva") == "ninguno":
+        if ficha.get("es_agente_retencion"):
+            config.set(c, "es_agente_retencion", "1")
+        elif ficha.get("regimen_renta") == "resimple" or ficha.get("regimen_iva") == "ninguno":
             config.set(c, "es_agente_retencion", "0")
         if plan_base:
             from . import cuentas
@@ -280,6 +300,8 @@ def actualizar(con_control, slug: str, cambios: dict, usuario: str = "sistema") 
                 config.set(c, "fe_ruc", f["ruc"])
                 if f.get("dv") is not None:
                     config.set(c, "fe_dv", str(f["dv"]))
+            if "es_agente_retencion" in f:   # el cálculo contable del cliente lo lee de su propia base
+                config.set(c, "es_agente_retencion", str(f["es_agente_retencion"]))
             c.commit()
         finally:
             c.close()
@@ -319,6 +341,7 @@ def eliminar(con_control, slug: str, usuario: str = "sistema") -> None:
     except Exception as e:  # noqa: BLE001
         raise ErrorEmpresa(f"No se pudo eliminar la base de datos del cliente: {e}") from e
     con_control.execute("DELETE FROM empresa_usuario WHERE empresa_slug = ?", (slug,))
+    con_control.execute("DELETE FROM presentacion WHERE empresa_slug = ?", (slug,))
     con_control.execute("DELETE FROM empresa WHERE slug = ?", (slug,))
     auditar(con_control, "eliminar", "empresa", slug, None, usuario)
     con_control.commit()

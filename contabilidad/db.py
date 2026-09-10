@@ -437,6 +437,14 @@ _MIGRACIONES = [
     ("empresa", "email", "TEXT"),
     ("empresa", "telefono", "TEXT"),
     ("empresa", "notas", "TEXT"),
+    # ficha fiscal: alimenta el calendario de vencimientos (contabilidad/vencimientos.py)
+    ("empresa", "es_agente_retencion", "INTEGER NOT NULL DEFAULT 0"),
+    ("empresa", "es_agente_percepcion", "INTEGER NOT NULL DEFAULT 0"),
+    ("empresa", "es_agente_informacion", "INTEGER NOT NULL DEFAULT 0"),
+    ("empresa", "tiene_empleados", "INTEGER NOT NULL DEFAULT 0"),
+    ("empresa", "exenta_anticipo_ire", "INTEGER NOT NULL DEFAULT 0"),
+    ("empresa", "inicio_actividades", "TEXT"),
+    ("empresa", "obligaciones_ruc", "TEXT"),
     # cuenta de resultado habitual del tercero (imputación automática de facturas)
     ("tercero", "cuenta_resultado", "TEXT"),
     # segundo factor de autenticación (TOTP), solo en la base de control

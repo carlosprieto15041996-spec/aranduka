@@ -531,6 +531,15 @@ CREATE TABLE IF NOT EXISTS empresa (
     email         TEXT,
     telefono      TEXT,
     notas         TEXT,
+    -- ficha fiscal: de estos campos + regimen_iva/regimen_renta/mes_cierre se
+    -- deriva el calendario de obligaciones del cliente (contabilidad/vencimientos.py)
+    es_agente_retencion   INTEGER NOT NULL DEFAULT 0,  -- designado agente de retención (F122/F525)
+    es_agente_percepcion  INTEGER NOT NULL DEFAULT 0,
+    es_agente_informacion INTEGER NOT NULL DEFAULT 0,  -- obligado a DJ informativas (955/956, nómina)
+    tiene_empleados       INTEGER NOT NULL DEFAULT 0,  -- IPS / MTESS / nómina DNIT
+    exenta_anticipo_ire   INTEGER NOT NULL DEFAULT 0,  -- promedio de IRE ≤ tope: sin anticipos
+    inicio_actividades    TEXT,                        -- fecha ISO de inicio de actividades
+    obligaciones_ruc      TEXT,                        -- texto libre: lo que muestra el RUC en Marangatú
     activa        INTEGER NOT NULL DEFAULT 1,
     creado_en     TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -634,3 +643,43 @@ CREATE TABLE IF NOT EXISTS auditoria (
     hash          TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_auditoria_entidad ON auditoria(entidad, entidad_id);
+
+-- ---------- Calendario de vencimientos del estudio ----------
+-- Estado de cada obligación de cada cliente, por período. Vive en la base de
+-- CONTROL (como tarea_mes / honorario). `obligacion` es la clave del catálogo
+-- de contabilidad/vencimientos.py: TEXT libre, sin FK ni CHECK (igual que
+-- tarea_mes.clave), así agregar o renombrar una obligación no pide migración.
+CREATE TABLE IF NOT EXISTS presentacion (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    empresa_slug     TEXT NOT NULL,
+    obligacion       TEXT NOT NULL,
+    periodo          TEXT NOT NULL,          -- 'AAAA-MM' | 'AAAA-Tn' | 'AAAA'
+    vence            TEXT,                   -- fecha ISO ya trasladada a día hábil (caché)
+    presentado       INTEGER NOT NULL DEFAULT 0,
+    presentado_en    TEXT,
+    acuse            TEXT,                   -- nro de acuse / comprobante de recepción Marangatú
+    monto_declarado  REAL,                   -- impuesto determinado / saldo de la DJ
+    pagado           INTEGER NOT NULL DEFAULT 0,
+    pagado_en        TEXT,
+    boleta           TEXT,                   -- nro de boleta de pago
+    monto_pagado     REAL,
+    no_aplica        INTEGER NOT NULL DEFAULT 0,
+    responsable      TEXT,                   -- usuario del estudio; NULL = encargado del cliente
+    nota             TEXT,
+    actualizado_en   TEXT NOT NULL DEFAULT (datetime('now')),
+    actualizado_por  TEXT NOT NULL DEFAULT 'sistema',
+    UNIQUE (empresa_slug, obligacion, periodo)
+);
+CREATE INDEX IF NOT EXISTS ix_presentacion_periodo ON presentacion(periodo);
+CREATE INDEX IF NOT EXISTS ix_presentacion_emp ON presentacion(empresa_slug, periodo);
+
+-- Feriados nacionales de Paraguay: SOLO excepciones (asuetos decretados, o
+-- marcar laborable=1 un feriado que este año se corrió de fecha). Los fijos y
+-- la Semana Santa se calculan en contabilidad/feriados.py.
+CREATE TABLE IF NOT EXISTS feriado (
+    fecha      TEXT PRIMARY KEY,             -- 'AAAA-MM-DD'
+    nombre     TEXT NOT NULL,
+    laborable  INTEGER NOT NULL DEFAULT 0,   -- 1 = ese día NO es feriado (anula el calculado)
+    fuente     TEXT NOT NULL DEFAULT 'manual',  -- 'ley' | 'decreto' | 'manual'
+    creado_en  TEXT NOT NULL DEFAULT (datetime('now'))
+);
