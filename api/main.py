@@ -1173,6 +1173,17 @@ def estudio_checklist(periodo: Optional[str] = None):
         con.close()
 
 
+@app.get("/estudio/cola", dependencies=[Perm("*")])
+def estudio_cola(periodo: Optional[str] = None):
+    """Trabajo pendiente priorizado para operar todos los clientes del estudio."""
+    from contabilidad import estudio as estudio_mod
+    con = db_control()
+    try:
+        return estudio_mod.cola_operativa(con, periodo)
+    finally:
+        con.close()
+
+
 @app.get("/estudio/avisos", dependencies=[Perm("*")])
 def estudio_avisos(dias: int = 7):
     from contabilidad import estudio as estudio_mod

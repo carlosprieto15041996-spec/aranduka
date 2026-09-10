@@ -931,7 +931,7 @@ async function pantallaEmpresas(msg, editar){
     <div class="err" id="err" style="${msg?'display:block':''}">${msg||""}</div>
     ${ed?"":'<div id="avisos-banner"></div>'}
     ${ed||!esAdmin?"":`<div class="estudio-acc">
-      ${lista.length?'<button class="gh" id="ver-tablero">📊 Tablero del estudio</button><button class="gh" id="ver-checklist">✅ Checklist mensual</button><button class="gh" id="ver-honorarios">💰 Honorarios</button>':""}
+      ${lista.length?'<button class="gh" id="ver-cola">⚡ Cola operativa</button><button class="gh" id="ver-tablero">📊 Tablero del estudio</button><button class="gh" id="ver-checklist">✅ Checklist mensual</button><button class="gh" id="ver-honorarios">💰 Honorarios</button>':""}
       <button class="gh" id="cfg-avisos">🔔 Recordatorios por email</button>
       <button class="gh" id="act-padron">🔄 Actualizar padrón RUC</button>
     </div>
@@ -995,6 +995,8 @@ async function pantallaEmpresas(msg, editar){
   })();
   const vt = document.getElementById("ver-tablero");
   if(vt) vt.onclick = tableroEstudio;
+  const vco = document.getElementById("ver-cola");
+  if(vco) vco.onclick = pantallaColaOperativa;
   const vh = document.getElementById("ver-honorarios");
   if(vh) vh.onclick = pantallaHonorarios;
   const vc = document.getElementById("ver-checklist");
@@ -1233,6 +1235,39 @@ async function pantallaConfigAvisos(){
 }
 
 let CHK_PER = null;
+async function pantallaColaOperativa(){
+  let d;
+  try{ d = await api("/estudio/cola"); }
+  catch(e){ return pantallaEmpresas(String(e.message||e).replace(/^\d+\s*/,"")); }
+  const prioridad = {3:"crítica",2:"prioritaria",1:"pendiente"};
+  const filas = d.tareas.map(t=>`<tr data-slug="${t.slug}">
+    <td><span class="al ${t.urgencia===3?'al-vencido':t.urgencia===2?'al-vence_pronto':''}">${prioridad[t.urgencia]}</span></td>
+    <td><strong>${t.cliente}</strong></td>
+    <td>${t.titulo}<br><span class="muted">${t.origen==='checklist'?'Checklist '+t.periodo:'Vencimiento / aviso'}${t.fecha?' · '+t.fecha:''}</span></td>
+    <td class="r">${t.manual?`<button class="gh cola-hecho" data-slug="${t.slug}" data-clave="${t.tipo}">marcar hecho</button>`:'<button class="gh cola-abrir">abrir</button>'}</td>
+  </tr>`).join("");
+  authShell(`
+    <div class="mark">${MARK}</div>
+    <h1>Cola operativa</h1>
+    <p>Período ${d.periodo} · ${d.resumen.total} pendientes · ${d.resumen.clientes} clientes${d.resumen.criticas?` · <span class="neg">${d.resumen.criticas} críticas</span>`:""}</p>
+    <div class="err" id="err" style="display:none"></div>
+    <div style="overflow-x:auto"><table class="tbl-estudio">
+      <thead><tr><th>Prioridad</th><th>Cliente</th><th>Trabajo</th><th></th></tr></thead>
+      <tbody>${filas||'<tr><td colspan="4" class="muted">Todo al día. ✓</td></tr>'}</tbody>
+    </table></div>
+    <div class="login-foot"><a href="#" id="cola-volver">← Volver a empresas</a></div>`);
+  document.getElementById("cola-volver").onclick = (e)=>{ e.preventDefault(); pantallaEmpresas(); };
+  document.querySelectorAll(".cola-hecho").forEach(b=>b.onclick=async e=>{
+    e.stopPropagation();
+    try{ await apiJson("/estudio/checklist/"+encodeURIComponent(b.dataset.slug),
+      {periodo:d.periodo, clave:b.dataset.clave, hecho:true}, "PUT"); pantallaColaOperativa(); }
+    catch(err){ showErr(err); }
+  });
+  document.querySelectorAll(".tbl-estudio tbody tr[data-slug]").forEach(tr=>tr.onclick=()=>{
+    setEmpresa(tr.dataset.slug); EMP_NOMBRE = tr.querySelector("strong").textContent; arrancar();
+  });
+}
+
 async function pantallaChecklist(){
   let d;
   try{ d = await api("/estudio/checklist" + (CHK_PER?"?periodo="+CHK_PER:"")); }

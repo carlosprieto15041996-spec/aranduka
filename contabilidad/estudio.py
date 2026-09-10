@@ -212,6 +212,69 @@ def checklist_set(con_control, slug, periodo, clave, hecho, nota=None, usuario="
     con_control.commit()
 
 
+# --------------------------------------------------------------- cola operativa
+def cola_operativa(con_control, periodo: str | None = None, hoy: str | None = None) -> dict:
+    """Devuelve una única lista priorizada del trabajo pendiente del estudio.
+
+    Reúne vencimientos y tareas mensuales incompletas que antes estaban en dos
+    pantallas distintas. No marca nada automáticamente: cada elemento conserva
+    su origen y, por lo tanto, sigue siendo auditable desde el checklist.
+    """
+    hoy = hoy or date.today().isoformat()
+    periodo = periodo or hoy[:7]
+    prioridad_tarea = {
+        "ventas": 2, "compras": 2, "banco": 2, "nomina": 2,
+        "iva": 2, "honorario": 1, "cierre": 1,
+    }
+    tareas = []
+
+    # Un horizonte mayor que la campana diaria permite planificar trabajo,
+    # mientras que `avisos` mantiene los vencidos primero por urgencia 3.
+    for aviso in avisos(con_control, hoy=hoy, dias_aviso=30)["avisos"]:
+        tareas.append({
+            "id": f"aviso:{aviso['slug']}:{aviso['tipo']}:{aviso.get('fecha') or ''}",
+            "origen": "aviso",
+            "slug": aviso["slug"],
+            "cliente": aviso["cliente"],
+            "tipo": aviso["tipo"],
+            "titulo": aviso["texto"],
+            "urgencia": aviso["urgencia"],
+            "fecha": aviso.get("fecha"),
+            "periodo": periodo,
+            "manual": False,
+        })
+
+    for cliente in checklist(con_control, periodo)["clientes"]:
+        for item in cliente["items"]:
+            if item["hecho"]:
+                continue
+            tareas.append({
+                "id": f"checklist:{cliente['slug']}:{periodo}:{item['clave']}",
+                "origen": "checklist",
+                "slug": cliente["slug"],
+                "cliente": cliente["nombre"],
+                "tipo": item["clave"],
+                "titulo": item["label"],
+                "urgencia": prioridad_tarea.get(item["clave"], 1),
+                "fecha": None,
+                "periodo": periodo,
+                "manual": not item["auto"],
+            })
+
+    tareas.sort(key=lambda t: (-t["urgencia"], t["fecha"] or "9999-12-31",
+                               t["cliente"].lower(), t["titulo"]))
+    return {
+        "hoy": hoy,
+        "periodo": periodo,
+        "resumen": {
+            "total": len(tareas),
+            "criticas": sum(1 for t in tareas if t["urgencia"] == 3),
+            "clientes": len({t["slug"] for t in tareas}),
+        },
+        "tareas": tareas,
+    }
+
+
 # --------------------------------------------------------------- avisos de vencimiento
 def _mes_anterior(periodo: str) -> str:
     anio, mes = int(periodo[:4]), int(periodo[5:7])

@@ -201,12 +201,12 @@ def test_middleware_bloquea_cliente_no_asignado(control, monkeypatch):
         assert len(r.json()) == 2
 
         # las vistas del estudio y de sistema le dan 403 al contador
-        for ep in ("/estudio/avisos", "/estudio/checklist", "/estudio/config",
+        for ep in ("/estudio/avisos", "/estudio/checklist", "/estudio/cola", "/estudio/config",
                    "/honorarios/tablero", f"/empresas/{a['slug']}/equipo",
                    "/usuarios", "/roles", "/auditoria"):
             assert cli.get(ep, headers=h).status_code == 403, ep
         # y al admin no (algunas necesitan contexto de empresa, por eso no exijo 200)
-        for ep in ("/estudio/avisos", "/honorarios/tablero", "/usuarios", "/roles"):
+        for ep in ("/estudio/avisos", "/estudio/cola", "/honorarios/tablero", "/usuarios", "/roles"):
             assert cli.get(ep, headers={"Authorization": f"Bearer {atok}"}).status_code == 200, ep
 
 
@@ -286,6 +286,21 @@ def test_checklist_mensual(control):
     fila2 = next(c for c in d2["clientes"] if c["slug"] == e["slug"])
     b = next(i for i in fila2["items"] if i["clave"] == "banco")
     assert b["hecho"] is True and b["nota"] == "conciliado con extracto"
+
+
+def test_cola_operativa_prioriza_y_conserva_accion_manual(control):
+    from contabilidad import estudio, honorarios
+    e = empresas.crear(control, "Aurora SA", "80017726-6")
+    honorarios.plan_set(control, e["slug"], 1_000_000)
+
+    cola = estudio.cola_operativa(control, periodo="2026-09", hoy="2026-09-25")
+    assert cola["resumen"]["total"] > 0
+    assert cola["tareas"] == sorted(
+        cola["tareas"], key=lambda t: (-t["urgencia"], t["fecha"] or "9999-12-31",
+                                        t["cliente"].lower(), t["titulo"]))
+    banco = next(t for t in cola["tareas"] if t["tipo"] == "banco")
+    assert banco["origen"] == "checklist" and banco["manual"] is True
+    assert any(t["tipo"] == "iva_vencido" and t["urgencia"] == 3 for t in cola["tareas"])
 
 
 def test_avisos_vencimientos(control):
