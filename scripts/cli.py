@@ -4,6 +4,7 @@
     contable demo               carga datos de ejemplo
     contable serve [--port N]   levanta la API + interfaz web
     contable backup [etiqueta]  crea una copia de seguridad
+    contable estudio migrar-iva  pasa el checklist de IVA viejo al calendario de vencimientos
     contable <reporte> ...      cualquier subcomando de scripts.reportes
 """
 from __future__ import annotations
@@ -42,6 +43,14 @@ def main(argv: list[str] | None = None) -> int:
         from contabilidad import backups
         r = backups.crear_backup(etiqueta=rest[0] if rest else None)
         print(f"Copia creada: {r['archivo']} ({r['bytes']:,} B)")
+        return 0
+    if cmd == "estudio" and rest[:1] == ["migrar-iva"]:
+        from contabilidad import conectar, inicializar, vencimientos
+        con = conectar()
+        inicializar(con)
+        n = vencimientos.migrar_tarea_mes_iva(con)
+        con.close()
+        print(f"{n} presentación(es) de IVA migradas del checklist al calendario.")
         return 0
 
     from scripts.reportes import main as reportes_main
