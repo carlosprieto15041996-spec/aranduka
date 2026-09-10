@@ -166,7 +166,7 @@ CATALOGO: list[Obligacion] = [
     Obligacion("eeff_948", "Estados financieros — obligación 948", "Renta", "", "948",
                "anual", "cierre_mas_meses",
                lambda f: f.tipo_persona == "juridica" and f.regimen_renta in ("ire_general", "ire_simple"),
-               params={"meses": 4}, dudoso=True),
+               params={"meses": 4}, dudoso=True, abrev="EEFF 948"),
     # ---- Renta personal ----
     Obligacion("irp_f515", "DJ anual de IRP — Formulario 515", "Renta", "515", "",
                "anual", "cierre_mas_meses", lambda f: f.regimen_renta == "irp",
@@ -279,29 +279,31 @@ def _cuota_anual_en_mes(o: Obligacion, mes_cierre: int, aaaa_mm: str) -> str | N
     return None
 
 
-def periodos_en_mes(o: Obligacion, mes_cierre: int, aaaa_mm: str) -> list[str]:
+def periodos_en_mes(o: Obligacion, ficha: FichaFiscal, aaaa_mm: str) -> list[str]:
     """Los períodos-de-obligación cuyo vencimiento NOMINAL cae en el mes de grilla."""
+    grid_a, grid_m = int(aaaa_mm[:4]), int(aaaa_mm[5:7])
+    if o.regla == "mes_por_ruc":
+        return [str(grid_a)] if MES_ACT_RUC.get(ultimo_digito(ficha.ruc)) == grid_m else []
     if o.periodicidad == "mensual":
         return [_mes_delta(aaaa_mm, -2 if o.regla == "dji" else -1)]
     if o.periodicidad == "trimestral":
-        grid_a, grid_m = int(aaaa_mm[:4]), int(aaaa_mm[5:7])
         out = []
         for k in (1, 2, 3, 4):
-            m = (_mes_anticipo_ire(mes_cierre, k) if o.regla == "anticipo_ire" else 3 * k)
+            m = (_mes_anticipo_ire(ficha.mes_cierre, k) if o.regla == "anticipo_ire" else 3 * k)
             if m == grid_m:
                 out.append(f"{grid_a}-T{k}")
         return out
     if o.periodicidad == "anual":
-        ej = _cuota_anual_en_mes(o, mes_cierre, aaaa_mm)
+        ej = _cuota_anual_en_mes(o, ficha.mes_cierre, aaaa_mm)
         return [ej] if ej else []
     return []   # eventual
 
 
-def periodos_del_anio(o: Obligacion, mes_cierre: int, anio: int) -> list[str]:
+def periodos_del_anio(o: Obligacion, ficha: FichaFiscal, anio: int) -> list[str]:
     """Todos los períodos de la obligación cuyo vencimiento cae en `anio`."""
     out: list[str] = []
     for mes in range(1, 13):
-        out.extend(periodos_en_mes(o, mes_cierre, f"{anio:04d}-{mes:02d}"))
+        out.extend(periodos_en_mes(o, ficha, f"{anio:04d}-{mes:02d}"))
     return out
 
 
@@ -388,7 +390,7 @@ def estado_cliente_periodo(con_control, slug: str, ficha: FichaFiscal, aaaa_mm: 
     for o in obligs:
         if o.periodicidad == "anual" and not incluir_anuales:
             continue
-        for periodo in periodos_en_mes(o, ficha.mes_cierre, aaaa_mm):
+        for periodo in periodos_en_mes(o, ficha, aaaa_mm):
             pares.append((o, periodo))
     pres = _presentaciones(con_control, [slug], [p for _, p in pares])
     return [_celda(o, periodo, ficha, pres.get((slug, o.slug, periodo)), hoy, da, con_control)
@@ -463,7 +465,7 @@ def calendario(con_control, periodo: str | None = None, *, usuario: str | None =
         for o in obligaciones_de(f):
             if o.periodicidad == "anual" and not incluir_anuales:
                 continue
-            for per in periodos_en_mes(o, f.mes_cierre, periodo):
+            for per in periodos_en_mes(o, f, periodo):
                 pares.append((o, per))
                 periodos_todos.add(per)
                 if o.slug not in cols_vistas:
@@ -526,14 +528,14 @@ def calendario_cliente(con_control, slug: str, anio: int | None = None,
 
     pares: list[tuple[Obligacion, str]] = []
     for o in obligs:
-        for per in periodos_del_anio(o, ficha.mes_cierre, anio):
+        for per in periodos_del_anio(o, ficha, anio):
             pares.append((o, per))
     pres = _presentaciones(con_control, [slug], [p for _, p in pares])
 
     filas = []
     for o in obligs:
         celdas = {}
-        for per in periodos_del_anio(o, ficha.mes_cierre, anio):
+        for per in periodos_del_anio(o, ficha, anio):
             c = _celda(o, per, ficha, pres.get((slug, o.slug, per)), hoy, da, con_control)
             mes = c["vence"][:7] if c["vence"] else per
             celdas.setdefault(mes, []).append(c)
@@ -576,7 +578,7 @@ def avisos(con_control, *, hoy: str | None = None, dias_aviso: int | None = None
             if o.dudoso or o.regla == "timbrado":
                 continue
             # el período que se declara / vence en este mes calendario
-            for per in periodos_en_mes(o, ficha.mes_cierre, per_actual):
+            for per in periodos_en_mes(o, ficha, per_actual):
                 v = vencimiento(o.slug, per, ficha.ruc, ficha.mes_cierre, con_control=con_control)
                 if not v:
                     continue

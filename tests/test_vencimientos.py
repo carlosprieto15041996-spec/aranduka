@@ -75,13 +75,19 @@ def test_obligaciones_por_perfil():
 
 
 def test_periodos_en_mes():
+    fi = _ficha(mes_cierre=12)
     iva = v.POR_SLUG["iva_f120"]
-    assert v.periodos_en_mes(iva, 12, "2026-09") == ["2026-08"]     # mensual: mes anterior
+    assert v.periodos_en_mes(iva, fi, "2026-09") == ["2026-08"]      # mensual: mes anterior
     f500 = v.POR_SLUG["ire_anual_f500"]
-    assert v.periodos_en_mes(f500, 12, "2027-04") == ["2026"]       # anual: ejercicio que cierra
-    assert v.periodos_en_mes(f500, 12, "2027-05") == []
+    assert v.periodos_en_mes(f500, fi, "2027-04") == ["2026"]        # anual: ejercicio que cierra
+    assert v.periodos_en_mes(f500, fi, "2027-05") == []
     ant = v.POR_SLUG["anticipo_ire"]
-    assert v.periodos_en_mes(ant, 12, "2027-07") == ["2027-T2"]
+    assert v.periodos_en_mes(ant, fi, "2027-07") == ["2027-T2"]
+    # actualización del RUC: sólo en el mes que fija MES_ACT_RUC por dígito
+    ractu = v.POR_SLUG["ruc_actualizacion"]
+    assert v.periodos_en_mes(ractu, _ficha(ruc="80012341"), "2026-11") == ["2026"]   # dígito 1 -> nov
+    assert v.periodos_en_mes(ractu, _ficha(ruc="80012341"), "2026-04") == []
+    assert v.periodos_en_mes(ractu, _ficha(ruc="80012345"), "2026-04") == []         # dígito 5: sin mes
 
 
 # ---------------------------------------------------------------- estado + grilla
