@@ -129,6 +129,37 @@ def test_calendario_semaforo_y_resumen(control):
     assert {c["slug"]: c for c in cal2["clientes"]}["aurora_sa"]["celdas"]["iva_f120"]["estado"] == "verde"
 
 
+def test_calendario_cliente_indexa_por_mes_de_grilla_no_por_vence(control):
+    """Si una cadena de feriados corre el vencimiento AL MES SIGUIENTE, la celda
+    sigue apareciendo bajo el mes al que pertenece la obligación (columna de
+    setiembre), no bajo el mes en que terminó cayendo el `vence` ya trasladado."""
+    import datetime as dt
+    from contabilidad import feriados as fer
+    e = empresas.crear(control, "Aurora SA", "80017726-6", ficha={"es_agente_retencion": True})
+    # F122 de agosto vence nominalmente el 7-sep-2026. Feriamos todo el resto
+    # de setiembre + el primer día de octubre para forzar el traslado a octubre.
+    d0 = dt.date(2026, 9, 7)
+    while d0 <= dt.date(2026, 10, 1):
+        fer.set_excepcion(control, d0.isoformat(), "Asueto de prueba", fuente="decreto")
+        d0 += dt.timedelta(days=1)
+
+    d = v.calendario_cliente(control, e["slug"], anio=2026, hoy="2026-09-01")
+    ret = next(f for f in d["obligaciones"] if f["obligacion"] == "ret_iva_f122")
+    assert "2026-09" in ret["celdas"]
+    celda = ret["celdas"]["2026-09"][0]
+    assert celda["periodo"] == "2026-08"
+    assert celda["vence"] == "2026-10-02"   # el traslado cruzó a octubre...
+    assert [c["periodo"] for c in ret["celdas"]["2026-09"]] == ["2026-08"]   # ...pero sigue en setiembre
+    # la columna de octubre es la del período siguiente (setiembre), no un duplicado
+    assert [c["periodo"] for c in ret["celdas"]["2026-10"]] == ["2026-09"]
+
+
+def test_idu_no_se_aplica_a_nadie_sin_un_flag_dedicado(control):
+    e = empresas.crear(control, "Corporativa SA", "80017726-6")   # juridica por defecto
+    f = v.ficha_fiscal(empresas.obtener(control, e["slug"]))
+    assert "ret_idu_f526" not in {o.slug for o in v.obligaciones_de(f)}
+
+
 def test_calendario_scoping_por_usuario(control):
     from contabilidad import seguridad
     seguridad.crear_usuario(control, "juan", "Juan", "clave-larga-123", rol="CONTADOR")

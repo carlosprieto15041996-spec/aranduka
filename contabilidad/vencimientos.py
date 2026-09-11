@@ -143,8 +143,12 @@ CATALOGO: list[Obligacion] = [
     Obligacion("ret_renta_f525", "Retención de Renta — Formulario 525", "Retenciones", "525", "725",
                "mensual", "dia_fijo_mes", lambda f: f.es_agente_retencion,
                params={"dia": 7}, requiere_pago=True, presenta_sin_movimiento=True),
+    # El IDU sólo corre el mes en que la SA/SRL distribuye utilidades — no todos
+    # los meses de toda persona jurídica. Falta un campo en la ficha ("distribuye
+    # utilidades este mes" o similar); hasta entonces no se aplica a nadie
+    # automáticamente para no ensuciar la grilla de cada cliente jurídico.
     Obligacion("ret_idu_f526", "Retención de IDU — Formulario 526", "Retenciones", "526", "",
-               "mensual", "dia_fijo_mes", lambda f: f.tipo_persona == "juridica",
+               "mensual", "dia_fijo_mes", lambda f: False,
                params={"dia": 13}, requiere_pago=True, dudoso=True),
     # ---- Renta empresarial ----
     Obligacion("anticipo_ire", "Anticipo de IRE", "Renta", "", "",
@@ -297,14 +301,6 @@ def periodos_en_mes(o: Obligacion, ficha: FichaFiscal, aaaa_mm: str) -> list[str
         ej = _cuota_anual_en_mes(o, ficha.mes_cierre, aaaa_mm)
         return [ej] if ej else []
     return []   # eventual
-
-
-def periodos_del_anio(o: Obligacion, ficha: FichaFiscal, anio: int) -> list[str]:
-    """Todos los períodos de la obligación cuyo vencimiento cae en `anio`."""
-    out: list[str] = []
-    for mes in range(1, 13):
-        out.extend(periodos_en_mes(o, ficha, f"{anio:04d}-{mes:02d}"))
-    return out
 
 
 # ---------------------------------------------------------------- semáforo
@@ -526,19 +522,26 @@ def calendario_cliente(con_control, slug: str, anio: int | None = None,
     da = _dias_aviso(con_control, None)
     obligs = obligaciones_de(ficha)
 
-    pares: list[tuple[Obligacion, str]] = []
+    # plan[obligacion.slug] = [(mes_grilla, periodo)] — se indexa por el MES DE
+    # LA GRILLA (no por el mes del `vence` ya trasladado): un vencimiento de fin
+    # de mes puede correrse al mes siguiente por un feriado, y bucketearlo por
+    # `vence` lo haría desaparecer de la columna (o del año) al que pertenece.
+    plan: dict[str, list[tuple[str, str]]] = {o.slug: [] for o in obligs}
+    periodos_todos: list[str] = []
     for o in obligs:
-        for per in periodos_del_anio(o, ficha, anio):
-            pares.append((o, per))
-    pres = _presentaciones(con_control, [slug], [p for _, p in pares])
+        for mes in range(1, 13):
+            aaaa_mm = f"{anio:04d}-{mes:02d}"
+            for per in periodos_en_mes(o, ficha, aaaa_mm):
+                plan[o.slug].append((aaaa_mm, per))
+                periodos_todos.append(per)
+    pres = _presentaciones(con_control, [slug], periodos_todos)
 
     filas = []
     for o in obligs:
-        celdas = {}
-        for per in periodos_del_anio(o, ficha, anio):
+        celdas: dict[str, list[dict]] = {}
+        for aaaa_mm, per in plan[o.slug]:
             c = _celda(o, per, ficha, pres.get((slug, o.slug, per)), hoy, da, con_control)
-            mes = c["vence"][:7] if c["vence"] else per
-            celdas.setdefault(mes, []).append(c)
+            celdas.setdefault(aaaa_mm, []).append(c)
         filas.append({"obligacion": o.slug, "etiqueta": o.etiqueta, "grupo": o.grupo,
                       "periodicidad": o.periodicidad, "dudoso": o.dudoso, "celdas": celdas})
     return {"slug": slug, "nombre": emp["nombre"], "anio": anio, "hoy": hoy,
