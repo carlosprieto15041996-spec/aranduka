@@ -93,6 +93,19 @@ def test_validacion_detecta_problemas(con):
     assert "RUC" in problemas and "formato" in problemas and "timbrado" in problemas
 
 
+def test_validacion_no_marca_falso_positivo_con_exportacion(con):
+    """La 'suma de columnas' tiene que incluir el bucket exportación — si no,
+    cualquier venta de exportación se marcaba como 'no da el total'."""
+    config.set(con, "fe_ruc", "80017578"); config.set(con, "fe_dv", "6")
+    cli = terceros.crear(con, "CLIENTE", "Exportadora SA", nif=RUC_CLIENTE)
+    facturas.registrar(con, "VENTA", cli, "001-001-0000001", "2026-03-05",
+                       [Item("Soja", 10_000_000, 1, 0, afectacion_iva="EXPORTACION"),
+                        Item("Local", 1_100_000, 1, 0.10)],
+                       timbrado="12345678", condicion="CONTADO")
+    v = mg.validar(con, "2026-03")
+    assert not any("no da el total" in e["problema"] for e in v["errores"]), v["errores"]
+
+
 def test_paquete_zip(datos):
     import io
     import zipfile

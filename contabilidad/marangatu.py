@@ -327,7 +327,8 @@ def validar(con: sqlite3.Connection, periodo: str) -> dict:
                     problemas.append({"comprobante": ref, "problema": f"RUC con DV incorrecto: {nif}"})
             if not (d <= c["fecha"] <= h):
                 problemas.append({"comprobante": ref, "problema": f"fecha fuera del período: {c['fecha']}"})
-            suma = round(c["gravado_10"] + c["iva_10"] + c["gravado_5"] + c["iva_5"] + c["exento"], 2)
+            suma = round(c["gravado_10"] + c["iva_10"] + c["gravado_5"] + c["iva_5"] + c["exento"]
+                        + c.get("exportacion", 0.0), 2)
             if abs(suma - round(c["total"], 2)) > 0.5:
                 problemas.append({"comprobante": ref,
                                   "problema": f"la suma de columnas ({suma}) no da el total ({c['total']})"})

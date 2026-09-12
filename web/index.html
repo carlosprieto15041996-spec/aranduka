@@ -1845,6 +1845,15 @@ async function viewFacturas(view){
           <button class="gh" id="ff-cuenta-new" type="button">+ Nueva cuenta</button>
           <span class="muted" id="ff-cuenta-hint" style="align-self:center">${edit?"":"Sugerida automáticamente — se recuerda para la próxima factura de este "+(tipo==="VENTA"?"cliente":"proveedor")+"."}</span>
         </div>
+        ${tipo==="COMPRA"&&!edit?`<div class="row" style="align-items:center">
+          <label>Es un caso especial? <select id="ff-subtipo">
+            <option value="LOCAL">No — compra local</option>
+            <option value="IMPORTACION">Importación (usar la pantalla de Importaciones)</option>
+            <option value="SERVICIO_EXTERIOR">Servicio del exterior (AWS, Google Ads, Meta…)</option>
+          </select></label>
+          <label id="ff-autoliq-wrap" style="display:none;align-items:center;gap:6px">
+            <input type="checkbox" id="ff-autoliq"> Autoliquidar IVA (pago directo, sin percepción bancaria)</label>
+        </div>`:""}
         <table><thead><tr><th>Descripción</th><th class="num">Cantidad</th><th class="num">Precio unit. (c/IVA)</th><th>IVA</th><th class="num">Importe</th></tr></thead>
           <tbody id="ff-items"></tbody></table>
         <div class="row" style="margin-top:8px">
@@ -1854,14 +1863,19 @@ async function viewFacturas(view){
         </div>
       </div>`;
     const body = document.getElementById("ff-items");
-    const addRow = (d,c,pr,iva)=>{ body.appendChild(el(`<tr>
+    const addRow = (d,c,pr,iva,afect)=>{ body.appendChild(el(`<tr>
       <td><input class="i-d" value="${d||''}"></td>
       <td><input class="i-c num" type="number" step="any" value="${c||1}" style="width:70px"></td>
       <td><input class="i-p num" type="number" step="any" value="${pr||''}" style="width:120px"></td>
-      <td><select class="i-iva"><option value="0.10">10%</option><option value="0.05">5%</option><option value="0">Exenta</option></select></td>
+      <td><select class="i-iva"><option value="0.10">10%</option><option value="0.05">5%</option>
+        <option value="0" data-af="EXENTA">Exenta</option>
+        <option value="0" data-af="EXPORTACION">Exportación (0%, con crédito)</option></select></td>
       <td class="num i-imp">0</td></tr>`));
       if(iva!=null){
-        body.lastChild.querySelector(".i-iva").value = A.normalizeIvaTasa(iva);
+        const sel = body.lastChild.querySelector(".i-iva");
+        sel.value = A.normalizeIvaTasa(iva);
+        if(afect==="EXPORTACION")
+          [...sel.options].find(o=>o.value==="0"&&o.dataset.af==="EXPORTACION").selected = true;
       }
       recalc();
     };
@@ -1875,6 +1889,14 @@ async function viewFacturas(view){
     };
     body.addEventListener("input", recalc);
     document.getElementById("ff-add").onclick = ()=>addRow();
+    const subtipoSel = document.getElementById("ff-subtipo");
+    if(subtipoSel) subtipoSel.onchange = ()=>{
+      const st = subtipoSel.value;
+      document.getElementById("ff-autoliq-wrap").style.display = st==="SERVICIO_EXTERIOR" ? "flex" : "none";
+      document.getElementById("ff-save").disabled = st==="IMPORTACION";
+      document.getElementById("ff-save").title = st==="IMPORTACION"
+        ? "Las importaciones se cargan desde ⚙ Importaciones (necesitan el detalle del despacho aduanero)" : "";
+    };
 
     // cuenta de imputación: sugerir al cambiar de tercero (salvo que se haya tocado a mano)
     const selCuenta = document.getElementById("ff-cuenta");
@@ -1943,7 +1965,8 @@ async function viewFacturas(view){
       if(!body.children.length && c.total) addRow("Total factura (revisá el detalle)",1,Math.round(c.total),"0.10");
     };
     if(edit && edit.items && edit.items.length){
-      edit.items.forEach(it=>addRow(it.descripcion, it.cantidad||1, it.precio_unitario||0, String(it.iva_tasa)));
+      edit.items.forEach(it=>addRow(it.descripcion, it.cantidad||1, it.precio_unitario||0,
+        String(it.iva_tasa), it.afectacion_iva));
     } else if(itemsConPrecio.length){
       // el OCR reconoció el detalle línea por línea con precios
       itemsConPrecio.forEach(it=>addRow(it.descripcion, it.cantidad||1, Math.round(it.precio_unitario||0),
@@ -1965,12 +1988,16 @@ async function viewFacturas(view){
 
     document.getElementById("ff-save").onclick = async ()=>{
       clrErr();
-      const items=[...body.querySelectorAll("tr")].map(tr=>({
-        descripcion: tr.querySelector(".i-d").value.trim()||"Ítem",
-        cantidad: +tr.querySelector(".i-c").value||1,
-        precio_unitario: +tr.querySelector(".i-p").value||0,
-        iva_tasa: +tr.querySelector(".i-iva").value,
-      })).filter(i=>i.precio_unitario>0);
+      const items=[...body.querySelectorAll("tr")].map(tr=>{
+        const selIva = tr.querySelector(".i-iva");
+        return {
+          descripcion: tr.querySelector(".i-d").value.trim()||"Ítem",
+          cantidad: +tr.querySelector(".i-c").value||1,
+          precio_unitario: +tr.querySelector(".i-p").value||0,
+          iva_tasa: +selIva.value,
+          afectacion_iva: selIva.selectedOptions[0]?.dataset.af || null,
+        };
+      }).filter(i=>i.precio_unitario>0);
       let tid = +document.getElementById("ff-t").value;
       if(!tid && ocr && ocr.ruc_tercero){
         // el OCR detectó un tercero que no está registrado: lo creamos ahora
@@ -1987,13 +2014,18 @@ async function viewFacturas(view){
       if(!tid){ showErr("Elegí o creá el "+(tipo==="VENTA"?"cliente":"proveedor")+"."); return; }
       if(!items.length){ showErr("Cargá al menos un ítem con su importe (Precio unit.)."); return; }
       if(!document.getElementById("ff-num").value.trim()){ showErr("Falta el N° de factura."); return; }
+      const subtipoSel2 = document.getElementById("ff-subtipo");
+      const subtipo = subtipoSel2 ? subtipoSel2.value : "LOCAL";
+      if(subtipo==="IMPORTACION"){ showErr("Cargá las importaciones desde ⚙ Importaciones."); return; }
       const cuerpo = {tipo, tercero_id: tid,
         numero:document.getElementById("ff-num").value, fecha:document.getElementById("ff-fecha").value,
         timbrado:document.getElementById("ff-timb").value||null,
         condicion:document.getElementById("ff-cond").value,
         cuenta:document.getElementById("ff-cuenta").value||null,
         items, origen: ocr?"OCR":"MANUAL", imagen: ocr?.imagen||null,
-        emitir_de: tipo==="VENTA" && !edit};
+        emitir_de: tipo==="VENTA" && !edit,
+        subtipo, autoliquidar_iva: subtipo==="SERVICIO_EXTERIOR" &&
+          !!document.getElementById("ff-autoliq")?.checked};
       try{
         if(edit) await apiJson("/facturas/"+edit.id, cuerpo, "PUT");
         else await apiJson("/facturas", cuerpo);
@@ -2302,7 +2334,22 @@ async function viewCartera(view){
     {k:"tipo",label:"Tipo",type:"select",options:[{v:"CLIENTE",t:"Cliente"},{v:"PROVEEDOR",t:"Proveedor"}]},
     {k:"nombre",label:"Nombre"}, {k:"nif",label:"RUC / CI"},
     {k:"dias_pago",label:"Días de pago",type:"number",value:30},
+    {k:"es_exterior",label:"Proveedor del exterior (AWS, Google Ads, Meta…)",type:"checkbox"},
   ], d=>apiJson("/terceros", d)));
+
+  const proveedores = terceros.filter(t=>t.tipo==="PROVEEDOR");
+  if(proveedores.length){
+    const pt = el(`<div class="panel"><h2>Proveedores</h2>
+      <p class="muted" style="margin:-4px 0 8px;font-size:12px">Marcá "Exterior" para poder cargarle una factura de servicio del exterior (autofactura) — ver Facturas.</p>` + tbl(
+      [{t:"Nombre",k:"nombre"},{t:"RUC / CI",f:r=>r.nif||"—"},
+       {t:"Exterior",f:r=>`<label style="font-weight:400"><input type="checkbox" class="prov-ext" data-id="${r.id}" ${r.es_exterior?"checked":""}></label>`}],
+      proveedores) + `</div>`);
+    view.appendChild(pt);
+    pt.querySelectorAll(".prov-ext").forEach(cb=>cb.onchange = async ()=>{
+      try{ await apiJson(`/terceros/${cb.dataset.id}`, {es_exterior: cb.checked}, "PUT"); }
+      catch(e){ cb.checked = !cb.checked; showErr(e); }
+    });
+  }
   view.appendChild(miniForm("Nueva factura (documento)", [
     {k:"tercero_id",label:"Tercero",type:"select",options:terceros.map(t=>({v:t.id,t:`${t.tipo[0]} · ${t.nombre}`}))},
     {k:"numero",label:"Número"}, {k:"fecha",label:"Fecha",type:"date"},
@@ -2537,11 +2584,12 @@ async function viewIntegraciones(view){
 async function viewFiscal(view){
   const anio = PER.anio || new Date().getFullYear();
   const periodo = (PER.hasta || A.todayISO()).slice(0,7);
-  const [iva, flujo, cierre, ventas, compras, decl] = await Promise.all([
+  const [iva, flujo, cierre, ventas, compras, decl, declEstado] = await Promise.all([
     api("/libros/resumen-iva"+qsPer()), api("/libros/flujo-caja"+qsPer()),
     api("/cierre/"+anio).catch(()=>null),
     api("/libros/iva-ventas"+qsPer()), api("/libros/iva-compras"+qsPer()),
-    api("/marangatu/"+periodo).catch(()=>null)]);
+    api("/marangatu/"+periodo).catch(()=>null),
+    api("/marangatu/"+periodo+"/estado").catch(()=>null)]);
   const fc = Object.entries(flujo.entradas).map(([k,v])=>({c:k,v})).concat(
             Object.entries(flujo.salidas).map(([k,v])=>({c:k,v:-v})));
   view.innerHTML = `
@@ -2565,19 +2613,29 @@ async function viewFiscal(view){
         {c:"Ventas gravadas 10% · débito", v:f.debito_10},
         {c:"Ventas gravadas 5% · débito", v:f.debito_5},
         {c:"Ventas exentas", v:f.ventas_exentas},
+        ...(f.ventas_exportacion?[{c:"Ventas de exportación (0%)", v:f.ventas_exportacion}]:[]),
         {c:"TOTAL DÉBITO FISCAL", v:f.total_debito_fiscal},
-        {c:"Compras · crédito 10% + 5%", v:f.total_credito_fiscal},
+        ...(f.prorrateo?[{c:"Crédito fiscal bruto (10% + 5%)", v:f.total_credito_fiscal}]:[]),
+        {c:f.prorrateo?`Crédito fiscal deducible (prorrateo ${(f.prorrateo.factor*100).toFixed(2)}%)`:"Compras · crédito 10% + 5%",
+         v:f.credito_fiscal_deducible},
         ...(f.retenciones_iva_sufridas?[{c:"(-) Retenciones de IVA que le practicaron", v:f.retenciones_iva_sufridas}]:[]),
+        ...(f.saldo_favor_anterior?[{c:`Saldo a favor del período anterior${f.saldo_favor_anterior_origen&&f.saldo_favor_anterior_origen!=='MANUAL'?' ('+f.saldo_favor_anterior_origen.toLowerCase().replace('_',' ')+')':''}`, v:f.saldo_favor_anterior}]:[]),
         {c:f.resultado, v:f.iva_a_pagar||f.saldo_a_favor},
       ])+
       (f.retenciones_iva_practicadas?`<p class="muted" style="margin-top:10px">Retenciones de IVA <b>practicadas</b> este período: ${fmt(f.retenciones_iva_practicadas)} — se ingresan a la SET por separado (formulario de agente de retención).</p>`:"")+
-      `</div>`;})():""}
+      `<div class="row" style="margin-top:10px;align-items:center">
+        ${declEstado&&declEstado.confirmado
+          ? `<span class="badge ok">✓ Confirmada el ${(declEstado.confirmado_en||"").slice(0,10)}${declEstado.confirmado_por?" por "+declEstado.confirmado_por:""}</span>
+             <button class="gh" id="iva-reabrir">Reabrir</button>`
+          : `<span class="badge warn">Sin confirmar</span>
+             <button class="act" id="iva-confirmar">Confirmar este período</button>`}
+      </div></div>`;})():""}
     <div class="cards">
       ${(()=>{const f120=decl&&decl.formulario_120;
         const res = f120 ? f120.resultado : iva.resultado+" (aprox.)";
         const monto = f120 ? (f120.iva_a_pagar||f120.saldo_a_favor) : iva.saldo;
         const sub = f120
-          ? `Débito ${fmt(f120.total_debito_fiscal)} − Crédito ${fmt(f120.total_credito_fiscal)}${f120.retenciones_iva_sufridas?' − Ret. '+fmt(f120.retenciones_iva_sufridas):''}`
+          ? `Débito ${fmt(f120.total_debito_fiscal)} − Crédito ${fmt(f120.credito_fiscal_deducible)}${f120.retenciones_iva_sufridas?' − Ret. '+fmt(f120.retenciones_iva_sufridas):''}`
           : `Débito ${fmt(iva.debito_fiscal)} − Crédito ${fmt(iva.prorrateo?iva.credito_fiscal_deducible:iva.credito_fiscal)} · RUC sin configurar`;
         return `<div class="card"><div class="label">IVA ${res}</div><div class="value">${fmt(monto)}</div><div class="sub">${sub}</div></div>`;})()}
       <div class="card"><div class="label">Flujo neto del período</div>
@@ -2587,12 +2645,12 @@ async function viewFiscal(view){
         <div class="value" style="font-size:15px">${cierre.cerrado?'<span class="ok">CERRADO</span>':cierre.regularizado?'regularizado':'abierto'}</div>
         <div class="sub">Resultado ${fmt(cierre.resultado)}</div></div>`:""}
     </div>
-    ${iva.prorrateo?`<div class="panel"><h2>Prorrateo del crédito de IVA</h2>
+    ${(()=>{const f120=decl&&decl.formulario_120; const pr=f120&&f120.prorrateo;
+      return pr?`<div class="panel"><h2>Prorrateo del crédito de IVA</h2>
       <p class="muted">Hay <b>ventas exentas</b> este período. Por ley solo es deducible el
-      <b>${(iva.prorrateo.factor*100).toFixed(2)}%</b> del crédito fiscal — unos
-      <b>${fmt(iva.prorrateo.credito_no_deducible)}</b> menos de crédito.
-      El borrador de arriba <b>todavía no aplica este ajuste</b>: hay que hacerlo en Marangatú
-      (la Hoja de Cálculo del Anexo lo calcula) o pedir que se implemente.</p></div>`:""}
+      <b>${(pr.factor*100).toFixed(2)}%</b> del crédito fiscal — unos
+      <b>${fmt(pr.credito_no_deducible)}</b> menos de crédito, <b>ya reflejado en la Declaración de IVA de arriba</b>.
+      Simplificación conocida: la ley promedia los últimos 6 meses; acá se calcula sobre este único período.</p></div>`:"";})()}
     ${!(decl&&decl.formulario_120)?`<div class="panel"><h2>Resumen IVA — borrador (${iva.desde} a ${iva.hasta})</h2>
       <p class="muted">La empresa no tiene el RUC configurado, así que no se puede armar el
       formulario 120 para Marangatú. Este es un cálculo aproximado.</p>` + tbl(
@@ -2618,10 +2676,54 @@ async function viewFiscal(view){
     ${CFG.regimen_renta==="irp"?'<div id="irp-panel" class="panel"><h2>IRP anual — formulario 515</h2><p class="muted">Cargando…</p></div>':""}
     ${/^ire_/.test(CFG.regimen_renta||"")?'<div id="ire-panel" class="panel"><h2>IRE anual — formulario 500</h2><p class="muted">Cargando…</p></div>':""}
     ${CFG.regimen_renta==="resimple"?'<div class="panel"><h2>RESIMPLE</h2><p class="muted">Este cliente tributa por el régimen RESIMPLE: <b>4 cuotas trimestrales</b> según el tramo de ingresos brutos del año anterior (no una cuota fija mensual), y presenta la <b>declaración jurada anual de ingresos brutos, Formulario 502</b> (vto. ~26 de febrero). Aranduka todavía no calcula este régimen — hay que hacerlo a mano en Marangatú.</p></div>':""}
-    ${(CFG.regimen_renta==="irp"||/^ire_/.test(CFG.regimen_renta||""))?'<div id="ant-panel" class="panel"><h2>Anticipos</h2><p class="muted">Cargando…</p></div>':""}`;
+    ${(CFG.regimen_renta==="irp"||/^ire_/.test(CFG.regimen_renta||""))?'<div id="ant-panel" class="panel"><h2>Anticipos</h2><p class="muted">Cargando…</p></div>':""}
+    <div id="imp-panel"></div>`;
+  renderImportaciones(periodo);
   if(CFG.regimen_renta==="irp") renderIRP(anio);
   if(/^ire_/.test(CFG.regimen_renta||"")) renderIRE(anio);
   if(CFG.regimen_renta==="irp"||/^ire_/.test(CFG.regimen_renta||"")) renderAnticipos(anio);
+  const btnConf = document.getElementById("iva-confirmar");
+  if(btnConf) btnConf.onclick = async ()=>{
+    try{
+      const r = await apiJson(`/marangatu/${periodo}/confirmar`, {});
+      if(r.periodos_a_revisar && r.periodos_a_revisar.length)
+        alert(`Ojo: ya hay períodos posteriores confirmados (${r.periodos_a_revisar.join(", ")}) — revisá si el arrastre de saldo a favor sigue siendo correcto.`);
+      route();
+    }catch(e){ showErr(e); }
+  };
+  const btnReab = document.getElementById("iva-reabrir");
+  if(btnReab) btnReab.onclick = ()=>confirmar(
+    `Reabrir la declaración de IVA de ${periodo}? Los períodos posteriores que ya la arrastraron NO se recalculan solos.`,
+    "Reabrir", async ()=>{ try{ await api(`/marangatu/${periodo}/reabrir`, {method:"POST"}); route(); }
+      catch(e){ showErr(e); } });
+}
+
+async function renderImportaciones(periodo){
+  const panel = document.getElementById("imp-panel");
+  if(!panel) return;
+  const [terceros, lista] = await Promise.all([
+    api("/terceros"), api("/importaciones"+qsPer())]);
+  const exteriores = terceros.filter(t=>t.tipo==="PROVEEDOR"&&t.es_exterior);
+  const p = el(`<div class="panel"><h2>Importaciones (${lista.length})</h2>
+    <p class="muted" style="margin:-4px 0 8px;font-size:12px">El IVA de una importación se paga en la Aduana (Despacho de Importación), no lo factura el proveedor exterior.</p>` +
+    (lista.length ? tbl([{t:"Fecha",k:"fecha"},{t:"Despacho",k:"numero_di"},{t:"Proveedor",k:"tercero"},
+      {t:"CIF",num:1,f:r=>num(r.valor_cif)},{t:"IVA pagado",num:1,f:r=>num(r.iva_pagado)},
+      {t:"Total",num:1,f:r=>num(r.total)}], lista) : '<p class="muted">Todavía no hay importaciones cargadas.</p>') +
+    `</div>`);
+  panel.appendChild(p);
+  if(!exteriores.length){
+    panel.appendChild(el(`<p class="muted" style="font-size:12px">Para cargar una importación, primero marcá al proveedor como "del exterior" en Cobrar y pagar → Proveedores.</p>`));
+    return;
+  }
+  panel.appendChild(miniForm("Registrar despacho de importación", [
+    {k:"tercero_id",label:"Proveedor",type:"select",options:exteriores.map(t=>({v:t.id,t:t.nombre}))},
+    {k:"numero_di",label:"Nº de despacho"}, {k:"fecha",label:"Fecha",type:"date"},
+    {k:"valor_cif",label:"Valor CIF",type:"number"}, {k:"aranceles",label:"Aranceles",type:"number",value:0},
+    {k:"tasas_aduaneras",label:"Tasas aduaneras",type:"number",value:0},
+    {k:"base_imponible_iva",label:"Base imponible del IVA",type:"number"},
+    {k:"iva_pagado",label:"IVA pagado en la Aduana",type:"number"},
+    {k:"cuenta_bien",label:"Cuenta contable (bien/gasto)",value:"6000"},
+  ], d=>apiJson("/importaciones", {...d, tercero_id:+d.tercero_id})));
 }
 
 async function renderAnticipos(anio){
