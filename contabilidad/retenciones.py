@@ -62,7 +62,8 @@ def registrar(con, sentido: str, tercero_id: int, fecha: str, *,
               numero: str | None = None, timbrado: str | None = None,
               factura_id: int | None = None, documento_id: int | None = None,
               aplicacion_id: int | None = None, asiento_id: int | None = None,
-              generar_asiento: bool = True, usuario: str = "sistema") -> list[int]:
+              generar_asiento: bool = True, usuario: str = "sistema",
+              commit: bool = True) -> list[int]:
     """Registra la(s) retención(es). Si no se pasa `asiento_id`, genera uno propio.
 
     Devuelve los ids de las filas `retencion` creadas (una por tipo con importe > 0).
@@ -97,7 +98,7 @@ def registrar(con, sentido: str, tercero_id: int, fecha: str, *,
             lineas.append(Linea(cta_tercero, haber=total))
             concepto = f"Retención sufrida de {t['nombre']}"
         asiento_id = _asiento(con, fecha, concepto, lineas,
-                              referencia=numero or "RET", usuario=usuario)
+                              referencia=numero or "RET", usuario=usuario, commit=commit)
 
     _tc = tasas(con)
     tv = _tc["iva"] if tasa_iva is None else tasa_iva
@@ -117,7 +118,8 @@ def registrar(con, sentido: str, tercero_id: int, fecha: str, *,
         ids.append(cur.lastrowid)
         auditar(con, "registrar", "retencion", cur.lastrowid,
                 f"{sentido} {tipo} {importe} tercero={tercero_id}", usuario)
-    con.commit()
+    if commit:
+        con.commit()
     return ids
 
 
@@ -137,7 +139,8 @@ def listar(con, *, sentido: str | None = None, desde: str | None = None,
     return [dict(x) for x in con.execute(sql, params).fetchall()]
 
 
-def anular(con, retencion_id: int, fecha: str | None = None, usuario: str = "sistema") -> None:
+def anular(con, retencion_id: int, fecha: str | None = None, usuario: str = "sistema",
+           *, commit: bool = True) -> None:
     from . import asientos
     r = con.execute("SELECT * FROM retencion WHERE id = ?", (retencion_id,)).fetchone()
     if r is None:
@@ -154,12 +157,14 @@ def anular(con, retencion_id: int, fecha: str | None = None, usuario: str = "sis
         (r["asiento_id"], retencion_id)).fetchone()[0]
     if r["asiento_auto"] and r["asiento_id"] and not otras:
         try:
-            asientos.anular(con, r["asiento_id"], fecha or date.today().isoformat(), usuario=usuario)
+            asientos.anular(con, r["asiento_id"], fecha or date.today().isoformat(),
+                            usuario=usuario, commit=commit)
         except asientos.ErrorAsiento as e:
             raise ErrorRetencion(f"No se pudo anular el asiento: {e}") from e
     con.execute("UPDATE retencion SET estado = 'ANULADA' WHERE id = ?", (retencion_id,))
     auditar(con, "anular", "retencion", retencion_id, r["numero"] or "", usuario)
-    con.commit()
+    if commit:
+        con.commit()
 
 
 def libro(con, periodo: str, sentido: str) -> dict:

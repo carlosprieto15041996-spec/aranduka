@@ -14,8 +14,8 @@ class ErrorTercero(Exception):
 
 
 def crear(con: sqlite3.Connection, tipo: str, nombre: str, nif: str | None = None,
-          email: str | None = None, cuenta: str | None = None, dias_pago: int = 30,
-          usuario: str = "sistema") -> int:
+          email: str | None = None, cuenta: str | None = None, dias_pago: int = 30, *,
+          es_exterior: bool = False, usuario: str = "sistema") -> int:
     tipo = tipo.upper()
     if tipo not in TIPOS:
         raise ErrorTercero(f"Tipo inválido: {tipo}")
@@ -24,15 +24,40 @@ def crear(con: sqlite3.Connection, tipo: str, nombre: str, nif: str | None = Non
         raise ErrorTercero(f"La cuenta de control {cuenta} no existe")
     try:
         cur = con.execute(
-            "INSERT INTO tercero (tipo, nombre, nif, email, cuenta, dias_pago) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (tipo, nombre, nif, email, cuenta, dias_pago),
+            "INSERT INTO tercero (tipo, nombre, nif, email, cuenta, dias_pago, es_exterior) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (tipo, nombre, nif, email, cuenta, dias_pago, int(es_exterior)),
         )
     except sqlite3.IntegrityError as e:
         raise ErrorTercero(f"No se pudo crear el tercero: {e}") from e
     auditar(con, "crear", "tercero", cur.lastrowid, f"{tipo} {nombre}", usuario)
     con.commit()
     return cur.lastrowid
+
+
+def editar(con: sqlite3.Connection, tercero_id: int, *, nombre: str | None = None,
+           nif: str | None = None, email: str | None = None, cuenta: str | None = None,
+           dias_pago: int | None = None, es_exterior: bool | None = None,
+           usuario: str = "sistema") -> None:
+    """Actualiza parcialmente la ficha de un tercero: solo toca los campos que
+    no vienen en None. Pensada sobre todo para marcar `es_exterior=True` en un
+    proveedor YA CARGADO (AWS, Google Ads, Meta) sin tener que volver a crearlo."""
+    t = obtener(con, tercero_id)
+    if t is None:
+        raise ErrorTercero(f"Tercero {tercero_id} no existe")
+    if cuenta is not None and con.execute(
+            "SELECT 1 FROM cuenta WHERE codigo = ?", (cuenta,)).fetchone() is None:
+        raise ErrorTercero(f"La cuenta de control {cuenta} no existe")
+    campos = {"nombre": nombre, "nif": nif, "email": email, "cuenta": cuenta,
+              "dias_pago": dias_pago,
+              "es_exterior": None if es_exterior is None else int(es_exterior)}
+    sets = {k: v for k, v in campos.items() if v is not None}
+    if not sets:
+        return
+    cols = ", ".join(f"{k} = ?" for k in sets)
+    con.execute(f"UPDATE tercero SET {cols} WHERE id = ?", (*sets.values(), tercero_id))
+    auditar(con, "editar", "tercero", tercero_id, ", ".join(sets), usuario)
+    con.commit()
 
 
 def obtener(con: sqlite3.Connection, tercero_id: int) -> sqlite3.Row | None:

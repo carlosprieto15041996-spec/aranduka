@@ -216,7 +216,7 @@ def aplicar(con: sqlite3.Connection, documento_id: int, importe: float, fecha: s
             d["tercero_id"], fecha, ret_iva=ret_iva, ret_renta=ret_renta, base=importe,
             numero=ret_numero, timbrado=ret_timbrado, documento_id=documento_id,
             aplicacion_id=aplicacion_id, asiento_id=asiento_id, generar_asiento=False,
-            usuario=usuario)
+            usuario=usuario, commit=commit)
     nuevo_pendiente = round(pendiente - importe, 2)
     estado = "SALDADO" if nuevo_pendiente <= 0.005 else "PARCIAL"
     con.execute("UPDATE documento SET estado = ? WHERE id = ?", (estado, documento_id))

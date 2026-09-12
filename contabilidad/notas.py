@@ -19,7 +19,7 @@ from . import asientos, cartera, config, facturacion_electronica as fe
 from .asientos import Linea
 from .db import auditar
 from .facturas import (CUENTA_CLIENTE, CUENTA_IVA_CREDITO, CUENTA_IVA_DEBITO,
-                       CUENTA_PROVEEDOR, Item, calcular_totales)
+                       CUENTA_PROVEEDOR, Item, _afectacion, calcular_totales)
 
 MOTIVOS = {"DEVOLUCION", "DESCUENTO", "ANULACION", "INTERESES", "AJUSTE", "BONIFICACION"}
 # tipo de DE SIFEN
@@ -76,12 +76,16 @@ def registrar(con: sqlite3.Connection, clase: str, tipo: str, tercero_id: int,
             raise ErrorNota(f"Factura {factura_id} no existe")
         if fac["tipo"] != tipo:
             raise ErrorNota("La nota y la factura son de tipos distintos")
+        if fac["subtipo"] != "LOCAL":
+            raise ErrorNota(
+                "No se pueden emitir NC/ND contra facturas de importación o "
+                "servicio del exterior en esta versión")
         if clase == "NC" and tot["total"] > fac["total"] + 0.005:
             raise ErrorNota("Una NC no puede superar el total de la factura")
         cuenta = cuenta or fac["cuenta"]
     cuenta = cuenta or ("7000" if tipo == "VENTA" else "6000")
 
-    base = round(tot["gravado_10"] + tot["gravado_5"] + tot["exento"], dec)
+    base = round(tot["gravado_10"] + tot["gravado_5"] + tot["exento"] + tot["exportacion"], dec)
     iva = round(tot["iva_10"] + tot["iva_5"], dec)
     signo = -1 if clase == "NC" else 1     # NC revierte, ND agrega
     concepto = f"{'Nota de crédito' if clase=='NC' else 'Nota de débito'} {tipo.lower()} {numero} - {t['nombre']}"
@@ -153,18 +157,18 @@ def _registrar_cuerpo(con, aid, clase, tipo, tercero_id, numero, timbrado, fecha
 
     cur = con.execute(
         "INSERT INTO nota (clase, tipo, tercero_id, factura_id, numero, timbrado, fecha, motivo, "
-        "gravado_10, iva_10, gravado_5, iva_5, exento, total, documento_id, asiento_id) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "gravado_10, iva_10, gravado_5, iva_5, exento, exportacion, total, documento_id, asiento_id) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (clase, tipo, tercero_id, factura_id, numero, timbrado, fecha, motivo,
          tot["gravado_10"], tot["iva_10"], tot["gravado_5"], tot["iva_5"], tot["exento"],
-         tot["total"], doc_id, aid),
+         tot["exportacion"], tot["total"], doc_id, aid),
     )
     nota_id = cur.lastrowid
     con.executemany(
-        "INSERT INTO nota_item (nota_id, descripcion, cantidad, precio_unitario, iva_tasa, importe) "
-        "VALUES (?,?,?,?,?,?)",
+        "INSERT INTO nota_item (nota_id, descripcion, cantidad, precio_unitario, iva_tasa, "
+        "afectacion_iva, importe) VALUES (?,?,?,?,?,?,?)",
         [(nota_id, it.descripcion, it.cantidad, it.precio_unitario, it.iva_tasa,
-          round(it.cantidad * it.precio_unitario, dec)) for it in items],
+          _afectacion(it), round(it.cantidad * it.precio_unitario, dec)) for it in items],
     )
 
     if emitir_de and tipo == "VENTA" and fac and fac["de_id"]:
@@ -185,7 +189,7 @@ def obtener(con: sqlite3.Connection, nota_id: int) -> dict:
     if n is None:
         raise ErrorNota(f"Nota {nota_id} no existe")
     t = con.execute("SELECT nombre, nif FROM tercero WHERE id = ?", (n["tercero_id"],)).fetchone()
-    items = con.execute("SELECT descripcion, cantidad, precio_unitario, iva_tasa, importe "
+    items = con.execute("SELECT descripcion, cantidad, precio_unitario, iva_tasa, afectacion_iva, importe "
                         "FROM nota_item WHERE nota_id = ? ORDER BY id", (nota_id,)).fetchall()
     return {**dict(n), "tercero": t["nombre"], "tercero_nif": t["nif"],
             "items": [dict(i) for i in items]}

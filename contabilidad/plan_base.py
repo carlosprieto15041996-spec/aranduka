@@ -43,6 +43,7 @@ PLAN_BASE = [
     ("4751", "Retenciones IRP a pagar", "PASIVO", None),
     ("4752", "Retenciones de IVA a pagar", "PASIVO", None),
     ("4753", "Retenciones de renta a pagar", "PASIVO", None),
+    ("4754", "Retención IVA autofactura servicios del exterior a pagar", "PASIVO", None),
     ("4760", "IPS - aportes a pagar", "PASIVO", None),
     ("52", "Deudas financieras a corto plazo", "PASIVO", None),
     ("5200", "Préstamos bancarios a corto plazo", "PASIVO", "52"),

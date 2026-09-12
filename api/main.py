@@ -38,6 +38,7 @@ from contabilidad.centros import ErrorCentro
 from contabilidad.activos import ErrorActivo
 from contabilidad.facturas import Item, ErrorFactura
 from contabilidad import importar as importar_mod, notas as notas_mod, marangatu as mg_mod
+from contabilidad import importaciones as importaciones_mod   # aduana (distinto de "importar", el CSV masivo)
 from contabilidad.importar import ErrorImportacion
 from contabilidad.notas import ErrorNota
 from contabilidad.marangatu import ErrorMarangatu
@@ -392,6 +393,16 @@ class TerceroIn(BaseModel):
     email: Optional[str] = None
     cuenta: Optional[str] = None
     dias_pago: int = 30
+    es_exterior: bool = False
+
+
+class TerceroEditIn(BaseModel):
+    nombre: Optional[str] = None
+    nif: Optional[str] = None
+    email: Optional[str] = None
+    cuenta: Optional[str] = None
+    dias_pago: Optional[int] = None
+    es_exterior: Optional[bool] = None
 
 
 class DocumentoIn(BaseModel):
@@ -437,8 +448,21 @@ def listar_terceros(tipo: Optional[str] = None):
 def crear_tercero(t: TerceroIn):
     con = db()
     try:
-        tid = terceros.crear(con, t.tipo, t.nombre, t.nif, t.email, t.cuenta, t.dias_pago)
+        tid = terceros.crear(con, t.tipo, t.nombre, t.nif, t.email, t.cuenta, t.dias_pago,
+                             es_exterior=t.es_exterior)
         return dict(terceros.obtener(con, tid))
+    except ErrorTercero as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.put("/terceros/{tercero_id}", dependencies=[Perm("cartera.documento")])
+def editar_tercero(tercero_id: int, t: TerceroEditIn):
+    con = db()
+    try:
+        terceros.editar(con, tercero_id, **t.model_dump(exclude_unset=True))
+        return dict(terceros.obtener(con, tercero_id))
     except ErrorTercero as e:
         raise HTTPException(400, str(e))
     finally:
@@ -1779,6 +1803,7 @@ class ItemIn(BaseModel):
     precio_unitario: float
     cantidad: float = 1
     iva_tasa: float = 0.10
+    afectacion_iva: Optional[str] = None   # solo si iva_tasa==0: 'EXENTA' | 'EXPORTACION'
 
 
 class FacturaIn(BaseModel):
@@ -1795,6 +1820,8 @@ class FacturaIn(BaseModel):
     emitir_de: bool = False
     origen: str = "MANUAL"
     imagen: Optional[str] = None
+    subtipo: str = "LOCAL"                 # LOCAL | IMPORTACION | SERVICIO_EXTERIOR
+    autoliquidar_iva: bool = False         # autofactura de servicio del exterior (opt-in)
 
 
 FACTURAS_DIR = WEB_DIR.parent / "data" / "facturas"
@@ -1839,7 +1866,8 @@ def crear_factura(f: FacturaIn):
             [Item(**i.model_dump()) for i in f.items],
             timbrado=f.timbrado, condicion=f.condicion, cuenta=f.cuenta,
             pagar_inmediato=f.pagar_inmediato, cuenta_tesoreria=f.cuenta_tesoreria,
-            emitir_de=f.emitir_de, origen=f.origen, imagen=f.imagen)
+            emitir_de=f.emitir_de, origen=f.origen, imagen=f.imagen,
+            subtipo=f.subtipo, autoliquidar_iva=f.autoliquidar_iva)
         return facturas_mod.obtener(con, fid)
     except ErrorFactura as e:
         raise HTTPException(400, str(e))
@@ -1852,6 +1880,79 @@ def anular_factura(factura_id: int, fecha: Optional[str] = None):
     con = db()
     try:
         facturas_mod.anular(con, factura_id, fecha)
+        return {"ok": True}
+    except ErrorFactura as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/facturas/candidatas-exportacion", dependencies=[Perm("lectura")])
+def facturas_candidatas_exportacion(desde: Optional[str] = None, hasta: Optional[str] = None):
+    """Ventas con algún importe exento, para que el contador revise a mano si
+    alguna en realidad era una exportación (no se reclasifica solo)."""
+    con = db()
+    try:
+        return facturas_mod.candidatas_exportacion_a_revisar(con, desde, hasta)
+    finally:
+        con.close()
+
+
+# ---------- importaciones (el IVA se paga en la Aduana, no lo factura el exterior) ----------
+class DespachoImportacionIn(BaseModel):
+    tercero_id: int
+    numero_di: str
+    fecha: str
+    base_imponible_iva: float
+    iva_pagado: float
+    iva_tasa: float = 0.10
+    valor_cif: float = 0.0
+    aranceles: float = 0.0
+    tasas_aduaneras: float = 0.0
+    aduana: Optional[str] = None
+    moneda_origen: str = "USD"
+    tipo_cambio: Optional[float] = None
+    cuenta_bien: str
+    condicion: str = "CONTADO"
+
+
+@app.post("/importaciones", status_code=201, dependencies=[Perm("cartera.documento")])
+def crear_importacion(d: DespachoImportacionIn):
+    con = db()
+    try:
+        fid = importaciones_mod.registrar_despacho(con, **d.model_dump())
+        return importaciones_mod.obtener(con, fid)
+    except (ErrorFactura, importaciones_mod.ErrorImportacion) as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/importaciones", dependencies=[Perm("lectura")])
+def listar_importaciones(desde: Optional[str] = None, hasta: Optional[str] = None):
+    con = db()
+    try:
+        return importaciones_mod.listar(con, desde, hasta)
+    finally:
+        con.close()
+
+
+@app.get("/importaciones/{factura_id}", dependencies=[Perm("lectura")])
+def ver_importacion(factura_id: int):
+    con = db()
+    try:
+        return importaciones_mod.obtener(con, factura_id)
+    except importaciones_mod.ErrorImportacion as e:
+        raise HTTPException(404, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/importaciones/{factura_id}/anular", dependencies=[Perm("cartera.documento")])
+def anular_importacion(factura_id: int, fecha: Optional[str] = None):
+    con = db()
+    try:
+        importaciones_mod.anular(con, factura_id, fecha)
         return {"ok": True}
     except ErrorFactura as e:
         raise HTTPException(400, str(e))
@@ -2934,12 +3035,43 @@ def baja_activo(activo_id: int, fecha: str, valor_venta: float = 0):
 
 # ---------- Marangatú (SET) ----------
 @app.get("/marangatu/{periodo}", dependencies=[Perm("lectura")])
-def marangatu_declaracion(periodo: str, saldo_favor_anterior: float = 0):
+def marangatu_declaracion(periodo: str, saldo_favor_anterior: Optional[float] = None):
     con = db()
     try:
         return mg_mod.declaracion_mensual(con, periodo, saldo_favor_anterior)
     except ErrorMarangatu as e:
         raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/marangatu/{periodo}/confirmar", dependencies=[Perm("cartera.documento")])
+def marangatu_confirmar(periodo: str):
+    con = db()
+    try:
+        return mg_mod.confirmar_declaracion(con, periodo, usuario=USUARIO_ACTUAL.get() or "sistema")
+    except ErrorMarangatu as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/marangatu/{periodo}/reabrir", dependencies=[Perm("*")])
+def marangatu_reabrir(periodo: str):
+    con = db()
+    try:
+        return mg_mod.reabrir_periodo(con, periodo, usuario=USUARIO_ACTUAL.get() or "sistema")
+    except ErrorMarangatu as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/marangatu/{periodo}/estado", dependencies=[Perm("lectura")])
+def marangatu_estado(periodo: str):
+    con = db()
+    try:
+        return mg_mod.obtener_declaracion(con, periodo)
     finally:
         con.close()
 

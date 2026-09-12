@@ -71,33 +71,61 @@ class ErrorFactura(Exception):
 @dataclass
 class Item:
     descripcion: str
-    precio_unitario: float          # con IVA incluido
+    precio_unitario: float          # con IVA incluido (salvo SERVICIO_EXTERIOR, ver registrar())
     cantidad: float = 1
     iva_tasa: float = IVA_10        # 0.10 / 0.05 / 0
+    afectacion_iva: str | None = None   # solo se mira si iva_tasa==0: None/'EXENTA' | 'EXPORTACION'
 
 
 def _dec(con):
     return config.get_int(con, "moneda_decimales", 2)
 
 
-def calcular_totales(items: list[Item], dec: int = 0) -> dict:
-    g10 = i10 = g5 = i5 = ex = tot = 0.0
+def _afectacion(it: Item) -> str:
+    """'GRAVADA' si tiene tasa; si no, 'EXENTA' (default) o 'EXPORTACION' — tasa 0%
+    que, a diferencia de la exenta genuina, preserva el derecho a crédito fiscal."""
+    if abs(it.iva_tasa) > 1e-6:
+        return "GRAVADA"
+    af = (it.afectacion_iva or "EXENTA").upper()
+    if af not in ("EXENTA", "EXPORTACION"):
+        raise ErrorFactura(f"afectacion_iva inválida: {it.afectacion_iva!r}")
+    return af
+
+
+def calcular_totales(items: list[Item], dec: int = 0, *, iva_incluido: bool = True) -> dict:
+    """`iva_incluido=False` es para servicios del exterior: el proveedor extranjero
+    NO factura con IVA incluido (no es contribuyente paraguayo), así que
+    `precio_unitario` ya es la base y el IVA autoliquidado se suma aparte, en vez
+    de extraerse de adentro del bruto."""
+    g10 = i10 = g5 = i5 = ex = exp_ = tot = 0.0
     for it in items:
         bruto = it.cantidad * it.precio_unitario
-        tot += bruto
-        if abs(it.iva_tasa - IVA_10) < 1e-6:
-            base = bruto / 1.10
-            g10 += base
-            i10 += bruto - base
-        elif abs(it.iva_tasa - IVA_5) < 1e-6:
-            base = bruto / 1.05
-            g5 += base
-            i5 += bruto - base
+        if abs(it.iva_tasa - IVA_10) < 1e-6 or abs(it.iva_tasa - IVA_5) < 1e-6:
+            tasa = IVA_10 if abs(it.iva_tasa - IVA_10) < 1e-6 else IVA_5
+            if iva_incluido:
+                base = bruto / (1 + tasa)
+                iva_it = bruto - base
+                tot += bruto
+            else:
+                # el proveedor exterior NO factura IVA: "total" (lo que se le debe)
+                # es la base tal cual; el IVA autoliquidado es un pasivo aparte con
+                # el fisco, no algo que se le sume a lo que se le paga al proveedor.
+                base = bruto
+                iva_it = bruto * tasa
+                tot += base
+            if tasa == IVA_10:
+                g10 += base; i10 += iva_it
+            else:
+                g5 += base; i5 += iva_it
         else:
-            ex += bruto
+            tot += bruto
+            if _afectacion(it) == "EXPORTACION":
+                exp_ += bruto
+            else:
+                ex += bruto
     r = lambda x: round(x, dec)
     return {"gravado_10": r(g10), "iva_10": r(i10), "gravado_5": r(g5), "iva_5": r(i5),
-            "exento": r(ex), "total": r(tot)}
+            "exento": r(ex), "exportacion": r(exp_), "total": r(tot)}
 
 
 def sugerir_cuenta(con, tipo: str, tercero_id: int | None,
@@ -186,11 +214,17 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
               condicion: str = "CONTADO", cuenta: str | None = None,
               pagar_inmediato: bool | None = None, cuenta_tesoreria: str = "5720",
               emitir_de: bool = False, origen: str = "MANUAL", imagen: str | None = None,
+              subtipo: str = "LOCAL", autoliquidar_iva: bool = False,
               usuario: str = "sistema", commit: bool = True) -> int:
     tipo = tipo.upper()
     if tipo not in ("COMPRA", "VENTA"):
         raise ErrorFactura(f"Tipo inválido: {tipo}")
     condicion = condicion.upper()
+    subtipo = (subtipo or "LOCAL").upper()
+    if subtipo not in ("LOCAL", "IMPORTACION", "SERVICIO_EXTERIOR"):
+        raise ErrorFactura(f"Subtipo inválido: {subtipo}")
+    if tipo == "VENTA" and subtipo != "LOCAL":
+        raise ErrorFactura("Una venta no puede tener subtipo distinto de LOCAL")
     items = [Item(**it) if isinstance(it, dict) else it for it in items]
     if not items:
         raise ErrorFactura("La factura no tiene ítems")
@@ -200,10 +234,20 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
         raise ErrorFactura(f"Fecha inválida: {fecha}") from e
 
     t = _tercero(con, tercero_id, tipo)
+    if subtipo == "SERVICIO_EXTERIOR" and not t["es_exterior"]:
+        raise ErrorFactura("El proveedor debe estar marcado como 'del exterior' para este subtipo")
     dec = _dec(con)
-    tot = calcular_totales(items, dec)
+    # el proveedor del exterior no factura con IVA incluido: precio_unitario ya
+    # es la base y el IVA autoliquidado se suma aparte (ver calcular_totales)
+    iva_incluido = subtipo != "SERVICIO_EXTERIOR"
+    tot = calcular_totales(items, dec, iva_incluido=iva_incluido)
     if tot["total"] <= 0:
         raise ErrorFactura("El total de la factura debe ser positivo")
+    if subtipo == "SERVICIO_EXTERIOR" and not autoliquidar_iva and (tot["iva_10"] or tot["iva_5"]):
+        raise ErrorFactura(
+            "Los ítems tienen IVA pero 'autoliquidar_iva' no está marcado: sin la "
+            "autofactura no hay crédito fiscal que tomar — cargá los ítems con "
+            "iva_tasa=0, o marcá autoliquidar_iva si corresponde autofacturar")
 
     cuenta = cuenta or sugerir_cuenta(con, tipo, tercero_id, items)
     if cuenta in CUENTAS_RESERVADAS:
@@ -214,7 +258,10 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
     if not cta["imputable"]:
         raise ErrorFactura(f"La cuenta {cuenta} es un título (no admite movimientos); elegí una subcuenta")
 
-    base = round(tot["gravado_10"] + tot["gravado_5"] + tot["exento"], dec)
+    # el "gravado" incluye exportacion (tasa 0% que SÍ integra el asiento, a
+    # diferencia de exento): sin sumarla acá el asiento queda descuadrado en
+    # cuanto hay un ítem de exportación
+    base = round(tot["gravado_10"] + tot["gravado_5"] + tot["exento"] + tot["exportacion"], dec)
     iva = round(tot["iva_10"] + tot["iva_5"], dec)
     concepto = f"Factura {tipo.lower()} {numero} - {t['nombre']}"
 
@@ -229,6 +276,15 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
         if iva:
             lineas.append(Linea(CUENTA_IVA_CREDITO, debe=iva, detalle="IVA crédito fiscal"))
         lineas.append(Linea(CUENTA_PROVEEDOR, haber=tot["total"], detalle=t["nombre"]))
+        # autofactura de servicio del exterior (opt-in): el IVA que se autoliquida
+        # es un pasivo aparte con el fisco, NO reduce lo que se le debe al
+        # proveedor exterior (que nunca facturó IVA). Mecanismo estándar de
+        # "reverse charge": débito y crédito de IVA se compensan en el mismo
+        # asiento, y el pasivo autoliquidado queda para remitir a la SET.
+        # DUDOSO — confirmar circuito exacto con un contador (ver docstring).
+        if subtipo == "SERVICIO_EXTERIOR" and autoliquidar_iva and iva > 0:
+            cta_auto = config.get(con, "servext_cuenta_ret_iva", "4754")
+            lineas.append(Linea(cta_auto, haber=iva, detalle="IVA autoliquidado — servicio del exterior"))
         sentido = "PAGAR"
 
     # Una factura debe entrar entera o no entrar: asiento + documento + factura +
@@ -248,20 +304,21 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
 
         cur = con.execute(
             "INSERT INTO factura (tipo, tercero_id, numero, timbrado, fecha, condicion, "
-            "gravado_10, iva_10, gravado_5, iva_5, exento, total, cuenta, documento_id, "
-            "asiento_id, origen, imagen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "gravado_10, iva_10, gravado_5, iva_5, exento, exportacion, subtipo, total, "
+            "cuenta, documento_id, asiento_id, origen, imagen) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (tipo, tercero_id, numero, timbrado, fecha, condicion,
              tot["gravado_10"], tot["iva_10"], tot["gravado_5"], tot["iva_5"], tot["exento"],
-             tot["total"], cuenta, doc_id, aid, origen, imagen),
+             tot["exportacion"], subtipo, tot["total"], cuenta, doc_id, aid, origen, imagen),
         )
         factura_id = cur.lastrowid
         # recordá la cuenta para la próxima factura de este tercero
         con.execute("UPDATE tercero SET cuenta_resultado = ? WHERE id = ?", (cuenta, tercero_id))
         con.executemany(
             "INSERT INTO factura_item (factura_id, descripcion, cantidad, precio_unitario, "
-            "iva_tasa, importe) VALUES (?,?,?,?,?,?)",
+            "iva_tasa, afectacion_iva, importe) VALUES (?,?,?,?,?,?,?)",
             [(factura_id, it.descripcion, it.cantidad, it.precio_unitario, it.iva_tasa,
-              round(it.cantidad * it.precio_unitario, dec)) for it in items],
+              _afectacion(it), round(it.cantidad * it.precio_unitario, dec)) for it in items],
         )
 
         if pagar_inmediato:
@@ -297,7 +354,7 @@ def obtener(con: sqlite3.Connection, factura_id: int) -> dict:
     if f is None:
         raise ErrorFactura(f"Factura {factura_id} no existe")
     t = con.execute("SELECT nombre, nif FROM tercero WHERE id = ?", (f["tercero_id"],)).fetchone()
-    items = con.execute("SELECT descripcion, cantidad, precio_unitario, iva_tasa, importe "
+    items = con.execute("SELECT descripcion, cantidad, precio_unitario, iva_tasa, afectacion_iva, importe "
                         "FROM factura_item WHERE factura_id = ? ORDER BY id", (factura_id,)).fetchall()
     pend = con.execute(
         "SELECT d.importe - COALESCE((SELECT SUM(importe) FROM aplicacion WHERE documento_id=d.id),0) AS p, "
@@ -336,7 +393,14 @@ def anular(con: sqlite3.Connection, factura_id: int, fecha: str | None = None,
         raise ErrorFactura("La factura ya está anulada")
     if _aplicaciones_manuales(con, f["documento_id"]):
         raise ErrorFactura("No se puede anular: la factura tiene cobros/pagos cargados a mano")
+    from . import retenciones as _ret
     try:
+        # retenciones asociadas (p. ej. la autofactura de un servicio del
+        # exterior) primero, para no dejar el pasivo 4754 huérfano y vivo
+        for r in con.execute(
+                "SELECT id FROM retencion WHERE factura_id = ? AND estado = 'REGISTRADA'",
+                (factura_id,)).fetchall():
+            _ret.anular(con, r["id"], fecha, usuario=usuario, commit=False)
         # revertir el pago automático de CONTADO, si lo hubo
         for aid in _limpiar_aplicaciones_auto(con, f["documento_id"]):
             asientos.anular(con, aid, fecha, usuario=usuario, commit=False)
@@ -346,7 +410,7 @@ def anular(con: sqlite3.Connection, factura_id: int, fecha: str | None = None,
         con.execute("UPDATE factura SET estado = 'ANULADA' WHERE id = ?", (factura_id,))
         auditar(con, "anular", "factura", factura_id, f["numero"], usuario)
         con.commit()
-    except (asientos.ErrorAsiento, cartera.ErrorCartera) as e:
+    except (asientos.ErrorAsiento, cartera.ErrorCartera, _ret.ErrorRetencion) as e:
         con.rollback()
         raise ErrorFactura(str(e)) from e
     except Exception:
@@ -383,6 +447,10 @@ def _limpiar_aplicaciones_auto(con, documento_id) -> set[int]:
 def _sin_movimientos(con, f) -> None:
     if f["estado"] == "ANULADA":
         raise ErrorFactura("La factura está anulada")
+    if f["subtipo"] != "LOCAL":
+        raise ErrorFactura(
+            "La factura es de importación o servicio del exterior; anulala "
+            "(contabilidad.importaciones.anular / facturas.anular) en vez de editarla o borrarla")
     if f["de_id"]:
         raise ErrorFactura("La factura ya tiene documento electrónico emitido; anulala y emití una nueva")
     if _aplicaciones_manuales(con, f["documento_id"]):
@@ -463,13 +531,14 @@ def editar(con: sqlite3.Connection, factura_id: int, *, tercero_id: int, numero:
     if f is None:
         raise ErrorFactura(f"Factura {factura_id} no existe")
     _sin_movimientos(con, f)
-    tipo, origen, imagen = f["tipo"], f["origen"], f["imagen"]
+    tipo, origen, imagen, subtipo = f["tipo"], f["origen"], f["imagen"], f["subtipo"]
     cuenta = cuenta or f["cuenta"]
     try:
         eliminar(con, factura_id, usuario=usuario, commit=False)
         nuevo_id = registrar(con, tipo, tercero_id, numero, fecha, items, timbrado=timbrado,
                              condicion=condicion, cuenta=cuenta, emitir_de=emitir_de,
-                             origen=origen, imagen=imagen, usuario=usuario, commit=False)
+                             origen=origen, imagen=imagen, subtipo=subtipo,
+                             usuario=usuario, commit=False)
         con.commit()
     except (asientos.ErrorAsiento, cartera.ErrorCartera) as e:
         con.rollback()
@@ -478,3 +547,21 @@ def editar(con: sqlite3.Connection, factura_id: int, *, tercero_id: int, numero:
         con.rollback()
         raise
     return nuevo_id
+
+
+def candidatas_exportacion_a_revisar(con: sqlite3.Connection, desde: str | None = None,
+                                     hasta: str | None = None) -> list[dict]:
+    """Facturas de VENTA con algún importe 'exento', para que el contador revise
+    a mano si alguna era en realidad una exportación (tasa 0%, preserva crédito)
+    — no se reclasifica nada automáticamente: cambiaría el prorrateo de un
+    período que ya pudo haberse presentado."""
+    sql = ("SELECT f.id, f.numero, f.fecha, f.exento, t.nombre AS tercero "
+           "FROM factura f JOIN tercero t ON t.id = f.tercero_id "
+           "WHERE f.tipo = 'VENTA' AND f.exento > 0 AND f.estado = 'REGISTRADA'")
+    params: list = []
+    if desde:
+        sql += " AND f.fecha >= ?"; params.append(desde)
+    if hasta:
+        sql += " AND f.fecha <= ?"; params.append(hasta)
+    sql += " ORDER BY f.fecha"
+    return [dict(r) for r in con.execute(sql, params)]

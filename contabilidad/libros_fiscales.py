@@ -16,14 +16,14 @@ def _rango(desde, hasta):
 _SQL_LIBRO_IVA = (
     # facturas (signo +) y notas (NC -1, ND +1)
     "SELECT f.fecha, f.numero AS comprobante, 'FAC' AS doc, f.timbrado, "
-    "f.gravado_10, f.iva_10, f.gravado_5, f.iva_5, f.exento, f.total, "
+    "f.gravado_10, f.iva_10, f.gravado_5, f.iva_5, f.exento, f.exportacion, f.total, "
     "t.nombre AS tercero, t.nif "
     "FROM factura f JOIN tercero t ON t.id = f.tercero_id "
     "WHERE f.tipo = ? AND f.estado = 'REGISTRADA' AND f.fecha BETWEEN ? AND ? "
     "UNION ALL "
     "SELECT n.fecha, n.numero, n.clase, n.timbrado, "
     "n.gravado_10 * s.m, n.iva_10 * s.m, n.gravado_5 * s.m, n.iva_5 * s.m, "
-    "n.exento * s.m, n.total * s.m, t.nombre, t.nif "
+    "n.exento * s.m, n.exportacion * s.m, n.total * s.m, t.nombre, t.nif "
     "FROM nota n JOIN tercero t ON t.id = n.tercero_id "
     "JOIN (SELECT 'NC' AS c, -1 AS m UNION SELECT 'ND', 1) s ON s.c = n.clase "
     "WHERE n.tipo = ? AND n.estado = 'REGISTRADA' AND n.fecha BETWEEN ? AND ? "
@@ -35,7 +35,7 @@ def _libro_iva(con, tipo, desde, hasta):
     d, h = _rango(desde, hasta)
     filas = []
     T = {"gravado_10": 0.0, "iva_10": 0.0, "gravado_5": 0.0, "iva_5": 0.0,
-         "exento": 0.0, "gravado": 0.0, "iva": 0.0, "total": 0.0}
+         "exento": 0.0, "exportacion": 0.0, "gravado": 0.0, "iva": 0.0, "total": 0.0}
     for f in con.execute(_SQL_LIBRO_IVA, (tipo, d, h, tipo, d, h)):
         grav = round(f["gravado_10"] + f["gravado_5"], 2)
         iva = round(f["iva_10"] + f["iva_5"], 2)
@@ -44,10 +44,10 @@ def _libro_iva(con, tipo, desde, hasta):
             "timbrado": f["timbrado"], "tercero": f["tercero"], "ruc": f["nif"],
             "gravado_10": round(f["gravado_10"], 2), "iva_10": round(f["iva_10"], 2),
             "gravado_5": round(f["gravado_5"], 2), "iva_5": round(f["iva_5"], 2),
-            "exento": round(f["exento"], 2),
+            "exento": round(f["exento"], 2), "exportacion": round(f["exportacion"], 2),
             "gravado": grav, "iva": iva, "total": round(f["total"], 2),
         })
-        for k in ("gravado_10", "iva_10", "gravado_5", "iva_5", "exento"):
+        for k in ("gravado_10", "iva_10", "gravado_5", "iva_5", "exento", "exportacion"):
             T[k] += f[k]
         T["gravado"] += grav
         T["iva"] += iva
@@ -78,8 +78,11 @@ def resumen_iva(con: sqlite3.Connection, desde: str | None = None,
     credito = c["iva"]
 
     # Prorrateo del crédito fiscal: si hay ventas exentas, solo es deducible la
-    # proporción del crédito que corresponde a las ventas gravadas.
-    ventas_grav = round(v["gravado_10"] + v["gravado_5"], 2)
+    # proporción del crédito que corresponde a las ventas gravadas. La
+    # exportación (tasa 0%) NO es "exenta": a diferencia de ella, preserva el
+    # derecho a crédito fiscal — por eso integra el numerador, no el denominador
+    # de "lo que resta crédito".
+    ventas_grav = round(v["gravado_10"] + v["gravado_5"] + v.get("exportacion", 0.0), 2)
     ventas_op = round(ventas_grav + v["exento"], 2)
     prorrateo = None
     credito_deducible = credito
@@ -100,10 +103,10 @@ def resumen_iva(con: sqlite3.Connection, desde: str | None = None,
         "desde": ventas["desde"], "hasta": ventas["hasta"],
         "ventas": {"gravado_10": v["gravado_10"], "iva_10": v["iva_10"],
                    "gravado_5": v["gravado_5"], "iva_5": v["iva_5"],
-                   "exento": v["exento"], "total": v["total"]},
+                   "exento": v["exento"], "exportacion": v.get("exportacion", 0.0), "total": v["total"]},
         "compras": {"gravado_10": c["gravado_10"], "iva_10": c["iva_10"],
                     "gravado_5": c["gravado_5"], "iva_5": c["iva_5"],
-                    "exento": c["exento"], "total": c["total"]},
+                    "exento": c["exento"], "exportacion": c.get("exportacion", 0.0), "total": c["total"]},
         "ventas_gravadas": ventas_grav, "debito_fiscal": debito,
         "compras_gravadas": round(c["gravado_10"] + c["gravado_5"], 2),
         "credito_fiscal": credito, "credito_fiscal_deducible": credito_deducible,

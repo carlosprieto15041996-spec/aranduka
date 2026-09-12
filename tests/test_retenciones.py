@@ -134,3 +134,20 @@ def test_numerar_dos_comprobantes_seguidos(con, datos):
     assert len(ids) == 2
     assert retenciones.numerar(con, [ids[0]]) == "001-001-0000001"
     assert retenciones.numerar(con, [ids[1]]) == "001-001-0000002"
+
+
+def test_registrar_y_anular_con_commit_false_no_comitea(con, datos):
+    prov = terceros.crear(con, "PROVEEDOR", "Prov Commit")
+    ids = retenciones.registrar(con, "PRACTICADA", prov, "2026-02-10",
+                                ret_iva=50_000, base=500_000, commit=False)
+    # antes de comitear, nadie más ve la fila (misma conexión igual la ve: en
+    # SQLite sin autocommit las lecturas propias sí ven lo no comiteado; lo que
+    # importa es que rollback() la descarte)
+    con.rollback()
+    assert con.execute("SELECT 1 FROM retencion WHERE id = ?", (ids[0],)).fetchone() is None
+
+    ids2 = retenciones.registrar(con, "PRACTICADA", prov, "2026-02-10", ret_iva=50_000, base=500_000)
+    retenciones.anular(con, ids2[0], commit=False)
+    con.rollback()
+    assert con.execute("SELECT estado FROM retencion WHERE id = ?",
+                       (ids2[0],)).fetchone()["estado"] == "REGISTRADA"   # el rollback deshizo la anulación

@@ -563,3 +563,132 @@ def test_export_excel_todos_los_informes(con):
                 for row in ws.iter_rows() for c in row)
             if hay_datos and clave != "plan-cuentas":
                 assert hay_formula, f"{clave}/{ws.title} con datos pero sin fórmulas"
+
+
+# ---------------- IVA: exportación / importación / servicio del exterior ----------------
+def test_totales_exportacion_preserva_credito():
+    t = facturas.calcular_totales([
+        Item("Venta al exterior", 1_000_000, 1, 0, afectacion_iva="EXPORTACION"),
+        Item("Venta exenta genuina", 500_000, 1, 0),   # default: EXENTA
+    ], dec=0)
+    assert t["exportacion"] == 1_000_000 and t["exento"] == 500_000
+    assert t["total"] == 1_500_000
+
+
+def test_factura_venta_con_exportacion_asiento_cuadra(con):
+    cli = terceros.crear(con, "CLIENTE", "Exportadora SA")
+    fid = facturas.registrar(con, "VENTA", cli, "001-001-0000001", "2026-01-15",
+                             [Item("Soja a Brasil", 10_000_000, 1, 0, afectacion_iva="EXPORTACION"),
+                              Item("Mercadería local", 1_100_000, 1, 0.10)],
+                             condicion="CONTADO")
+    a = asientos.obtener(con, facturas.obtener(con, fid)["asiento_id"])
+    td = round(sum(m["debe"] for m in a["movimientos"]), 2)
+    th = round(sum(m["haber"] for m in a["movimientos"]), 2)
+    assert td == th        # antes del fix, faltaba sumar "exportacion" a la base -> descuadraba
+    assert td == 11_100_000
+
+
+def test_exportacion_no_reduce_el_factor_de_prorrateo(con):
+    # una exportación (tasa 0%) no debe contar como "exenta" para el prorrateo:
+    # a diferencia de una exenta genuina, preserva el derecho a crédito fiscal
+    cli = terceros.crear(con, "CLIENTE", "Exportadora SA")
+    facturas.registrar(con, "VENTA", cli, "F1", "2026-01-15",
+                       [Item("Venta gravada", 1_100_000, 1, 0.10),
+                        Item("Exportación", 1_000_000, 1, 0, afectacion_iva="EXPORTACION")],
+                       condicion="CONTADO")
+    prov = terceros.crear(con, "PROVEEDOR", "Prov B")
+    facturas.registrar(con, "COMPRA", prov, "C1", "2026-01-10",
+                       [Item("Insumo", 550_000, 1, 0.10)], condicion="CREDITO")
+    r = lf.resumen_iva(con, "2026-01-01", "2026-01-31")
+    assert r["prorrateo"] is None   # sin ventas EXENTAS (la exportación no cuenta) -> no prorratea
+
+
+def test_editar_factura_conserva_afectacion_iva(con):
+    cli = terceros.crear(con, "CLIENTE", "Exportadora SA")
+    fid = facturas.registrar(con, "VENTA", cli, "F1", "2026-01-15",
+                             [Item("Exportación", 1_000_000, 1, 0, afectacion_iva="EXPORTACION")],
+                             condicion="CONTADO")
+    f = facturas.obtener(con, fid)
+    assert f["items"][0]["afectacion_iva"] == "EXPORTACION"
+    nuevo_id = facturas.editar(con, fid, tercero_id=cli, numero="F1", fecha="2026-01-15",
+                               items=[Item(**{k: v for k, v in f["items"][0].items() if k != "importe"})])
+    f2 = facturas.obtener(con, nuevo_id)
+    assert f2["items"][0]["afectacion_iva"] == "EXPORTACION"   # no se degrada a EXENTA
+
+
+def test_servicio_exterior_base_correcta_sin_iva_incluido(con):
+    # AWS factura Gs 1.000.000 (el proveedor exterior NO cobra IVA paraguayo):
+    # la base tiene que ser 1.000.000, no 909.091 (bug: tratarlo como "IVA incluido")
+    aws = terceros.crear(con, "PROVEEDOR", "AWS", es_exterior=True)
+    fid = facturas.registrar(con, "COMPRA", aws, "AWS-001", "2026-01-15",
+                             [Item("Hosting", 1_000_000, 1, 0.10)],
+                             subtipo="SERVICIO_EXTERIOR", autoliquidar_iva=True,
+                             condicion="CREDITO", cuenta="6280")
+    f = facturas.obtener(con, fid)
+    assert f["gravado_10"] == 1_000_000 and f["iva_10"] == 100_000
+    assert f["total"] == 1_000_000     # lo que se le debe a AWS, NO 909.091 ni 1.100.000
+    a = asientos.obtener(con, f["asiento_id"])
+    movs = {m["cuenta"]: (m["debe"], m["haber"]) for m in a["movimientos"]}
+    assert movs["6280"] == (1_000_000, 0)
+    assert movs["4700"] == (100_000, 0)          # IVA crédito fiscal
+    assert movs["4000"] == (0, 1_000_000)        # proveedor exterior: se le debe el bruto real
+    assert movs["4754"] == (0, 100_000)          # pasivo autoliquidado con el fisco (no reduce lo de AWS)
+    td = round(sum(m["debe"] for m in a["movimientos"]), 2)
+    th = round(sum(m["haber"] for m in a["movimientos"]), 2)
+    assert td == th == 1_100_000
+
+
+def test_servicio_exterior_requiere_proveedor_marcado_exterior(con):
+    local = terceros.crear(con, "PROVEEDOR", "Proveedor Local SA")
+    with pytest.raises(ErrorFactura):
+        facturas.registrar(con, "COMPRA", local, "X-1", "2026-01-15",
+                           [Item("Hosting", 1_000_000, 1, 0.10)],
+                           subtipo="SERVICIO_EXTERIOR", autoliquidar_iva=True, cuenta="6280")
+
+
+def test_servicio_exterior_con_iva_exige_autoliquidar(con):
+    aws = terceros.crear(con, "PROVEEDOR", "AWS", es_exterior=True)
+    with pytest.raises(ErrorFactura):
+        facturas.registrar(con, "COMPRA", aws, "AWS-002", "2026-01-15",
+                           [Item("Hosting", 1_000_000, 1, 0.10)],
+                           subtipo="SERVICIO_EXTERIOR", autoliquidar_iva=False, cuenta="6280")
+    # sin IVA (iva_tasa=0) sí se puede cargar sin autoliquidar
+    fid = facturas.registrar(con, "COMPRA", aws, "AWS-003", "2026-01-15",
+                             [Item("Hosting sin crédito", 1_000_000, 1, 0)],
+                             subtipo="SERVICIO_EXTERIOR", autoliquidar_iva=False, cuenta="6280")
+    assert facturas.obtener(con, fid)["total"] == 1_000_000
+
+
+def test_venta_no_puede_tener_subtipo_distinto_de_local(con):
+    cli = terceros.crear(con, "CLIENTE", "Cliente A")
+    with pytest.raises(ErrorFactura):
+        facturas.registrar(con, "VENTA", cli, "F1", "2026-01-15",
+                           [Item("x", 1_000_000, 1, 0)], subtipo="IMPORTACION")
+
+
+def test_no_se_puede_editar_ni_borrar_factura_no_local(con):
+    aws = terceros.crear(con, "PROVEEDOR", "AWS", es_exterior=True)
+    fid = facturas.registrar(con, "COMPRA", aws, "AWS-004", "2026-01-15",
+                             [Item("Hosting", 1_000_000, 1, 0)],
+                             subtipo="SERVICIO_EXTERIOR", cuenta="6280")
+    with pytest.raises(ErrorFactura):
+        facturas.eliminar(con, fid)
+    with pytest.raises(ErrorFactura):
+        facturas.editar(con, fid, tercero_id=aws, numero="AWS-004", fecha="2026-01-15",
+                        items=[Item("Hosting", 1_000_000, 1, 0)])
+
+
+def test_anular_factura_servicio_exterior_anula_la_retencion_asociada(con):
+    from contabilidad import retenciones
+    aws = terceros.crear(con, "PROVEEDOR", "AWS", es_exterior=True)
+    fid = facturas.registrar(con, "COMPRA", aws, "AWS-005", "2026-01-15",
+                             [Item("Hosting", 1_000_000, 1, 0.10)],
+                             subtipo="SERVICIO_EXTERIOR", autoliquidar_iva=True, cuenta="6280")
+    # registra a mano una retención ligada a esta factura (simula el circuito real)
+    ids = retenciones.registrar(con, "PRACTICADA", aws, "2026-01-15",
+                                ret_iva=100_000, base=1_000_000, factura_id=fid)
+    facturas.anular(con, fid)
+    for rid in ids:
+        r = con.execute("SELECT estado FROM retencion WHERE id=?", (rid,)).fetchone()
+        assert r["estado"] == "ANULADA"
+    assert facturas.obtener(con, fid)["estado"] == "ANULADA"

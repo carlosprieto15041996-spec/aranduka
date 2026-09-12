@@ -506,8 +506,15 @@ def libro_iva(con, desde=None, hasta=None) -> bytes:
             {"c": "", "n": "IVA crédito 5%", "v": res["compras"]["iva_5"]},
         ], _ivatot),
     ])
+    cred_row = m["CRÉDITO FISCAL (compras)"]
+    if res.get("prorrateo"):
+        cred_row = ws._fila
+        _linea_resultado(ws, dec,
+                         f"Crédito fiscal deducible (prorrateo {res['prorrateo']['factor']*100:.2f}%, "
+                         f"bruto {res['credito_fiscal']:,.0f})".replace(",", "."),
+                         res["credito_fiscal_deducible"])
     _linea_resultado(ws, dec, f"IVA DEL PERÍODO — {res['resultado']}",
-                     f"=C{m['DÉBITO FISCAL (ventas)']}-C{m['CRÉDITO FISCAL (compras)']}",
+                     f"=C{m['DÉBITO FISCAL (ventas)']}-C{cred_row}",
                      destacado=True)
     return _guardar(wb)
 
@@ -558,8 +565,14 @@ def cierre_mensual(con, desde=None, hasta=None) -> bytes:
         ("DÉBITO FISCAL", [{"c": "", "n": "IVA de ventas", "v": res["debito_fiscal"]}]),
         ("CRÉDITO FISCAL", [{"c": "", "n": "IVA de compras", "v": res["credito_fiscal"]}]),
     ])
+    cred_row = mi["CRÉDITO FISCAL"]
+    if res.get("prorrateo"):
+        cred_row = ws._fila
+        _linea_resultado(ws, dec,
+                         f"Crédito fiscal deducible (prorrateo {res['prorrateo']['factor']*100:.2f}%)",
+                         res["credito_fiscal_deducible"])
     _linea_resultado(ws, dec, "IVA DEL PERÍODO (Débito − Crédito)",
-                     f"=C{mi['DÉBITO FISCAL']}-C{mi['CRÉDITO FISCAL']}", destacado=True)
+                     f"=C{mi['DÉBITO FISCAL']}-C{cred_row}", destacado=True)
     return _guardar(wb)
 
 
@@ -614,11 +627,24 @@ def declaracion_iva(con, desde=None, hasta=None) -> bytes:
         ], ivat),
     ])
     dr, cr = m["TOTAL DÉBITO FISCAL"], m["TOTAL CRÉDITO FISCAL"]
+    # el crédito realmente deducible (Ley 6380 art. 87/88): si hay prorrateo, es
+    # MENOR al crudo que suma la sección de arriba — se agrega como su propia
+    # fila y el RESULTADO final resta esa fila, no el crudo
+    cred_row = cr
+    if f.get("prorrateo"):
+        cred_row = ws._fila
+        _linea_resultado(ws, dec,
+                         f"Crédito fiscal deducible (prorrateo {f['prorrateo']['factor']*100:.2f}%)",
+                         f["credito_fiscal_deducible"])
     if f["saldo_favor_anterior"]:
-        _linea_resultado(ws, dec, "Saldo a favor del período anterior", f["saldo_favor_anterior"])
+        origen = f.get("saldo_favor_anterior_origen")
+        etq = "Saldo a favor del período anterior"
+        if origen and origen != "MANUAL":
+            etq += f" ({origen.lower().replace('_', ' ')})"
+        _linea_resultado(ws, dec, etq, f["saldo_favor_anterior"])
     sfa = f["saldo_favor_anterior"] or 0
     _linea_resultado(ws, dec, f"RESULTADO — {f['resultado']}",
-                     f"=C{dr}-C{cr}-{sfa}", destacado=True)
+                     f"=C{dr}-C{cred_row}-{sfa}", destacado=True)
     return _guardar(wb)
 
 

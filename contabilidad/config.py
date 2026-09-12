@@ -19,6 +19,10 @@ DEFAULTS: dict[str, str] = {
     "py_jornada_mensual_horas": "208",  # 8 h x 26 días
     "py_iva_general": "0.10",            # IVA 10%
     "py_iva_reducido": "0.05",           # IVA 5%
+    # --- servicios digitales del exterior (autofactura, opt-in — ver contabilidad/facturas.py) ---
+    "py_servext_iva_tasa": "1.00",        # % del IVA que se autoliquida (100% = autofactura completa)
+    "py_servext_inr_tasa": "0.045",       # INR efectivo servicios digitales del exterior (RG 76/2020)
+    "servext_cuenta_ret_iva": "4754",     # cuenta pasivo separada de 4752 (retenciones a proveedores locales)
     # --- retenciones a terceros (Paraguay) ---
     "es_agente_retencion": "0",          # 1 = la empresa fue designada agente de retención por la SET
     "py_ret_iva_tasa": "0.30",           # % del IVA a retener al proveedor (agente de retención)

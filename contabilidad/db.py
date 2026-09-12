@@ -450,6 +450,14 @@ _MIGRACIONES = [
     # segundo factor de autenticación (TOTP), solo en la base de control
     ("usuario", "totp_secret", "TEXT"),
     ("usuario", "totp_activo", "INTEGER NOT NULL DEFAULT 0"),
+    # IVA: exportación (tasa 0%, preserva crédito) vs. exenta genuina; importaciones
+    # y servicios del exterior (el IVA no lo factura el proveedor local)
+    ("factura", "exportacion", "REAL NOT NULL DEFAULT 0"),
+    ("factura", "subtipo", "TEXT NOT NULL DEFAULT 'LOCAL'"),
+    ("nota", "exportacion", "REAL NOT NULL DEFAULT 0"),
+    ("factura_item", "afectacion_iva", "TEXT"),
+    ("nota_item", "afectacion_iva", "TEXT"),
+    ("tercero", "es_exterior", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 

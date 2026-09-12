@@ -106,15 +106,21 @@ def test_formulario_120(datos):
     f = mg.formulario_120(datos, "2026-03")
     assert f["total_debito_fiscal"] == 1_100_000
     assert f["total_credito_fiscal"] == 400_000
-    assert f["iva_a_pagar"] == 700_000 and f["saldo_a_favor"] == 0
+    # el crédito ahora se prorratea de verdad (Ley 6380 art. 87/88): hay ventas
+    # exentas (500.000 de 11.500.000 gravadas+exentas) -> factor 0,9565
+    assert f["credito_fiscal_deducible"] == 382_600
+    assert round(f["prorrateo"]["factor"], 4) == 0.9565
+    assert f["iva_a_pagar"] == 717_400 and f["saldo_a_favor"] == 0
     assert f["resultado"] == "A PAGAR"
+    assert f["saldo_favor_anterior_origen"] == "SIN_DATOS"   # sin período anterior confirmado ni con datos
 
 
 def test_formulario_120_saldo_a_favor(datos):
     f = mg.formulario_120(datos, "2026-03", saldo_favor_anterior=2_000_000)
     assert f["iva_a_pagar"] == 0
-    assert f["saldo_a_favor"] == 1_300_000     # 1.1M débito - 0.4M crédito - 2.0M
+    assert f["saldo_a_favor"] == 1_282_600     # 1.1M débito - 0,3826M crédito deducible - 2.0M
     assert f["resultado"] == "SALDO A FAVOR"
+    assert f["saldo_favor_anterior_origen"] == "MANUAL"
 
 
 def test_declaracion_mensual_y_periodo_invalido(datos):
@@ -130,6 +136,89 @@ def test_export_declaracion_iva(datos):
     from contabilidad import export_excel
     data = export_excel.declaracion_iva(datos, "2026-03-01", "2026-03-31")
     assert data[:2] == b"PK" and len(data) > 4000
+
+
+def test_export_declaracion_iva_usa_el_credito_deducible(datos):
+    """El .xlsx que el estudio realmente presenta tiene que reflejar el
+    prorrateo, no el crédito crudo (gap cerrado en export_excel.py)."""
+    import io
+    import openpyxl
+    from contabilidad import export_excel
+    data = export_excel.declaracion_iva(datos, "2026-03-01", "2026-03-31")
+    wb = openpyxl.load_workbook(io.BytesIO(data), data_only=False)
+    ws = wb["Formulario 120"]
+    valores = [c.value for row in ws.iter_rows() for c in row if isinstance(c.value, (int, float))]
+    assert any(abs(v - 382_600) < 1 for v in valores), "no aparece el crédito fiscal deducible (382.600)"
+    etiquetas = [c.value for row in ws.iter_rows() for c in row if isinstance(c.value, str)]
+    assert any("deducible" in (e or "").lower() for e in etiquetas)
+
+
+def test_paridad_libro_marangatu_vs_libros_fiscales(datos):
+    """Blinda contra que las dos consultas SQL (marangatu._libro vs
+    libros_fiscales.libro_iva_ventas) diverjan a futuro."""
+    from contabilidad import libros_fiscales as lf
+    d, h = "2026-03-01", "2026-03-31"
+    mv = mg._libro(datos, "VENTA", "2026-03")["totales"]
+    lv = lf.libro_iva_ventas(datos, d, h)["totales"]
+    for k in ("gravado_10", "iva_10", "gravado_5", "iva_5", "exento", "exportacion"):
+        assert round(mv[k], 2) == round(lv.get(k, 0.0), 2), k
+
+
+def test_saldo_a_favor_arrastra_en_cadena_sin_confirmar(con):
+    """Tres meses seguidos, ninguno confirmado: el arrastre no debe asumir 0
+    apenas el mes anterior no esté confirmado — tiene que caminar la cadena."""
+    config.set(con, "fe_ruc", "80017578"); config.set(con, "fe_dv", "6")
+    cli = terceros.crear(con, "CLIENTE", "Aurora SA", nif=RUC_CLIENTE)
+    # enero: mucho crédito, poco débito -> saldo a favor
+    prov = terceros.crear(con, "PROVEEDOR", "Sur SRL", nif=RUC_PROV)
+    facturas.registrar(con, "COMPRA", prov, "C-1", "2026-01-10",
+                       [Item("Insumo", 11_000_000, 1, 0.10)], condicion="CREDITO", cuenta="6000")
+    facturas.registrar(con, "VENTA", cli, "V-1", "2026-01-15",
+                       [Item("Venta chica", 1_100_000, 1, 0.10)], condicion="CONTADO")
+    f_ene = mg.formulario_120(con, "2026-01")
+    assert f_ene["resultado"] == "SALDO A FAVOR" and f_ene["saldo_a_favor"] > 0
+
+    # febrero: sin comprobantes propios -> el arrastre tiene que seguir viendo
+    # el saldo de enero (no resetear a 0 solo porque enero no está "confirmado")
+    f_feb = mg.formulario_120(con, "2026-02")
+    assert f_feb["saldo_favor_anterior"] == f_ene["saldo_a_favor"]
+    assert f_feb["saldo_favor_anterior_origen"] == "ESTIMADO"
+
+    # marzo: idem, arrastrando lo que quedó de febrero (= lo de enero, sin movimiento)
+    f_mar = mg.formulario_120(con, "2026-03")
+    assert f_mar["saldo_favor_anterior"] == f_ene["saldo_a_favor"]
+
+
+def test_confirmar_y_reabrir_declaracion(datos):
+    r = mg.confirmar_declaracion(datos, "2026-03", usuario="ana")
+    assert r["confirmado"] == 1 and r["periodo"] == "2026-03"
+    assert r["periodos_a_revisar"] == []
+    hist = datos.execute(
+        "SELECT accion, usuario FROM declaracion_iva_historial WHERE periodo='2026-03'").fetchall()
+    assert [dict(h) for h in hist] == [{"accion": "CONFIRMADA", "usuario": "ana"}]
+
+    # el mes siguiente arrastra el saldo confirmado automáticamente
+    facturas.registrar(datos, "VENTA", terceros.crear(datos, "CLIENTE", "Otro"),
+                       "V-99", "2026-04-05", [Item("x", 1_100_000, 1, 0.10)], condicion="CONTADO")
+    f_abr = mg.formulario_120(datos, "2026-04")
+    assert f_abr["saldo_favor_anterior_origen"] == "CONFIRMADO"
+    assert f_abr["saldo_favor_anterior"] == r["saldo_a_favor"]
+
+    mg.reabrir_periodo(datos, "2026-03", usuario="ana")
+    assert mg.obtener_declaracion(datos, "2026-03")["confirmado"] == 0
+    hist2 = datos.execute(
+        "SELECT accion FROM declaracion_iva_historial WHERE periodo='2026-03' ORDER BY id").fetchall()
+    assert [h["accion"] for h in hist2] == ["CONFIRMADA", "REABIERTA"]
+
+    with pytest.raises(ErrorMarangatu):
+        mg.reabrir_periodo(datos, "2099-01")
+
+
+def test_confirmar_periodos_historicos(datos):
+    r = mg.confirmar_periodos_historicos(datos, "2026-03", "2026-04")
+    periodos = sorted(x["periodo"] for x in r)
+    assert periodos == ["2026-03", "2026-04"]     # 2026-04 tiene 1 factura fuera del período de `datos`
+    assert all(x["confirmado"] == 1 for x in r)
 
 
 # ---------------- OCR: detección compra vs venta ----------------

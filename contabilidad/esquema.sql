@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS tercero (
     email       TEXT,
     cuenta      TEXT REFERENCES cuenta(codigo),   -- cuenta de control (4300 / 4000)
     cuenta_resultado TEXT,   -- cuenta de ingreso/gasto habitual (sin FK: se agrega por migración)
+    es_exterior INTEGER NOT NULL DEFAULT 0,   -- proveedor del exterior (importación / servicio digital)
     dias_pago   INTEGER NOT NULL DEFAULT 30,
     activo      INTEGER NOT NULL DEFAULT 1,
     creado_en   TEXT NOT NULL DEFAULT (datetime('now'))
@@ -364,6 +365,9 @@ CREATE TABLE IF NOT EXISTS factura (
     gravado_5     REAL NOT NULL DEFAULT 0,
     iva_5         REAL NOT NULL DEFAULT 0,
     exento        REAL NOT NULL DEFAULT 0,
+    exportacion   REAL NOT NULL DEFAULT 0,             -- tasa 0%: a diferencia de "exento", preserva el crédito
+    subtipo       TEXT NOT NULL DEFAULT 'LOCAL'
+                  CHECK (subtipo IN ('LOCAL','IMPORTACION','SERVICIO_EXTERIOR')),
     total         REAL NOT NULL DEFAULT 0,
     cuenta        TEXT REFERENCES cuenta(codigo),      -- ingreso (venta) o gasto/existencias (compra)
     documento_id  INTEGER REFERENCES documento(id),    -- efecto en cuentas por cobrar/pagar
@@ -384,6 +388,8 @@ CREATE TABLE IF NOT EXISTS factura_item (
     cantidad       REAL NOT NULL DEFAULT 1,
     precio_unitario REAL NOT NULL,
     iva_tasa       REAL NOT NULL DEFAULT 0.10,   -- 0.10 / 0.05 / 0
+    afectacion_iva TEXT CHECK (afectacion_iva IS NULL
+                    OR afectacion_iva IN ('GRAVADA','EXENTA','EXPORTACION')),
     importe        REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_facitem ON factura_item(factura_id);
@@ -407,6 +413,7 @@ CREATE TABLE IF NOT EXISTS nota (
     gravado_5     REAL NOT NULL DEFAULT 0,
     iva_5         REAL NOT NULL DEFAULT 0,
     exento        REAL NOT NULL DEFAULT 0,
+    exportacion   REAL NOT NULL DEFAULT 0,
     total         REAL NOT NULL DEFAULT 0,
     documento_id  INTEGER REFERENCES documento(id),
     asiento_id    INTEGER REFERENCES asiento(id),
@@ -424,9 +431,69 @@ CREATE TABLE IF NOT EXISTS nota_item (
     cantidad        REAL NOT NULL DEFAULT 1,
     precio_unitario REAL NOT NULL,
     iva_tasa        REAL NOT NULL DEFAULT 0.10,
+    afectacion_iva  TEXT CHECK (afectacion_iva IS NULL
+                     OR afectacion_iva IN ('GRAVADA','EXENTA','EXPORTACION')),
     importe         REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_notaitem ON nota_item(nota_id);
+
+-- Detalle de despacho de importación (satélite 1-a-1 de una factura subtipo='IMPORTACION'):
+-- el IVA de una importación se paga en la Aduana, no lo factura el proveedor exterior.
+CREATE TABLE IF NOT EXISTS despacho_importacion (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    factura_id         INTEGER NOT NULL REFERENCES factura(id),
+    numero_di          TEXT NOT NULL,
+    fecha_despacho     TEXT NOT NULL,
+    aduana             TEXT,
+    moneda_origen      TEXT NOT NULL DEFAULT 'USD',
+    tipo_cambio        REAL,
+    valor_cif          REAL NOT NULL DEFAULT 0,
+    aranceles          REAL NOT NULL DEFAULT 0,
+    tasas_aduaneras    REAL NOT NULL DEFAULT 0,
+    base_imponible_iva REAL NOT NULL DEFAULT 0,
+    iva_tasa           REAL NOT NULL DEFAULT 0.10,
+    iva_pagado         REAL NOT NULL DEFAULT 0,   -- = crédito fiscal a tomar (entra por factura.iva_10/iva_5)
+    creado_en          TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_despacho_factura ON despacho_importacion(factura_id);
+CREATE INDEX IF NOT EXISTS ix_despacho_numero ON despacho_importacion(numero_di);
+
+-- Estado de cada período de IVA (arrastre de saldo a favor): se escribe al "confirmar"
+-- un período; el siguiente lee su saldo a favor de acá en vez de pedirlo a mano.
+CREATE TABLE IF NOT EXISTS declaracion_iva (
+    id                          INTEGER PRIMARY KEY AUTOINCREMENT,
+    periodo                     TEXT NOT NULL UNIQUE,        -- 'AAAA-MM'
+    debito_fiscal               REAL NOT NULL,
+    credito_fiscal              REAL NOT NULL,               -- crudo, antes del prorrateo
+    credito_fiscal_deducible    REAL NOT NULL,               -- después del prorrateo
+    retenciones_iva_sufridas    REAL NOT NULL DEFAULT 0,
+    saldo_favor_anterior        REAL NOT NULL DEFAULT 0,
+    saldo_favor_anterior_origen TEXT NOT NULL DEFAULT 'CONFIRMADO',
+    iva_a_pagar                 REAL NOT NULL DEFAULT 0,
+    saldo_a_favor               REAL NOT NULL DEFAULT 0,
+    resultado                   TEXT NOT NULL CHECK (resultado IN ('A PAGAR','SALDO A FAVOR','SIN SALDO')),
+    confirmado                  INTEGER NOT NULL DEFAULT 1,
+    confirmado_en               TEXT NOT NULL DEFAULT (datetime('now')),
+    confirmado_por              TEXT,
+    actualizado_en              TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS ix_declaracion_iva_periodo ON declaracion_iva(periodo);
+
+-- Historial append-only de confirmaciones/reaperturas (auditoría de la declaración de IVA).
+CREATE TABLE IF NOT EXISTS declaracion_iva_historial (
+    id                       INTEGER PRIMARY KEY AUTOINCREMENT,
+    periodo                  TEXT NOT NULL,
+    accion                   TEXT NOT NULL CHECK (accion IN ('CONFIRMADA','RECONFIRMADA','REABIERTA')),
+    debito_fiscal            REAL NOT NULL,
+    credito_fiscal           REAL NOT NULL,
+    credito_fiscal_deducible REAL NOT NULL,
+    saldo_favor_anterior     REAL NOT NULL DEFAULT 0,
+    iva_a_pagar              REAL NOT NULL DEFAULT 0,
+    saldo_a_favor            REAL NOT NULL DEFAULT 0,
+    usuario                  TEXT,
+    creado_en                TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS ix_decl_hist_periodo ON declaracion_iva_historial(periodo);
 
 -- ---------- Facturación electrónica (SIFEN - Paraguay) ----------
 
