@@ -181,13 +181,18 @@ def _tercero(con, tercero_id, tipo):
     return t
 
 
-def _limpiar_documento_huerfano(con, tercero_id: int, numero: str, sentido: str) -> None:
+def _limpiar_documento_huerfano(con, tercero_id: int, numero: str, sentido: str,
+                                commit: bool = True) -> None:
     """Borra un documento que quedó a medio registrar (sin factura ni cobros).
 
     Puede pasar si una carga anterior falló después de crear el documento pero
     antes de crear la factura. Ese documento bloqueaba volver a intentar por el
     índice único (tercero, sentido, numero). Sólo se borra si está totalmente
     huérfano; si ya tiene factura o movimientos de cobro/pago, no se toca.
+
+    `commit=False` cuando el llamador (p. ej. `registrar()`) necesita que esta
+    limpieza forme parte de su propia transacción: un commit acá adentro la
+    dejaría irreversible aunque el resto de `registrar()` fallara después.
     """
     docs = con.execute(
         "SELECT id, asiento_id FROM documento WHERE tercero_id = ? AND sentido = ? AND numero = ?",
@@ -206,7 +211,8 @@ def _limpiar_documento_huerfano(con, tercero_id: int, numero: str, sentido: str)
                 asientos.eliminar_huerfano(con, d["asiento_id"], usuario="sistema")
             except Exception:  # noqa: BLE001
                 pass
-    con.commit()
+    if commit:
+        con.commit()
 
 
 def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, fecha: str,
@@ -282,6 +288,13 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
         # "reverse charge": débito y crédito de IVA se compensan en el mismo
         # asiento, y el pasivo autoliquidado queda para remitir a la SET.
         # DUDOSO — confirmar circuito exacto con un contador (ver docstring).
+        # A propósito NO pasa por retenciones.registrar(): esto no es una
+        # retención (no hay pago a un tercero del que se descuente nada), es
+        # una autoliquidación — forzarlo en la tabla `retencion` con un
+        # `sentido` que no le corresponde inflaría reportes que sí se leen
+        # como retenciones de verdad (p. ej. retenciones_iva_practicadas del
+        # formulario 120). anular() sigue siendo correcto igual: revierte todo
+        # el asiento completo, incluida esta línea (ver facturas.anular()).
         if subtipo == "SERVICIO_EXTERIOR" and autoliquidar_iva and iva > 0:
             cta_auto = config.get(con, "servext_cuenta_ret_iva", "4754")
             lineas.append(Linea(cta_auto, haber=iva, detalle="IVA autoliquidado — servicio del exterior"))
@@ -291,7 +304,7 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
     # ítems + cobro/pago se registran en UNA sola transacción. Si algo falla,
     # se revierte todo (antes cada paso confirmaba solo y quedaban documentos
     # "huérfanos" que después bloqueaban volver a cargar la misma factura).
-    _limpiar_documento_huerfano(con, tercero_id, numero, sentido)
+    _limpiar_documento_huerfano(con, tercero_id, numero, sentido, commit=commit)
     if pagar_inmediato is None:
         pagar_inmediato = condicion == "CONTADO"
     try:

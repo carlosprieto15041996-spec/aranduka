@@ -461,16 +461,54 @@ _MIGRACIONES = [
 ]
 
 
+# tipos SQLite de _MIGRACIONES que en PostgreSQL deben traducirse (igual que
+# hace _a_postgres() para el esquema nuevo): sin esto, una columna agregada por
+# migración incremental queda en un tipo más pobre que la misma columna en una
+# base creada de cero (p. ej. REAL de precisión simple para montos en guaraníes
+# que fácilmente superan sus ~6-7 cifras significativas).
+_TIPOS_PG = {"REAL": "DOUBLE PRECISION"}
+
+# (tabla, nombre de constraint, condición) que esquema.sql declara inline en una
+# tabla nueva pero que una migración por ALTER TABLE ADD COLUMN no reproduce: sin
+# esto, una base migrada queda sin la validación que sí tiene una base creada de cero.
+_CHECKS_PG = [
+    ("factura", "chk_factura_subtipo",
+     "subtipo IN ('LOCAL','IMPORTACION','SERVICIO_EXTERIOR')"),
+    ("factura_item", "chk_factura_item_afectacion",
+     "afectacion_iva IS NULL OR afectacion_iva IN ('GRAVADA','EXENTA','EXPORTACION')"),
+    ("nota_item", "chk_nota_item_afectacion",
+     "afectacion_iva IS NULL OR afectacion_iva IN ('GRAVADA','EXENTA','EXPORTACION')"),
+]
+
+
 def _migrar(con) -> None:
     """Migraciones incrementales de columnas para bases ya existentes."""
     es_pg = getattr(con, "tipo", "sqlite") == "postgresql"
     if es_pg:
         for tabla, columna, definicion in _MIGRACIONES:
+            definicion_pg = definicion
+            for sqlite_t, pg_t in _TIPOS_PG.items():
+                definicion_pg = re.sub(rf"\b{sqlite_t}\b", pg_t, definicion_pg)
             try:
-                con.execute(f"ALTER TABLE {tabla} ADD COLUMN IF NOT EXISTS {columna} {definicion}")
+                con.execute(f"ALTER TABLE {tabla} ADD COLUMN IF NOT EXISTS {columna} {definicion_pg}")
                 con.commit()
             except Exception:
                 con.rollback()   # la tabla no existe en esta base: seguir
+            if definicion_pg != definicion:
+                # ensancha el tipo si la columna ya quedó como REAL de una corrida
+                # de esta migración anterior a este fix (idempotente: no hace nada
+                # si ya es DOUBLE PRECISION)
+                try:
+                    con.execute(f"ALTER TABLE {tabla} ALTER COLUMN {columna} TYPE DOUBLE PRECISION")
+                    con.commit()
+                except Exception:
+                    con.rollback()
+        for tabla, nombre, condicion in _CHECKS_PG:
+            try:
+                con.execute(f"ALTER TABLE {tabla} ADD CONSTRAINT {nombre} CHECK ({condicion})")
+                con.commit()
+            except Exception:
+                con.rollback()   # la tabla no existe, o el constraint ya está: seguir
         return
     for tabla, columna, definicion in _MIGRACIONES:
         try:

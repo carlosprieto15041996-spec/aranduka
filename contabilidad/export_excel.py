@@ -474,8 +474,9 @@ def _libro_iva_cols(dec):
         {"t": "Grav. 5%", "k": "gravado_5", "num": True, "w": 13},
         {"t": "IVA 5%", "k": "iva_5", "num": True, "w": 12},
         {"t": "Exentas", "k": "exento", "num": True, "w": 13},
+        {"t": "Exportación", "k": "exportacion", "num": True, "w": 14},
         {"t": "Total", "k": "total", "num": True, "w": 15,
-         "rowf": lambda L, r, r1: f"=SUM({L['gravado_10']}{r}:{L['exento']}{r})"},
+         "rowf": lambda L, r, r1: f"=SUM({L['gravado_10']}{r}:{L['exportacion']}{r})"},
     ]
 
 
@@ -600,8 +601,9 @@ def declaracion_iva(con, desde=None, hasta=None) -> bytes:
         {"t": "Grav. 5%", "k": "gravado_5", "num": True, "w": 13},
         {"t": "IVA 5%", "k": "iva_5", "num": True, "w": 12},
         {"t": "Exentas", "k": "exento", "num": True, "w": 13},
+        {"t": "Exportación", "k": "exportacion", "num": True, "w": 14},
         {"t": "Total", "k": "total", "num": True, "w": 15,
-         "rowf": lambda L, r, r1: f"=SUM({L['gravado_10']}{r}:{L['exento']}{r})"},
+         "rowf": lambda L, r, r1: f"=SUM({L['gravado_10']}{r}:{L['exportacion']}{r})"},
     ]
     for tit, lib in (("Libro Ventas", d["libro_ventas"]), ("Libro Compras", d["libro_compras"])):
         ws = _hoja(wb, con, tit, f"Período {periodo}", primero=tit.endswith("Ventas"))

@@ -467,8 +467,12 @@ def libro_iva_compras_cmd(con, desde=None, hasta=None):
     _libro_iva_print("LIBRO IVA COMPRAS", lf.libro_iva_compras(con, desde, hasta))
 
 
-def declaracion_iva_cmd(con, periodo, saldo_favor="0"):
-    d = mg_mod.declaracion_mensual(con, periodo, float(saldo_favor))
+def declaracion_iva_cmd(con, periodo, saldo_favor=None):
+    # sin saldo_favor explícito en la línea de comandos, se deja en None para
+    # que formulario_120 arrastre solo el saldo del período anterior (igual que
+    # la API/web) — pasar "0" a mano sigue forzando saldo_favor_anterior=0.0
+    sf = None if saldo_favor is None else float(saldo_favor)
+    d = mg_mod.declaracion_mensual(con, periodo, sf)
     f = d["formulario_120"]
     print(f"DECLARACIÓN IVA — {d['empresa']['razon_social']} (RUC {d['empresa']['ruc']})")
     print(f"Período {periodo}  ·  {d['comprobantes']['ventas']} ventas · {d['comprobantes']['compras']} compras")
@@ -476,11 +480,16 @@ def declaracion_iva_cmd(con, periodo, saldo_favor="0"):
     print(f"  Ventas gravadas 10%   {_m(f['ventas_gravadas_10'])}   débito {_m(f['debito_10'])}")
     print(f"  Ventas gravadas 5%    {_m(f['ventas_gravadas_5'])}   débito {_m(f['debito_5'])}")
     print(f"  Ventas exentas        {_m(f['ventas_exentas'])}")
+    print(f"  Ventas exportación    {_m(f['ventas_exportacion'])}")
     print(f"  TOTAL DÉBITO FISCAL   {_m(f['total_debito_fiscal'])}")
     print(f"  Compras gravadas 10%  {_m(f['compras_gravadas_10'])}   crédito {_m(f['credito_10'])}")
     print(f"  Compras gravadas 5%   {_m(f['compras_gravadas_5'])}   crédito {_m(f['credito_5'])}")
-    print(f"  TOTAL CRÉDITO FISCAL  {_m(f['total_credito_fiscal'])}")
-    print(f"  Saldo a favor previo  {_m(f['saldo_favor_anterior'])}")
+    print(f"  TOTAL CRÉDITO FISCAL (bruto)      {_m(f['total_credito_fiscal'])}")
+    if f.get("prorrateo"):
+        print(f"  Crédito fiscal deducible (prorrateo {f['prorrateo']['factor']*100:.2f}%)  "
+              f"{_m(f['credito_fiscal_deducible'])}")
+    print(f"  Saldo a favor previo  {_m(f['saldo_favor_anterior'])} "
+          f"({f['saldo_favor_anterior_origen']})")
     print("-" * 60)
     print(f"  RESULTADO: {f['resultado']}   {_m(f['iva_a_pagar'] or f['saldo_a_favor'])}")
     print("\n  Exportá el Excel para Marangatú: reportes ... (API /export/declaracion-iva.xlsx)")

@@ -461,7 +461,8 @@ def crear_tercero(t: TerceroIn):
 def editar_tercero(tercero_id: int, t: TerceroEditIn):
     con = db()
     try:
-        terceros.editar(con, tercero_id, **t.model_dump(exclude_unset=True))
+        terceros.editar(con, tercero_id, **t.model_dump(exclude_unset=True),
+                        usuario=USUARIO_ACTUAL.get() or "sistema")
         return dict(terceros.obtener(con, tercero_id))
     except ErrorTercero as e:
         raise HTTPException(400, str(e))
@@ -1920,7 +1921,8 @@ class DespachoImportacionIn(BaseModel):
 def crear_importacion(d: DespachoImportacionIn):
     con = db()
     try:
-        fid = importaciones_mod.registrar_despacho(con, **d.model_dump())
+        fid = importaciones_mod.registrar_despacho(con, **d.model_dump(),
+                                                   usuario=USUARIO_ACTUAL.get() or "sistema")
         return importaciones_mod.obtener(con, fid)
     except (ErrorFactura, importaciones_mod.ErrorImportacion) as e:
         raise HTTPException(400, str(e))
@@ -1942,7 +1944,7 @@ def ver_importacion(factura_id: int):
     con = db()
     try:
         return importaciones_mod.obtener(con, factura_id)
-    except importaciones_mod.ErrorImportacion as e:
+    except (ErrorFactura, importaciones_mod.ErrorImportacion) as e:
         raise HTTPException(404, str(e))
     finally:
         con.close()

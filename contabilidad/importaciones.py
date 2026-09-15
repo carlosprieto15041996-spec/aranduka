@@ -34,7 +34,7 @@ def registrar_despacho(con: sqlite3.Connection, tercero_id: int, numero_di: str,
     # el iva_pagado real de la Aduana tiene que coincidir (con tolerancia de
     # redondeo) con base_imponible_iva × iva_tasa; si no, hay un error de tipeo
     esperado = round(base_imponible_iva * iva_tasa, dec)
-    tolerancia = max(1, round(base_imponible_iva * 0.001, dec))
+    tolerancia = max(10 ** -dec, round(base_imponible_iva * 0.001, dec))
     if abs(esperado - round(iva_pagado, dec)) > tolerancia:
         raise ErrorImportacion(
             f"El IVA pagado ({iva_pagado}) no coincide con base_imponible_iva×tasa "
@@ -61,10 +61,11 @@ def registrar_despacho(con: sqlite3.Connection, tercero_id: int, numero_di: str,
 
 
 def listar(con: sqlite3.Connection, desde: str | None = None, hasta: str | None = None) -> list[dict]:
-    sql = ("SELECT f.id, f.numero, f.fecha, f.total, d.numero_di, d.valor_cif, d.iva_pagado, "
-           "t.nombre AS tercero FROM factura f "
+    sql = ("SELECT f.id, f.numero, f.fecha, f.total, f.estado, d.numero_di, d.valor_cif, "
+           "d.iva_pagado, t.nombre AS tercero FROM factura f "
            "JOIN despacho_importacion d ON d.factura_id = f.id "
-           "JOIN tercero t ON t.id = f.tercero_id WHERE f.subtipo = 'IMPORTACION'")
+           "JOIN tercero t ON t.id = f.tercero_id "
+           "WHERE f.subtipo = 'IMPORTACION' AND f.estado = 'REGISTRADA'")
     params: list = []
     if desde:
         sql += " AND f.fecha >= ?"; params.append(desde)

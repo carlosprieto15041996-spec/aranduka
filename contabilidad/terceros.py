@@ -45,9 +45,13 @@ def editar(con: sqlite3.Connection, tercero_id: int, *, nombre: str | None = Non
     t = obtener(con, tercero_id)
     if t is None:
         raise ErrorTercero(f"Tercero {tercero_id} no existe")
-    if cuenta is not None and con.execute(
-            "SELECT 1 FROM cuenta WHERE codigo = ?", (cuenta,)).fetchone() is None:
-        raise ErrorTercero(f"La cuenta de control {cuenta} no existe")
+    if cuenta is not None:
+        cta = con.execute("SELECT imputable FROM cuenta WHERE codigo = ? AND activa = 1",
+                          (cuenta,)).fetchone()
+        if cta is None:
+            raise ErrorTercero(f"La cuenta {cuenta} no existe o está inactiva")
+        if not cta["imputable"]:
+            raise ErrorTercero(f"La cuenta {cuenta} es un título (no admite movimientos); elegí una subcuenta")
     campos = {"nombre": nombre, "nif": nif, "email": email, "cuenta": cuenta,
               "dias_pago": dias_pago,
               "es_exterior": None if es_exterior is None else int(es_exterior)}

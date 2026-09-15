@@ -161,8 +161,12 @@ def _saldo_favor_periodo_anterior(con, periodo: str, _profundidad: int = 0) -> t
     ant = _periodo_anterior(periodo)
     fila = con.execute("SELECT saldo_a_favor, confirmado FROM declaracion_iva WHERE periodo = ?",
                        (ant,)).fetchone()
-    if fila is not None:
-        return round(fila["saldo_a_favor"] or 0.0, 2), ("CONFIRMADO" if fila["confirmado"] else "ESTIMADO_PREVIO")
+    if fila is not None and fila["confirmado"]:
+        return round(fila["saldo_a_favor"] or 0.0, 2), "CONFIRMADO"
+    # si existe una fila pero está reabierta (confirmado=0), su saldo_a_favor
+    # guardado quedó desactualizado apenas se tocó algo del período — no se
+    # reutiliza: se recalcula igual que si no hubiera fila, para no arrastrar
+    # un número que ya no refleja los comprobantes actuales de `ant`
     if _profundidad >= _MAX_MESES_ARRASTRE or not _hay_historial_hasta(con, ant):
         return 0.0, "SIN_DATOS"
     saldo_ant, _ = _saldo_favor_periodo_anterior(con, ant, _profundidad + 1)
@@ -256,7 +260,7 @@ def confirmar_declaracion(con: sqlite3.Connection, periodo: str, usuario: str = 
 
 def reabrir_periodo(con: sqlite3.Connection, periodo: str, usuario: str = "sistema") -> dict:
     n = con.execute("UPDATE declaracion_iva SET confirmado = 0, actualizado_en = datetime('now') "
-                    "WHERE periodo = ?", (periodo,)).rowcount
+                    "WHERE periodo = ? AND confirmado = 1", (periodo,)).rowcount
     if not n:
         raise ErrorMarangatu(f"No hay una declaración confirmada para {periodo}")
     con.execute(
@@ -329,9 +333,20 @@ def validar(con: sqlite3.Connection, periodo: str) -> dict:
                 problemas.append({"comprobante": ref, "problema": f"fecha fuera del período: {c['fecha']}"})
             suma = round(c["gravado_10"] + c["iva_10"] + c["gravado_5"] + c["iva_5"] + c["exento"]
                         + c.get("exportacion", 0.0), 2)
-            if abs(suma - round(c["total"], 2)) > 0.5:
+            total_comparado = c["total"]
+            if subtipo == "SERVICIO_EXTERIOR":
+                # el IVA autoliquidado es un pasivo aparte con el fisco, no está
+                # incluido en 'total' (lo que se le debe al proveedor exterior) —
+                # ver facturas.calcular_totales(iva_incluido=False)
+                total_comparado = c["total"] + c["iva_10"] + c["iva_5"]
+            if abs(suma - round(total_comparado, 2)) > 0.5:
                 problemas.append({"comprobante": ref,
                                   "problema": f"la suma de columnas ({suma}) no da el total ({c['total']})"})
+            if c.get("exportacion", 0.0):
+                problemas.append({"comprobante": ref, "problema":
+                                  f"tiene exportación (Gs {c['exportacion']:,.0f}) que el archivo para "
+                                  "la SET todavía no puede representar (columna no implementada — "
+                                  "revisar a mano con el contador antes de presentar)".replace(",", ".")})
             iva10_ok = abs(c["iva_10"] - c["gravado_10"] * 0.10) <= max(1.0, c["gravado_10"] * 0.001)
             if c["gravado_10"] and not iva10_ok:
                 problemas.append({"comprobante": ref, "problema": "el IVA 10% no coincide con la base"})
