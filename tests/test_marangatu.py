@@ -45,10 +45,11 @@ def test_libro_ventas_del_periodo(datos):
     lv = mg.libro_ventas(datos, "2026-03")
     assert len(lv["filas"]) == 3           # 2 facturas + 1 NC, sin la de abril
     tipos = sorted(f["tipo_comprobante"] for f in lv["filas"])
-    assert tipos == [1, 1, 3]              # 1=factura, 3=nota de crédito
+    assert tipos == [109, 109, 110]        # 109=factura, 110=nota de crédito (Tabla 4)
     # la NC va con importe POSITIVO y su tipo; el neto para el F120 resta
-    nc = [f for f in lv["filas"] if f["tipo_comprobante"] == 3][0]
+    nc = [f for f in lv["filas"] if f["tipo_comprobante"] == 110][0]
     assert nc["iva_10"] == 100_000 and nc["signo"] == -1
+    assert nc["numero_asociado"]           # RG 90/2021: NC/ND exige el comprobante que corrige
     # totales netos (para el formulario 120): 10M + 2M - 1M = 11M ; IVA 1.1M
     assert lv["totales"]["gravado_10"] == 11_000_000
     assert lv["totales"]["iva_10"] == 1_100_000
@@ -67,19 +68,65 @@ def test_libro_compras(datos):
 
 
 def test_archivo_set_formato(datos):
+    # RG 90/2021, Especificación Técnica (SET/DNIT, jun-2021): CSV delimitado
+    # por comas, sin encabezado, RUC sin DV, montos enteros sin separador de
+    # miles, 4 columnas de monto con IVA incluido (no hay columna de IVA
+    # aparte), fecha dd/mm/aaaa.
     linea = mg.archivo_ventas(datos, "2026-03").splitlines()[0]
-    campos = linea.split("|")
-    assert len(campos) == len(mg.CAMPOS_VENTAS)
-    assert campos[0] == "1"                       # tipo_registro
-    assert campos[1] == str(mg.TIPO_ID_RUC)
-    assert campos[2] == "80012345"                # RUC sin DV
-    assert campos[4] == "05/03/2026"              # fecha dd/mm/aaaa
-    assert campos[5] == "1"                       # factura
+    campos = linea.split(",")
+    assert len(campos) == len(mg.CAMPOS_VENTAS) == 19
+    assert campos[0] == "1"                                   # tipo_registro (1=ventas)
+    assert campos[1] == str(mg.TIPO_ID_RUC)                   # 11
+    assert campos[2] == "80012345"                            # RUC sin DV
+    assert campos[4] == str(mg.TIPO_COMPROBANTE["FAC"])        # 109
+    assert campos[5] == "05/03/2026"                          # fecha dd/mm/aaaa
     assert campos[7] == "001-001-0000001"
-    assert "." not in linea and "," not in linea  # importes enteros, sin separadores
-    # compras lleva un campo más (condición)
+    assert campos[8] == "11000000"                            # gravado 10% CON IVA incluido (bruto)
+    assert campos[10] == "500000"                             # no gravado/exento
+    assert campos[11] == "11500000"                           # total
+    assert campos[12] == "1"                                  # condición: contado
+    assert campos[14:17] == ["S", "S", "N"]                   # imputa IVA/IRE/IRP-RSP (sin ficha)
+    assert "." not in linea                                   # sin separador de miles
+    # compras lleva un campo más ("no_imputa", posición 18 — sin equivalente en ventas)
     lc = mg.archivo_compras(datos, "2026-03").splitlines()[0]
-    assert len(lc.split("|")) == len(mg.CAMPOS_COMPRAS)
+    assert len(lc.split(",")) == len(mg.CAMPOS_COMPRAS) == 20
+
+
+def test_archivo_excluye_electronicas_y_servicio_exterior_sin_autoliquidar(con):
+    config.set(con, "fe_ruc", "80017578"); config.set(con, "fe_dv", "6")
+    cli = terceros.crear(con, "CLIENTE", "Cliente A", nif=RUC_CLIENTE)
+    fid = facturas.registrar(con, "VENTA", cli, "001-001-0000001", "2026-03-05",
+                             [Item("x", 1_100_000, 1, 0.10)], timbrado="12345678")
+    de_id = con.execute(
+        "INSERT INTO documento_electronico (establecimiento, punto, numero, timbrado, "
+        "fecha_emision, total, codigo_seguridad, cdc, xml) "
+        "VALUES ('001','001','0000001','12345678','2026-03-05',1100000,'123456789012',"
+        "'CDC-TEST-0001','<DE/>')").lastrowid
+    con.execute("UPDATE factura SET de_id = ? WHERE id = ?", (de_id, fid))
+    aws = terceros.crear(con, "PROVEEDOR", "AWS", es_exterior=True)
+    facturas.registrar(con, "COMPRA", aws, "AWS-001", "2026-03-10",
+                       [Item("Hosting", 500_000, 1, 0)],
+                       subtipo="SERVICIO_EXTERIOR", autoliquidar_iva=False, cuenta="6280")
+    assert mg.libro_ventas(con, "2026-03")["filas"] == []
+    assert mg.libro_compras(con, "2026-03")["filas"] == []
+
+
+def test_archivo_incluye_importacion_y_autofactura_con_codigo_correcto(con):
+    config.set(con, "fe_ruc", "80017578"); config.set(con, "fe_dv", "6")
+    aws = terceros.crear(con, "PROVEEDOR", "AWS", es_exterior=True)
+    facturas.registrar(con, "COMPRA", aws, "AWS-002", "2026-03-11",
+                       [Item("Hosting", 1_000_000, 1, 0.10)],
+                       subtipo="SERVICIO_EXTERIOR", autoliquidar_iva=True, cuenta="6280")
+    from contabilidad import importaciones
+    prov = terceros.crear(con, "PROVEEDOR", "Aduana Prov")
+    importaciones.registrar_despacho(con, prov, "DI-001", "2026-03-12",
+                                     base_imponible_iva=2_000_000, iva_pagado=200_000,
+                                     cuenta_bien="6000")
+    lc = mg.libro_compras(con, "2026-03")["filas"]
+    por_numero = {f["numero_comprobante"]: f for f in lc}
+    assert por_numero["AWS-002"]["tipo_comprobante"] == mg.TIPO_COMPROBANTE["AUTOFACTURA"]
+    assert por_numero["DI-001"]["tipo_comprobante"] == mg.TIPO_COMPROBANTE["DESPACHO_IMPORTACION"]
+    assert por_numero["DI-001"]["moneda_extranjera"] == "S"
 
 
 def test_validacion_detecta_problemas(con):
@@ -111,8 +158,22 @@ def test_paquete_zip(datos):
     import zipfile
     data = mg.paquete_marangatu(datos, "2026-03")
     z = zipfile.ZipFile(io.BytesIO(data))
-    assert set(z.namelist()) == {"ventas_202603.txt", "compras_202603.txt", "validacion.txt"}
+    # <RUC sin DV>_REG_MMAAAA_XXXXX (RG 90/2021) — el zip combinado es solo
+    # para descarga cómoda; cada .txt hay que re-zipearlo aparte al subir
+    assert set(z.namelist()) == {
+        "80017578_REG_032026_V0001.txt", "80017578_REG_032026_C0001.txt", "validacion.txt",
+    }
     assert z.read("validacion.txt").startswith(b"Sin observaciones")
+
+
+def test_validacion_marca_nc_sin_comprobante_asociado(con):
+    config.set(con, "fe_ruc", "80017578"); config.set(con, "fe_dv", "6")
+    cli = terceros.crear(con, "CLIENTE", "Cliente A", nif=RUC_CLIENTE)
+    notas.registrar(con, "NC", "VENTA", cli, "001-001-9000001", "2026-03-05",
+                    [Item("Ajuste", 1_100_000, 1, 0.10)], timbrado="12345678",
+                    aplicar_a_documento=False)   # sin factura_id: no hay comprobante que corrija
+    v = mg.validar(con, "2026-03")
+    assert any("sin el comprobante que corrige" in e["problema"] for e in v["errores"])
 
 
 def test_formulario_120(datos):

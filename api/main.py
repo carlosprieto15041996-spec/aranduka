@@ -276,6 +276,22 @@ def db_control():
     return con
 
 
+def _ficha_fiscal_actual() -> dict | None:
+    """Ficha fiscal (regimen_iva/regimen_renta/RUC) de la empresa activa —
+    vive en la base de control, así que hace falta abrirla aparte de `db()`
+    (que da la base del cliente). Usada por los generadores del archivo de
+    Marangatú para los flags IMPUTA AL IVA/IRE/IRP-RSP."""
+    slug = EMPRESA_ACTUAL.get()
+    if not slug:
+        return None
+    cc = db_control()
+    try:
+        e = empresas_mod.obtener(cc, slug)
+        return dict(e) if e else None
+    finally:
+        cc.close()
+
+
 # ---------- modelos ----------
 class CuentaIn(BaseModel):
     codigo: str
@@ -3116,15 +3132,18 @@ def marangatu_archivo(periodo: str, libro: str):
     from fastapi.responses import Response
     con = db()
     try:
+        ficha = _ficha_fiscal_actual()
         if libro == "ventas":
-            txt = mg_mod.archivo_ventas(con, periodo)
+            txt = mg_mod.archivo_ventas(con, periodo, ficha)
         elif libro == "compras":
-            txt = mg_mod.archivo_compras(con, periodo)
+            txt = mg_mod.archivo_compras(con, periodo, ficha)
         else:
             raise HTTPException(404, "libro debe ser 'ventas' o 'compras'")
+        xxxxx = "V0001" if libro == "ventas" else "C0001"
+        nombre = mg_mod._nombre_archivo(con, periodo, xxxxx)
         return Response(txt, media_type="text/plain",
                         headers={"Content-Disposition":
-                                 f'attachment; filename="{libro}_{periodo.replace("-", "")}.txt"'})
+                                 f'attachment; filename="{nombre}.txt"'})
     except ErrorMarangatu as e:
         raise HTTPException(400, str(e))
     finally:
@@ -3136,7 +3155,7 @@ def marangatu_paquete(periodo: str):
     from fastapi.responses import Response
     con = db()
     try:
-        data = mg_mod.paquete_marangatu(con, periodo)
+        data = mg_mod.paquete_marangatu(con, periodo, _ficha_fiscal_actual())
         return Response(data, media_type="application/zip",
                         headers={"Content-Disposition":
                                  f'attachment; filename="marangatu_{periodo.replace("-", "")}.zip"'})

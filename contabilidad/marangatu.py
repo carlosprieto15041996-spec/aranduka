@@ -1,14 +1,33 @@
-"""Documentación para la SET (Marangatú): libro de ventas, libro de compras,
-formulario 120 y el **archivo de importación** del registro de comprobantes.
+"""Documentación para la SET/DNIT (Marangatú): libro de ventas, libro de
+compras, formulario 120 y el **archivo de importación del Registro de
+Comprobantes** (obligaciones 955/956, RG 90/2021).
 
-El archivo sigue el formato de texto delimitado por barra vertical `|` de la
-RG 90/2021 (una línea por comprobante, sin encabezado, importes en guaraníes
-enteros, fechas dd/mm/aaaa, RUC sin dígito verificador). El orden exacto de los
-campos está en `CAMPOS_VENTAS` / `CAMPOS_COMPRAS`: si la SET cambia el layout,
-solo hay que reordenar esa lista.
+Layout verificado contra la fuente primaria oficial: "Especificación Técnica
+para Importación — Registro de Comprobantes de Ventas, Compras, Ingresos y/o
+Egresos" (SET/DNIT, versión 1, junio 2021) —
+https://www.dnit.gov.py/documents/44828/0/Especificaciones+T%C3%A9cnicas+para+registro+de+comprobantes+en+Marangatu.pdf
+Puntos clave confirmados ahí (investigación 2026-09-15, ver memoria
+[[aranduka-fiscal]] para el detalle completo y lo que quedó sin confirmar):
+  - Delimitador: coma (CSV) o tabulador (TXT), UTF-8. El propio anexo de
+    ejemplo del documento usa ";" — contradicción interna de la SET, sin
+    corrección oficial hallada. Configurable (`marangatu_delimitador`,
+    default ",") por si Marangatú rechaza uno de los dos.
+  - Nombre de archivo: `<RUC sin DV>_REG_MMAAAA_XXXXX` (mensual, obl. 955) /
+    `<RUC sin DV>_REG_AAAA_XXXXX` (anual, obl. 956); va comprimido en un ZIP
+    con el mismo nombre. Sin fila de encabezado. Máx. 5.000 filas.
+  - Los comprobantes electrónicos (SIFEN/E-kuatia) y los "comprobantes
+    virtuales" ya los tiene Marangatú por esa vía: este archivo NO debe
+    incluirlos (se excluyen las facturas con `de_id` propio).
+  - Montos: SOLO 4 columnas por comprobante — gravado 10% (IVA incluido),
+    gravado 5% (IVA incluido), "no gravado o exento", total. NO hay columna
+    de IVA aparte ni de exportación: exportación se declara junto con lo
+    exento (no hay otro casillero — ver `validar()`).
+  - NC/ND: importe SIEMPRE positivo (nada de restarlo acá — eso lo hace la
+    liquidación del formulario 120), y llevan obligatoriamente el número +
+    timbrado del comprobante que corrigen.
 
-Las notas de crédito y débito van como comprobantes propios (tipo 3 / 4) con
-**importes positivos** — es la liquidación del formulario 120 la que resta las NC.
+Las notas de crédito y débito van como comprobantes propios (código 110/111)
+con **importes positivos**.
 """
 from __future__ import annotations
 
@@ -18,24 +37,42 @@ import sqlite3
 import zipfile
 from datetime import date
 
+from . import config
 from .ruc import digito_verificador
 
-# tipo de comprobante (SET)
-TIPO_COMPROBANTE = {"FAC": 1, "NC": 3, "ND": 4}
-# tipo de identificación del cliente/proveedor
-TIPO_ID_RUC = 1
-TIPO_ID_CI = 2
-TIPO_ID_INNOMINADO = 5
-# condición de la operación
+# Tabla 3 (Especificación Técnica RG 90/2021, pág. 12): tipo de identificación
+TIPO_ID_RUC = 11
+TIPO_ID_CI = 12
+TIPO_ID_PASAPORTE = 13
+TIPO_ID_CI_EXTRANJERO = 14
+TIPO_ID_SIN_NOMBRE = 15       # "consumidor final" / venta sin identificar
+TIPO_ID_DIPLOMATICO = 16
+TIPO_ID_TRIBUTARIA_EXTERIOR = 17   # documentado para el comprobante 202 (egresos);
+# DUDOSO si aplica también a un proveedor exterior bajo 101/107 (ventas/compras)
+# — no confirmado en la especificación, ver nota en _id_tercero().
+
+# Tabla 4 (mismo documento): tipo de comprobante — bloque ventas/compras 101-112
+TIPO_COMPROBANTE = {
+    "FAC": 109,
+    "NC": 110,
+    "ND": 111,
+    "AUTOFACTURA": 101,             # servicio del exterior autoliquidado
+    "DESPACHO_IMPORTACION": 107,    # subtipo IMPORTACION
+}
+# Tabla 2: condición de la operación
 COND = {"CONTADO": 1, "CREDITO": 2}
 
-# orden de los campos del archivo (RG 90/2021). Ajustar aquí si la SET cambia.
+# Orden exacto de campos (Especificación Técnica RG 90/2021, págs. 7-8).
+# Ventas = 19 campos; Compras = los mismos + "no_imputa" (posición 18, sin
+# equivalente en Ventas) = 20 campos.
 CAMPOS_VENTAS = [
     "tipo_registro", "tipo_identificacion", "identificacion", "nombre",
-    "fecha", "tipo_comprobante", "timbrado", "numero_comprobante",
-    "gravado_10", "iva_10", "gravado_5", "iva_5", "exento", "total",
+    "tipo_comprobante", "fecha", "timbrado", "numero_comprobante",
+    "gravado_10", "gravado_5", "exento", "total", "condicion",
+    "moneda_extranjera", "imputa_iva", "imputa_ire", "imputa_irp",
+    "numero_asociado", "timbrado_asociado",
 ]
-CAMPOS_COMPRAS = CAMPOS_VENTAS + ["condicion"]
+CAMPOS_COMPRAS = CAMPOS_VENTAS[:17] + ["no_imputa"] + CAMPOS_VENTAS[17:]
 
 
 class ErrorMarangatu(Exception):
@@ -60,16 +97,69 @@ def _fecha_set(iso: str) -> str:
 
 
 def _id_tercero(nif: str | None) -> tuple[int, str, str]:
-    """(tipo_identificacion, identificacion_sin_dv, dv)."""
+    """(tipo_identificacion Tabla 3, identificación SIN dígito verificador, dv).
+
+    DUDOSO: para un proveedor exterior (es_exterior=1, sin RUC paraguayo) esto
+    cae en TIPO_ID_SIN_NOMBRE o TIPO_ID_CI según el largo de lo que tenga
+    cargado en `nif` — la especificación técnica no dice explícitamente qué
+    código usar para un proveedor exterior en un comprobante 101/107 (el único
+    código documentado para exterior, 17 IDENTIFICACIÓN TRIBUTARIA, está
+    atado al comprobante 202, que es de Egresos, no de Compras). Confirmar
+    con el contador antes de depender de esto para importaciones/servicio del
+    exterior con volumen alto.
+    """
     nif = (nif or "").strip()
     if not nif:
-        return TIPO_ID_INNOMINADO, "0", ""
+        return TIPO_ID_SIN_NOMBRE, "0", ""
     num, _, dv = nif.partition("-")
     num = num.strip()
     if dv:
         return TIPO_ID_RUC, num, dv.strip()
     # sin guion: si tiene 5+ dígitos lo tratamos como RUC, si no como CI
     return (TIPO_ID_RUC if len(num) >= 6 else TIPO_ID_CI), num, ""
+
+
+def _tipo_comprobante_de(clase: str, subtipo: str = "LOCAL") -> int:
+    """Código Tabla 4 según la clase del comprobante (FAC/NC/ND) y, para FAC,
+    el subtipo de la factura (importación/servicio del exterior tienen su
+    propio código; una venta siempre es LOCAL)."""
+    if clase in ("NC", "ND"):
+        return TIPO_COMPROBANTE[clase]
+    if subtipo == "IMPORTACION":
+        return TIPO_COMPROBANTE["DESPACHO_IMPORTACION"]
+    if subtipo == "SERVICIO_EXTERIOR":
+        return TIPO_COMPROBANTE["AUTOFACTURA"]
+    return TIPO_COMPROBANTE["FAC"]
+
+
+def _imputa_flags(ficha: dict | None) -> tuple[str, str, str]:
+    """(IMPUTA_IVA, IMPUTA_IRE, IMPUTA_IRP-RSP) — Tabla 5 (S/N), según el
+    régimen fiscal del cliente (`empresa.regimen_iva`/`regimen_renta`, que
+    viven en la base de control — `ficha` se la pasa quien tenga esa base a
+    mano, ver `api/main.py::_ficha_fiscal_actual`).
+
+    Sin `ficha` (llamada directa, scripts, tests): asume el caso más común —
+    IVA general + IRE general, sin IRP-RSP. DUDOSO: no cubre un cliente mixto
+    (p. ej. con ingresos alcanzados por más de un régimen de renta en el mismo
+    comprobante) ni RESIMPLE — confirmar con el contador antes de depender de
+    esto para un cliente que no sea el caso general."""
+    if ficha is None:
+        return "S", "S", "N"
+    iva = "N" if (ficha.get("regimen_iva") or "").lower() == "ninguno" else "S"
+    renta = (ficha.get("regimen_renta") or "").lower()
+    ire = "S" if renta in ("ire_general", "ire_simple") else "N"
+    irp = "S" if renta == "irp" else "N"
+    return iva, ire, irp
+
+
+def _nombre_archivo(con, periodo: str, xxxxx: str) -> str:
+    """<RUC sin DV>_REG_MMAAAA_XXXXX (mensual, obl. 955) o
+    <RUC sin DV>_REG_AAAA_XXXXX (anual, obl. 956, `periodo` de 4 dígitos)."""
+    ruc = (config.get(con, "fe_ruc", "") or "").strip()
+    if len(periodo) == 4:
+        return f"{ruc}_REG_{periodo}_{xxxxx}"
+    anio, mes = periodo[:4], periodo[5:7]
+    return f"{ruc}_REG_{mes}{anio}_{xxxxx}"
 
 
 # --------------------------------------------------------------- comprobantes
@@ -81,13 +171,24 @@ def _comprobantes(con, tipo, periodo):
         "f.gravado_5, f.iva_5, f.exento, f.exportacion, f.subtipo, f.total, t.nombre, t.nif "
         "FROM factura f JOIN tercero t ON t.id = f.tercero_id "
         "WHERE f.tipo = ? AND f.estado = 'REGISTRADA' AND f.fecha BETWEEN ? AND ? "
+        # electrónicos: Marangatú ya los tiene por SIFEN/e-Kuatia, no van acá
+        "AND f.de_id IS NULL "
+        # servicio del exterior SIN autoliquidar (percepción bancaria/tarjeta,
+        # el caso normal): no hay comprobante propio que reportar — el
+        # extracto de tarjeta es el respaldo, no algo que emita esta empresa.
+        # Se infiere de iva_10=iva_5=0 porque registrar() exige justamente eso
+        # cuando autoliquidar_iva=False (no hay columna propia que lo marque).
+        "AND NOT (f.subtipo = 'SERVICIO_EXTERIOR' AND f.iva_10 = 0 AND f.iva_5 = 0) "
         "ORDER BY f.fecha, f.numero, f.id", (tipo, d, h),
     ):
-        filas.append({**dict(f), "clase": "FAC", "signo": 1})
+        filas.append({**dict(f), "clase": "FAC", "signo": 1,
+                      "numero_asociado": None, "timbrado_asociado": None})
     for n in con.execute(
         "SELECT n.clase, n.fecha, n.numero, n.timbrado, n.gravado_10, n.iva_10, "
-        "n.gravado_5, n.iva_5, n.exento, n.exportacion, 'LOCAL' AS subtipo, n.total, t.nombre, t.nif "
+        "n.gravado_5, n.iva_5, n.exento, n.exportacion, 'LOCAL' AS subtipo, n.total, "
+        "t.nombre, t.nif, fo.numero AS numero_asociado, fo.timbrado AS timbrado_asociado "
         "FROM nota n JOIN tercero t ON t.id = n.tercero_id "
+        "LEFT JOIN factura fo ON fo.id = n.factura_id "
         "WHERE n.tipo = ? AND n.estado = 'REGISTRADA' AND n.fecha BETWEEN ? AND ? "
         "ORDER BY n.fecha, n.numero, n.id", (tipo, d, h),
     ):
@@ -104,15 +205,19 @@ def _libro(con, tipo, periodo):
                           "exportacion", "total"), 0.0)
     for c in _comprobantes(con, tipo, periodo):
         tid, ident, dv = _id_tercero(c["nif"])
+        subtipo = c.get("subtipo", "LOCAL")
         fila = {
             "fecha": c["fecha"], "doc": c["clase"], "signo": c["signo"],
-            "tipo_comprobante": TIPO_COMPROBANTE.get(c["clase"], 1),
+            "tipo_comprobante": _tipo_comprobante_de(c["clase"], subtipo),
             "timbrado": (c["timbrado"] or ""), "numero_comprobante": c["numero"],
             "tipo_identificacion": tid, "identificacion": ident, "dv": dv,
             "nombre": c["nombre"] or "SIN NOMBRE",
             "condicion": COND.get((c.get("condicion") or "CONTADO").upper(), 1),
-            "subtipo": c.get("subtipo", "LOCAL"),
-            # importes SIEMPRE positivos (la NC lleva su tipo 3)
+            "subtipo": subtipo,
+            "moneda_extranjera": "S" if subtipo == "IMPORTACION" else "N",
+            "numero_asociado": c.get("numero_asociado"),
+            "timbrado_asociado": c.get("timbrado_asociado"),
+            # importes SIEMPRE positivos (la NC/ND se distingue por "doc"/"signo")
             "gravado_10": _g(c["gravado_10"]), "iva_10": _g(c["iva_10"]),
             "gravado_5": _g(c["gravado_5"]), "iva_5": _g(c["iva_5"]),
             "exento": _g(c["exento"]), "exportacion": _g(c.get("exportacion", 0)),
@@ -344,9 +449,15 @@ def validar(con: sqlite3.Connection, periodo: str) -> dict:
                                   "problema": f"la suma de columnas ({suma}) no da el total ({c['total']})"})
             if c.get("exportacion", 0.0):
                 problemas.append({"comprobante": ref, "problema":
-                                  f"tiene exportación (Gs {c['exportacion']:,.0f}) que el archivo para "
-                                  "la SET todavía no puede representar (columna no implementada — "
-                                  "revisar a mano con el contador antes de presentar)".replace(",", ".")})
+                                  f"tiene exportación (Gs {c['exportacion']:,.0f}) que el layout oficial "
+                                  "de la RG 90/2021 no tiene columna propia para representar — se declara "
+                                  "junto con lo exento (revisar con el contador si corresponde un "
+                                  "tratamiento distinto, p. ej. régimen de exportación de bienes vía "
+                                  "Aduanas/DNA, fuera del alcance de este archivo)".replace(",", ".")})
+            if c["clase"] in ("NC", "ND") and not c.get("numero_asociado"):
+                problemas.append({"comprobante": ref, "problema":
+                                  "es una nota de crédito/débito sin el comprobante que corrige "
+                                  "(nota.factura_id) — la RG 90/2021 exige ese número y timbrado"})
             iva10_ok = abs(c["iva_10"] - c["gravado_10"] * 0.10) <= max(1.0, c["gravado_10"] * 0.001)
             if c["gravado_10"] and not iva10_ok:
                 problemas.append({"comprobante": ref, "problema": "el IVA 10% no coincide con la base"})
@@ -358,42 +469,68 @@ def validar(con: sqlite3.Connection, periodo: str) -> dict:
 
 
 # --------------------------------------------------------------- archivo SET
-def _linea(fila: dict, campos: list[str]) -> str:
+def _linea(fila: dict, tipo_registro: int, campos: list[str], delimitador: str,
+           imputa: tuple[str, str, str]) -> str:
+    imputa_iva, imputa_ire, imputa_irp = imputa
     m = {
-        "tipo_registro": "1",
+        "tipo_registro": tipo_registro,
         "tipo_identificacion": fila["tipo_identificacion"],
         "identificacion": fila["identificacion"],
-        "nombre": (fila["nombre"] or "SIN NOMBRE").upper().replace("|", " ")[:60],
-        "fecha": _fecha_set(fila["fecha"]),
+        "nombre": (fila["nombre"] or "SIN NOMBRE").upper().replace(delimitador, " ")[:250],
         "tipo_comprobante": fila["tipo_comprobante"],
+        "fecha": _fecha_set(fila["fecha"]),
         "timbrado": fila["timbrado"],
         "numero_comprobante": fila["numero_comprobante"],
-        "gravado_10": fila["gravado_10"], "iva_10": fila["iva_10"],
-        "gravado_5": fila["gravado_5"], "iva_5": fila["iva_5"],
-        "exento": fila["exento"], "total": fila["total"],
+        # únicas 4 columnas de monto del layout: gravado 10%/5% con IVA
+        # incluido (bruto), "no gravado o exento" (acá va también lo que
+        # tengamos como exportación: no hay columna propia, ver validar()) y
+        # total
+        "gravado_10": fila["gravado_10"] + fila["iva_10"],
+        "gravado_5": fila["gravado_5"] + fila["iva_5"],
+        "exento": fila["exento"] + fila.get("exportacion", 0),
+        "total": fila["total"],
         "condicion": fila["condicion"],
+        "moneda_extranjera": fila.get("moneda_extranjera", "N"),
+        "imputa_iva": imputa_iva, "imputa_ire": imputa_ire, "imputa_irp": imputa_irp,
+        "no_imputa": "N",
+        "numero_asociado": fila.get("numero_asociado") or "",
+        "timbrado_asociado": fila.get("timbrado_asociado") or "",
     }
-    return "|".join(str(m[c]) for c in campos)
+    return delimitador.join(str(m[c]) for c in campos)
 
 
-def archivo_ventas(con: sqlite3.Connection, periodo: str) -> str:
+def _delimitador(con) -> str:
+    # la propia especificación técnica se contradice (instrucción=coma,
+    # ejemplo del anexo=punto y coma) — configurable por si Marangatú rechaza
+    # una de las dos en la práctica
+    return config.get(con, "marangatu_delimitador", ",")
+
+
+def archivo_ventas(con: sqlite3.Connection, periodo: str, ficha: dict | None = None) -> str:
     lib = libro_ventas(con, periodo)
-    return "\r\n".join(_linea(f, CAMPOS_VENTAS) for f in lib["filas"])
+    delim, imputa = _delimitador(con), _imputa_flags(ficha)
+    return "\r\n".join(_linea(f, 1, CAMPOS_VENTAS, delim, imputa) for f in lib["filas"])
 
 
-def archivo_compras(con: sqlite3.Connection, periodo: str) -> str:
+def archivo_compras(con: sqlite3.Connection, periodo: str, ficha: dict | None = None) -> str:
     lib = libro_compras(con, periodo)
-    return "\r\n".join(_linea(f, CAMPOS_COMPRAS) for f in lib["filas"])
+    delim, imputa = _delimitador(con), _imputa_flags(ficha)
+    return "\r\n".join(_linea(f, 2, CAMPOS_COMPRAS, delim, imputa) for f in lib["filas"])
 
 
-def paquete_marangatu(con: sqlite3.Connection, periodo: str) -> bytes:
-    """ZIP con ventas_AAAAMM.txt, compras_AAAAMM.txt y validacion.txt."""
+def paquete_marangatu(con: sqlite3.Connection, periodo: str, ficha: dict | None = None) -> bytes:
+    """ZIP de conveniencia con los 2 archivos (nombre `<RUC>_REG_MMAAAA_XXXXX`,
+    RG 90/2021) + `validacion.txt` aparte (uso interno, no es parte del
+    estándar). OJO al subir a Marangatú: la especificación pide cada .txt
+    comprimido en SU PROPIO zip con el mismo nombre — hay que separarlos de
+    este zip combinado antes de importar, no subir este zip tal cual."""
     val = validar(con, periodo)
-    sello = periodo.replace("-", "")
+    nom_ventas = _nombre_archivo(con, periodo, "V0001")
+    nom_compras = _nombre_archivo(con, periodo, "C0001")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr(f"ventas_{sello}.txt", archivo_ventas(con, periodo))
-        z.writestr(f"compras_{sello}.txt", archivo_compras(con, periodo))
+        z.writestr(f"{nom_ventas}.txt", archivo_ventas(con, periodo, ficha))
+        z.writestr(f"{nom_compras}.txt", archivo_compras(con, periodo, ficha))
         if val["ok"]:
             z.writestr("validacion.txt", "Sin observaciones. Los archivos están listos para presentar.")
         else:
