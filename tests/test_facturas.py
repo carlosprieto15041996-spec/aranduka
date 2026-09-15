@@ -678,17 +678,30 @@ def test_no_se_puede_editar_ni_borrar_factura_no_local(con):
                         items=[Item("Hosting", 1_000_000, 1, 0)])
 
 
-def test_anular_factura_servicio_exterior_anula_la_retencion_asociada(con):
-    from contabilidad import retenciones
+def test_servicio_exterior_autofactura_crea_retencion_practicada(con):
+    # RG 76/2020: sin agente de percepción bancario, la empresa debe actuar
+    # como agente de retención del IVA y emitir el comprobante — por eso
+    # registrar() deja una fila `retencion` (no genera asiento propio: ya
+    # está en el asiento de la factura).
     aws = terceros.crear(con, "PROVEEDOR", "AWS", es_exterior=True)
     fid = facturas.registrar(con, "COMPRA", aws, "AWS-005", "2026-01-15",
                              [Item("Hosting", 1_000_000, 1, 0.10)],
                              subtipo="SERVICIO_EXTERIOR", autoliquidar_iva=True, cuenta="6280")
-    # registra a mano una retención ligada a esta factura (simula el circuito real)
-    ids = retenciones.registrar(con, "PRACTICADA", aws, "2026-01-15",
-                                ret_iva=100_000, base=1_000_000, factura_id=fid)
+    f = facturas.obtener(con, fid)
+    r = con.execute("SELECT * FROM retencion WHERE factura_id = ?", (fid,)).fetchone()
+    assert r is not None
+    assert r["sentido"] == "PRACTICADA" and r["tipo"] == "IVA"
+    assert r["importe"] == 100_000 and r["tasa"] == 0.10 and r["base"] == 1_000_000
+    assert r["asiento_id"] == f["asiento_id"] and r["asiento_auto"] == 0
+    assert r["estado"] == "REGISTRADA"
+
+
+def test_anular_factura_servicio_exterior_anula_la_retencion_asociada(con):
+    aws = terceros.crear(con, "PROVEEDOR", "AWS", es_exterior=True)
+    fid = facturas.registrar(con, "COMPRA", aws, "AWS-005", "2026-01-15",
+                             [Item("Hosting", 1_000_000, 1, 0.10)],
+                             subtipo="SERVICIO_EXTERIOR", autoliquidar_iva=True, cuenta="6280")
     facturas.anular(con, fid)
-    for rid in ids:
-        r = con.execute("SELECT estado FROM retencion WHERE id=?", (rid,)).fetchone()
+    for r in con.execute("SELECT estado FROM retencion WHERE factura_id = ?", (fid,)).fetchall():
         assert r["estado"] == "ANULADA"
     assert facturas.obtener(con, fid)["estado"] == "ANULADA"

@@ -287,14 +287,19 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
         # proveedor exterior (que nunca facturó IVA). Mecanismo estándar de
         # "reverse charge": débito y crédito de IVA se compensan en el mismo
         # asiento, y el pasivo autoliquidado queda para remitir a la SET.
-        # DUDOSO — confirmar circuito exacto con un contador (ver docstring).
-        # A propósito NO pasa por retenciones.registrar(): esto no es una
-        # retención (no hay pago a un tercero del que se descuente nada), es
-        # una autoliquidación — forzarlo en la tabla `retencion` con un
-        # `sentido` que no le corresponde inflaría reportes que sí se leen
-        # como retenciones de verdad (p. ej. retenciones_iva_practicadas del
-        # formulario 120). anular() sigue siendo correcto igual: revierte todo
-        # el asiento completo, incluida esta línea (ver facturas.anular()).
+        # RG 76/2020 art. 4: cuando NO hay agente de percepción bancario (pago
+        # directo, sin tarjeta/procesador de pago de por medio — el único caso
+        # en que corresponde este flag), "el contribuyente debe actuar como
+        # agente de retención del IVA... siguiendo las normas generales
+        # establecidas para el impuesto" y emitir el comprobante de retención
+        # correspondiente — por eso esto SÍ pasa por retenciones.registrar()
+        # (sentido PRACTICADA: la empresa es la designada agente de retención,
+        # igual que el docstring de retenciones.py ya define ese sentido).
+        # DUDOSO — confirmar con un contador si además corresponde retener el
+        # INR (renta de no residentes, 4.5% efectivo, RG 76/2020) cuando el
+        # pago NO pasa por una entidad bancaria/procesadora: no está
+        # implementado (fuera de alcance de este cambio; `py_servext_inr_tasa`
+        # queda como config sin usar hasta confirmarlo).
         if subtipo == "SERVICIO_EXTERIOR" and autoliquidar_iva and iva > 0:
             cta_auto = config.get(con, "servext_cuenta_ret_iva", "4754")
             lineas.append(Linea(cta_auto, haber=iva, detalle="IVA autoliquidado — servicio del exterior"))
@@ -333,6 +338,16 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
             [(factura_id, it.descripcion, it.cantidad, it.precio_unitario, it.iva_tasa,
               _afectacion(it), round(it.cantidad * it.precio_unitario, dec)) for it in items],
         )
+
+        if subtipo == "SERVICIO_EXTERIOR" and autoliquidar_iva and iva > 0:
+            # deja registrada la autoliquidación como retención PRACTICADA
+            # (ver comentario más arriba) — no genera asiento propio (ya está
+            # en `lineas`, arriba), solo el rastro + comprobante emitible
+            from . import retenciones as _ret
+            tasa_ref = IVA_10 if tot["gravado_10"] >= tot["gravado_5"] else IVA_5
+            _ret.registrar(con, "PRACTICADA", tercero_id, fecha, ret_iva=iva, tasa_iva=tasa_ref,
+                           factura_id=factura_id, asiento_id=aid, generar_asiento=False,
+                           usuario=usuario, commit=False)
 
         if pagar_inmediato:
             medio = "banco" if cuenta_tesoreria == "5720" else "caja"
