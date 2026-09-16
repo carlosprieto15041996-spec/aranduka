@@ -380,14 +380,19 @@ marangatu.validar(con, "2026-02")             # revisa RUC, timbrado, número, m
 marangatu.libro_ventas(con, "2026-02")
 marangatu.libro_compras(con, "2026-02")
 marangatu.formulario_120(con, "2026-02", saldo_favor_anterior=0)
-marangatu.archivo_ventas(con, "2026-02")      # texto delimitado por | (RG 90/2021)
-marangatu.paquete_marangatu(con, "2026-02")   # ZIP: ventas_AAAAMM.txt + compras_AAAAMM.txt + validacion.txt
+marangatu.archivo_ventas(con, "2026-02")      # texto delimitado por coma/tab (RG 90/2021), excluye electrónicos
+marangatu.paquete_marangatu(con, "2026-02")   # ZIP: <RUC>_REG_MMAAAA_V0001.txt + _C0001.txt + validacion.txt
 ```
+
+`libro_ventas`/`libro_compras` son el libro legal (TODO comprobante registrado, incluidos los
+electrónicos); `archivo_ventas`/`archivo_compras`/`validar` son específicamente el archivo RG
+90/2021 y excluyen lo que Marangatú ya integra solo (comprobantes con documento electrónico
+propio, y compras de servicio del exterior sin autoliquidar el IVA).
 
 En la pestaña **Fiscal y cierre**, sección "Declaración de IVA para Marangatú":
 
-- **Validación previa**: antes de generar el archivo revisa que cada comprobante cumpla — RUC con dígito verificador correcto (módulo 11), timbrado de 8 dígitos, número con formato `000-000-0000000`, la suma de columnas = total, IVA 10% coherente con la base, fecha dentro del período, sin duplicados. Muestra "✓ listo para presentar" o la lista de observaciones a corregir.
-- **Archivo de importación** (formato RG 90/2021): texto delimitado por `|`, sin encabezado, importes en guaraníes enteros, fechas `dd/mm/aaaa`, **RUC sin dígito verificador** con su tipo de identificación, tipo de comprobante (1 factura / 3 nota de crédito / 4 nota de débito), condición (1 contado / 2 crédito) en el libro de compras. Las notas van con **importe positivo** y su código de tipo — la resta de las NC la hace la liquidación del formulario 120.
+- **Validación previa**: antes de generar el archivo revisa que cada comprobante cumpla — RUC con dígito verificador correcto (módulo 11), timbrado de 8 dígitos, número con formato `000-000-0000000`, la suma de columnas = total, IVA 10% coherente con la base, fecha dentro del período, sin duplicados, comprobante asociado presente en NC/ND. Muestra "✓ listo para presentar" o la lista de observaciones a corregir.
+- **Archivo de importación** (formato RG 90/2021, Especificación Técnica SET/DNIT jun-2021): texto delimitado por coma (configurable `marangatu_delimitador`, la propia especificación se contradice con su ejemplo en `;`), sin encabezado, importes en guaraníes enteros, fechas `dd/mm/aaaa`, **RUC sin dígito verificador** con su tipo de identificación (Tabla 3), tipo de comprobante (Tabla 4: 109 factura / 110 nota de crédito / 111 nota de débito / 101 autofactura / 107 despacho de importación), condición (1 contado / 2 crédito), moneda extranjera e IMPUTA AL IVA/IRE/IRP-RSP según el régimen del cliente. Las notas van con **importe positivo** y llevan el número/timbrado del comprobante que corrigen — la resta de las NC la hace la liquidación del formulario 120.
 - Botones: **"⬇ Paquete SET (ZIP)"** (los dos `.txt` + `validacion.txt`), Ventas `.txt`, Compras `.txt`, y el Excel de tres hojas (Libro Ventas / Libro Compras / Formulario 120).
 - El orden exacto de los campos está en `marangatu.CAMPOS_VENTAS` / `CAMPOS_COMPRAS`; si la SET cambia el layout, solo hay que reordenar esa lista.
 - API: `GET /marangatu/{AAAA-MM}`, `/marangatu/{p}/validar`, `/marangatu/{p}/archivo/{ventas|compras}`, `/marangatu/{p}/paquete.zip`. CLI: `declaracion-iva AAAA-MM`.

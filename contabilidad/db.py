@@ -454,6 +454,7 @@ _MIGRACIONES = [
     # y servicios del exterior (el IVA no lo factura el proveedor local)
     ("factura", "exportacion", "REAL NOT NULL DEFAULT 0"),
     ("factura", "subtipo", "TEXT NOT NULL DEFAULT 'LOCAL'"),
+    ("factura", "autoliquidar_iva", "INTEGER NOT NULL DEFAULT 0"),
     ("nota", "exportacion", "REAL NOT NULL DEFAULT 0"),
     ("factura_item", "afectacion_iva", "TEXT"),
     ("nota_item", "afectacion_iva", "TEXT"),

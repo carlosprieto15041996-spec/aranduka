@@ -584,7 +584,9 @@ def declaracion_iva(con, desde=None, hasta=None) -> bytes:
     d = mg.declaracion_mensual(con, periodo)
     wb = Workbook()
 
-    _TC = {1: "Factura", 3: "N. Crédito", 4: "N. Débito"}
+    _TC = {mg.TIPO_COMPROBANTE["FAC"]: "Factura", mg.TIPO_COMPROBANTE["NC"]: "N. Crédito",
+           mg.TIPO_COMPROBANTE["ND"]: "N. Débito", mg.TIPO_COMPROBANTE["AUTOFACTURA"]: "Autofactura",
+           mg.TIPO_COMPROBANTE["DESPACHO_IMPORTACION"]: "Despacho imp."}
     cols = [
         {"t": "Fecha", "k": "fecha", "w": 12},
         {"t": "Comprobante", "v": lambda r: _TC.get(r["tipo_comprobante"], r["tipo_comprobante"]),

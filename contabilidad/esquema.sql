@@ -368,6 +368,7 @@ CREATE TABLE IF NOT EXISTS factura (
     exportacion   REAL NOT NULL DEFAULT 0,             -- tasa 0%: a diferencia de "exento", preserva el crédito
     subtipo       TEXT NOT NULL DEFAULT 'LOCAL'
                   CHECK (subtipo IN ('LOCAL','IMPORTACION','SERVICIO_EXTERIOR')),
+    autoliquidar_iva INTEGER NOT NULL DEFAULT 0,       -- solo relevante para SERVICIO_EXTERIOR (ver facturas.registrar)
     total         REAL NOT NULL DEFAULT 0,
     cuenta        TEXT REFERENCES cuenta(codigo),      -- ingreso (venta) o gasto/existencias (compra)
     documento_id  INTEGER REFERENCES documento(id),    -- efecto en cuentas por cobrar/pagar

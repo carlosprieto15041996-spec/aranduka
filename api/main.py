@@ -3132,13 +3132,13 @@ def marangatu_archivo(periodo: str, libro: str):
     from fastapi.responses import Response
     con = db()
     try:
+        if libro not in ("ventas", "compras"):
+            raise HTTPException(404, "libro debe ser 'ventas' o 'compras'")
         ficha = _ficha_fiscal_actual()
         if libro == "ventas":
             txt = mg_mod.archivo_ventas(con, periodo, ficha)
-        elif libro == "compras":
-            txt = mg_mod.archivo_compras(con, periodo, ficha)
         else:
-            raise HTTPException(404, "libro debe ser 'ventas' o 'compras'")
+            txt = mg_mod.archivo_compras(con, periodo, ficha)
         xxxxx = "V0001" if libro == "ventas" else "C0001"
         nombre = mg_mod._nombre_archivo(con, periodo, xxxxx)
         return Response(txt, media_type="text/plain",

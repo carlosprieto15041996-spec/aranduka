@@ -322,12 +322,13 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
 
         cur = con.execute(
             "INSERT INTO factura (tipo, tercero_id, numero, timbrado, fecha, condicion, "
-            "gravado_10, iva_10, gravado_5, iva_5, exento, exportacion, subtipo, total, "
-            "cuenta, documento_id, asiento_id, origen, imagen) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "gravado_10, iva_10, gravado_5, iva_5, exento, exportacion, subtipo, "
+            "autoliquidar_iva, total, cuenta, documento_id, asiento_id, origen, imagen) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (tipo, tercero_id, numero, timbrado, fecha, condicion,
              tot["gravado_10"], tot["iva_10"], tot["gravado_5"], tot["iva_5"], tot["exento"],
-             tot["exportacion"], subtipo, tot["total"], cuenta, doc_id, aid, origen, imagen),
+             tot["exportacion"], subtipo, int(subtipo == "SERVICIO_EXTERIOR" and autoliquidar_iva),
+             tot["total"], cuenta, doc_id, aid, origen, imagen),
         )
         factura_id = cur.lastrowid
         # recordá la cuenta para la próxima factura de este tercero

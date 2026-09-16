@@ -92,23 +92,56 @@ def test_archivo_set_formato(datos):
     assert len(lc.split(",")) == len(mg.CAMPOS_COMPRAS) == 20
 
 
+def _nuevo_de(con, numero):
+    """Crea un documento electrónico (SIFEN/e-Kuatia) suelto y devuelve su id."""
+    return con.execute(
+        "INSERT INTO documento_electronico (establecimiento, punto, numero, timbrado, "
+        "fecha_emision, total, codigo_seguridad, cdc, xml) "
+        "VALUES ('001','001',?,'12345678','2026-03-05',1100000,'123456789012',?,'<DE/>')",
+        (numero, f"CDC-TEST-{numero}")).lastrowid
+
+
+def _crear_factura_electronica(con, fid, numero):
+    """Simula que `fid` tiene un documento electrónico propio (SIFEN/e-Kuatia)."""
+    de_id = _nuevo_de(con, numero)
+    con.execute("UPDATE factura SET de_id = ? WHERE id = ?", (de_id, fid))
+    return de_id
+
+
 def test_archivo_excluye_electronicas_y_servicio_exterior_sin_autoliquidar(con):
+    # el ARCHIVO (lo que se sube a Marangatú) no debe repetir lo que Marangatú
+    # ya integra solo — pero el LIBRO legal (Excel, Hechauka, el endpoint
+    # /libro-ventas, el CLI) tiene que seguir mostrando todo, sin excepción
     config.set(con, "fe_ruc", "80017578"); config.set(con, "fe_dv", "6")
     cli = terceros.crear(con, "CLIENTE", "Cliente A", nif=RUC_CLIENTE)
     fid = facturas.registrar(con, "VENTA", cli, "001-001-0000001", "2026-03-05",
                              [Item("x", 1_100_000, 1, 0.10)], timbrado="12345678")
-    de_id = con.execute(
-        "INSERT INTO documento_electronico (establecimiento, punto, numero, timbrado, "
-        "fecha_emision, total, codigo_seguridad, cdc, xml) "
-        "VALUES ('001','001','0000001','12345678','2026-03-05',1100000,'123456789012',"
-        "'CDC-TEST-0001','<DE/>')").lastrowid
-    con.execute("UPDATE factura SET de_id = ? WHERE id = ?", (de_id, fid))
+    _crear_factura_electronica(con, fid, "0000001")
     aws = terceros.crear(con, "PROVEEDOR", "AWS", es_exterior=True)
     facturas.registrar(con, "COMPRA", aws, "AWS-001", "2026-03-10",
                        [Item("Hosting", 500_000, 1, 0)],
                        subtipo="SERVICIO_EXTERIOR", autoliquidar_iva=False, cuenta="6280")
-    assert mg.libro_ventas(con, "2026-03")["filas"] == []
-    assert mg.libro_compras(con, "2026-03")["filas"] == []
+    assert mg.archivo_ventas(con, "2026-03") == ""
+    assert mg.archivo_compras(con, "2026-03") == ""
+    # el libro legal sigue mostrando ambos comprobantes
+    assert len(mg.libro_ventas(con, "2026-03")["filas"]) == 1
+    assert len(mg.libro_compras(con, "2026-03")["filas"]) == 1
+
+
+def test_archivo_excluye_nota_electronica(con):
+    config.set(con, "fe_ruc", "80017578"); config.set(con, "fe_dv", "6")
+    cli = terceros.crear(con, "CLIENTE", "Cliente A", nif=RUC_CLIENTE)
+    fid = facturas.registrar(con, "VENTA", cli, "001-001-0000001", "2026-03-05",
+                             [Item("x", 1_100_000, 1, 0.10)], timbrado="12345678")
+    nid = notas.registrar(con, "NC", "VENTA", cli, "001-001-9000001", "2026-03-06",
+                          [Item("Ajuste", 220_000, 1, 0.10)], factura_id=fid,
+                          timbrado="12345678", motivo="DEVOLUCION")
+    con.execute("UPDATE nota SET de_id = ? WHERE id = ?", (_nuevo_de(con, "9000001"), nid))
+    # la factura sigue sin de_id (no la tocamos), pero la NC sí lo tiene: solo
+    # ella debe faltar en el archivo — Marangatú ya la tiene por SIFEN
+    assert "001-001-0000001" in mg.archivo_ventas(con, "2026-03")
+    assert "001-001-9000001" not in mg.archivo_ventas(con, "2026-03")
+    assert len(mg.libro_ventas(con, "2026-03")["filas"]) == 2   # el libro legal sí las muestra
 
 
 def test_archivo_incluye_importacion_y_autofactura_con_codigo_correcto(con):
@@ -127,6 +160,43 @@ def test_archivo_incluye_importacion_y_autofactura_con_codigo_correcto(con):
     assert por_numero["AWS-002"]["tipo_comprobante"] == mg.TIPO_COMPROBANTE["AUTOFACTURA"]
     assert por_numero["DI-001"]["tipo_comprobante"] == mg.TIPO_COMPROBANTE["DESPACHO_IMPORTACION"]
     assert por_numero["DI-001"]["moneda_extranjera"] == "S"
+    assert por_numero["AWS-002"]["moneda_extranjera"] == "S"   # también es una operación con el exterior
+    # proveedor exterior con nombre conocido y sin RUC: no es "SIN NOMBRE"
+    assert por_numero["AWS-002"]["tipo_identificacion"] == mg.TIPO_ID_TRIBUTARIA_EXTERIOR
+
+
+def test_archivo_total_autofactura_cuadra_con_las_columnas(con):
+    # el IVA autoliquidado SÍ va en gravado_10 (columna "con IVA incluido") del
+    # archivo, así que 'total' tiene que incluirlo también o la fila queda
+    # internamente inconsistente (columnas suman más que el total declarado)
+    config.set(con, "fe_ruc", "80017578"); config.set(con, "fe_dv", "6")
+    aws = terceros.crear(con, "PROVEEDOR", "AWS", es_exterior=True)
+    facturas.registrar(con, "COMPRA", aws, "AWS-002", "2026-03-11",
+                       [Item("Hosting", 1_000_000, 1, 0.10)],
+                       subtipo="SERVICIO_EXTERIOR", autoliquidar_iva=True, cuenta="6280")
+    linea = mg.archivo_compras(con, "2026-03").splitlines()[0]
+    campos = linea.split(",")
+    gravado_10, exento, total = int(campos[8]), int(campos[10]), int(campos[11])
+    assert gravado_10 == 1_100_000       # 1.000.000 base + 100.000 IVA autoliquidado
+    assert total == gravado_10 + exento  # 'total' tiene que cuadrar con las columnas
+
+
+def test_servicio_exterior_exenta_autoliquidada_no_se_excluye_por_error(con):
+    # antes, "no autoliquidada" se inferia de iva_10=iva_5=0 — lo mismo que
+    # produce un ítem EXENTA (0%) legítimo, así que una compra exenta y SÍ
+    # autoliquidada (aunque no haya nada de IVA que autoliquidar) desaparecía
+    # por error. Ahora se usa la columna `autoliquidar_iva` persistida.
+    config.set(con, "fe_ruc", "80017578"); config.set(con, "fe_dv", "6")
+    aws = terceros.crear(con, "PROVEEDOR", "AWS", es_exterior=True)
+    facturas.registrar(con, "COMPRA", aws, "AWS-003", "2026-03-11",
+                       [Item("Consultoría exenta", 500_000, 1, 0)],
+                       subtipo="SERVICIO_EXTERIOR", autoliquidar_iva=True, cuenta="6280")
+    assert "AWS-003" in mg.archivo_compras(con, "2026-03")
+
+
+def test_imputa_irp_rsp_cubre_resimple(con):
+    assert mg._imputa_flags({"regimen_iva": "general", "regimen_renta": "resimple"}) == ("S", "N", "S")
+    assert mg._imputa_flags({"regimen_iva": "general", "regimen_renta": "irp"}) == ("S", "N", "S")
 
 
 def test_validacion_detecta_problemas(con):

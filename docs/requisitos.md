@@ -81,7 +81,7 @@ Basado en `sistema contable.docx`. Se distingue entre **imprescindibles** (M —
 - Regularización de ingresos/gastos a la cuenta 1290; cierre con traspaso a 1200 y bloqueo del ejercicio.
 - Libro IVA compras y ventas (desde facturas y notas); resumen del formulario 120 con desglose por tasa (10 / 5 / exentas).
 - **Notas de crédito y débito** (`notas`) enlazadas a la factura y al libro IVA (NC restan, ND suman).
-- **Archivo para Marangatú** (`marangatu`): libro ventas/compras en formato RG 90/2021 (texto `|`), validación previa (RUC/timbrado/número/montos/fechas/duplicados) y paquete ZIP listo para presentar.
+- **Archivo para Marangatú** (`marangatu`): libro ventas/compras en formato RG 90/2021 (texto delimitado por coma/tab, `<RUC>_REG_MMAAAA_XXXXX`), validación previa (RUC/timbrado/número/montos/fechas/duplicados/comprobante asociado de NC-ND) y paquete ZIP con ambos archivos listos para presentar.
 - Libro diario formal; flujo de caja (método directo por categoría); exportación a Excel.
 - **Retenciones de IVA / renta a terceros** (`retenciones`): PRACTICADA (la empresa es agente de retención y retiene al proveedor al pagarle → cuentas 4752/4753 a pagar) y SUFRIDA (un cliente nos retiene al cobrarnos → 4770/4771 anticipos a favor). Se generan al registrar el cobro/pago (`cartera.aplicar(retencion_iva=…)`) o de forma independiente. Libro de retenciones exportable a Excel; el formulario 120 descuenta las retenciones de IVA sufridas. Tasa configurable (`py_ret_iva_tasa`, `es_agente_retencion`).
 - Pendiente: confirmar el layout con la versión vigente del portal, libro mayor oficial paginado, comprobante de retención electrónico (SIFEN), anulación de cobros/pagos.

@@ -12,12 +12,17 @@ Puntos clave confirmados ahí (investigación 2026-09-15, ver memoria
     ejemplo del documento usa ";" — contradicción interna de la SET, sin
     corrección oficial hallada. Configurable (`marangatu_delimitador`,
     default ",") por si Marangatú rechaza uno de los dos.
-  - Nombre de archivo: `<RUC sin DV>_REG_MMAAAA_XXXXX` (mensual, obl. 955) /
-    `<RUC sin DV>_REG_AAAA_XXXXX` (anual, obl. 956); va comprimido en un ZIP
-    con el mismo nombre. Sin fila de encabezado. Máx. 5.000 filas.
-  - Los comprobantes electrónicos (SIFEN/E-kuatia) y los "comprobantes
-    virtuales" ya los tiene Marangatú por esa vía: este archivo NO debe
-    incluirlos (se excluyen las facturas con `de_id` propio).
+  - Nombre de archivo: `<RUC sin DV>_REG_MMAAAA_XXXXX` (mensual, obl. 955). La
+    obligación 956 (anual) no está soportada — `_rango()` solo entiende
+    AAAA-MM, ver `_nombre_archivo()`. Va comprimido en un ZIP con el mismo
+    nombre. Sin fila de encabezado. Máx. 5.000 filas.
+  - Los comprobantes electrónicos (SIFEN/E-kuatia) y las compras de servicio
+    del exterior sin autoliquidar (el extracto de tarjeta es el respaldo) ya
+    los tiene Marangatú por otra vía: SOLO el archivo (`archivo_ventas`/
+    `archivo_compras`/`validar`, vía `_excluir_de_archivo()`) los excluye —
+    el libro de ventas/compras LEGAL (`libro_ventas`/`libro_compras`, usado
+    también por el Excel/Hechauka/el endpoint `/libro-ventas`) sigue
+    mostrando todo lo registrado, como corresponde a un libro contable.
   - Montos: SOLO 4 columnas por comprobante — gravado 10% (IVA incluido),
     gravado 5% (IVA incluido), "no gravado o exento", total. NO hay columna
     de IVA aparte ni de exportación: exportación se declara junto con lo
@@ -72,7 +77,8 @@ CAMPOS_VENTAS = [
     "moneda_extranjera", "imputa_iva", "imputa_ire", "imputa_irp",
     "numero_asociado", "timbrado_asociado",
 ]
-CAMPOS_COMPRAS = CAMPOS_VENTAS[:17] + ["no_imputa"] + CAMPOS_VENTAS[17:]
+_POS_NO_IMPUTA = CAMPOS_VENTAS.index("numero_asociado")   # "no_imputa" va justo antes
+CAMPOS_COMPRAS = CAMPOS_VENTAS[:_POS_NO_IMPUTA] + ["no_imputa"] + CAMPOS_VENTAS[_POS_NO_IMPUTA:]
 
 
 class ErrorMarangatu(Exception):
@@ -96,27 +102,31 @@ def _fecha_set(iso: str) -> str:
     return f"{iso[8:10]}/{iso[5:7]}/{iso[0:4]}"
 
 
-def _id_tercero(nif: str | None) -> tuple[int, str, str]:
+def _id_tercero(nif: str | None, es_exterior: bool = False) -> tuple[int, str, str]:
     """(tipo_identificacion Tabla 3, identificación SIN dígito verificador, dv).
 
-    DUDOSO: para un proveedor exterior (es_exterior=1, sin RUC paraguayo) esto
-    cae en TIPO_ID_SIN_NOMBRE o TIPO_ID_CI según el largo de lo que tenga
-    cargado en `nif` — la especificación técnica no dice explícitamente qué
-    código usar para un proveedor exterior en un comprobante 101/107 (el único
-    código documentado para exterior, 17 IDENTIFICACIÓN TRIBUTARIA, está
-    atado al comprobante 202, que es de Egresos, no de Compras). Confirmar
-    con el contador antes de depender de esto para importaciones/servicio del
-    exterior con volumen alto.
+    DUDOSO: el único código documentado para "exterior" (17 IDENTIFICACIÓN
+    TRIBUTARIA) está atado en la especificación al comprobante 202, que es de
+    Egresos, no de Compras — no hay confirmación oficial de que aplique acá
+    (comprobantes 101/107). Se usa de todos modos cuando `es_exterior=True` y
+    no hay un nif con formato RUC: es la opción menos mala frente a etiquetar
+    un proveedor con nombre conocido (AWS, Google) como TIPO_ID_SIN_NOMBRE
+    ("consumidor final" / venta sin identificar), que es contradictorio
+    cuando sí se conoce y se declara su nombre. Confirmar con el contador
+    antes de depender de esto para importaciones/servicio del exterior con
+    volumen alto.
     """
     nif = (nif or "").strip()
-    if not nif:
-        return TIPO_ID_SIN_NOMBRE, "0", ""
-    num, _, dv = nif.partition("-")
+    num, _, dv = nif.partition("-") if nif else ("", "", "")
     num = num.strip()
     if dv:
         return TIPO_ID_RUC, num, dv.strip()
-    # sin guion: si tiene 5+ dígitos lo tratamos como RUC, si no como CI
-    return (TIPO_ID_RUC if len(num) >= 6 else TIPO_ID_CI), num, ""
+    if num:
+        # sin guion: si tiene 5+ dígitos lo tratamos como RUC, si no como CI
+        return (TIPO_ID_RUC if len(num) >= 6 else TIPO_ID_CI), num, ""
+    if es_exterior:
+        return TIPO_ID_TRIBUTARIA_EXTERIOR, "0", ""
+    return TIPO_ID_SIN_NOMBRE, "0", ""
 
 
 def _tipo_comprobante_de(clase: str, subtipo: str = "LOCAL") -> int:
@@ -141,52 +151,60 @@ def _imputa_flags(ficha: dict | None) -> tuple[str, str, str]:
     Sin `ficha` (llamada directa, scripts, tests): asume el caso más común —
     IVA general + IRE general, sin IRP-RSP. DUDOSO: no cubre un cliente mixto
     (p. ej. con ingresos alcanzados por más de un régimen de renta en el mismo
-    comprobante) ni RESIMPLE — confirmar con el contador antes de depender de
-    esto para un cliente que no sea el caso general."""
+    comprobante) — confirmar con el contador antes de depender de esto para
+    un cliente que no sea el caso general."""
     if ficha is None:
         return "S", "S", "N"
     iva = "N" if (ficha.get("regimen_iva") or "").lower() == "ninguno" else "S"
     renta = (ficha.get("regimen_renta") or "").lower()
     ire = "S" if renta in ("ire_general", "ire_simple") else "N"
-    irp = "S" if renta == "irp" else "N"
+    # la columna es "IMPUTA AL IRP-RSP": cubre tanto el IRP como el Régimen
+    # Simplificado para Pequeñas Empresas (RESIMPLE), no solo IRP puro
+    irp = "S" if renta in ("irp", "resimple") else "N"
     return iva, ire, irp
 
 
 def _nombre_archivo(con, periodo: str, xxxxx: str) -> str:
-    """<RUC sin DV>_REG_MMAAAA_XXXXX (mensual, obl. 955) o
-    <RUC sin DV>_REG_AAAA_XXXXX (anual, obl. 956, `periodo` de 4 dígitos)."""
+    """<RUC sin DV>_REG_MMAAAA_XXXXX (mensual, obl. 955).
+
+    La obligación 956 (registro ANUAL, `periodo` de 4 dígitos) NO está
+    soportada todavía: `_rango()` — que usan `archivo_ventas`/`archivo_compras`/
+    `validar()` — solo entiende AAAA-MM y rechaza un `periodo` de 4 dígitos
+    antes de llegar acá, así que un formato de nombre para esa obligación
+    sería código muerto sin la reescritura de `_rango()` que hace falta para
+    soportar un rango de todo un año."""
+    anio, mes = periodo[:4], int(periodo[5:7])
     ruc = (config.get(con, "fe_ruc", "") or "").strip()
-    if len(periodo) == 4:
-        return f"{ruc}_REG_{periodo}_{xxxxx}"
-    anio, mes = periodo[:4], periodo[5:7]
-    return f"{ruc}_REG_{mes}{anio}_{xxxxx}"
+    return f"{ruc}_REG_{mes:02d}{anio}_{xxxxx}"
 
 
 # --------------------------------------------------------------- comprobantes
+# `_comprobantes()`/`_libro()`/`libro_ventas()`/`libro_compras()` alimentan
+# DOS consumidores con reglas distintas: el libro legal de ventas/compras
+# (Excel, Hechauka, `GET /marangatu/{periodo}/libro-ventas`, el CLI) tiene que
+# mostrar TODO comprobante registrado — es el libro contable, no el archivo de
+# importación. Solo el archivo RG 90/2021 en sí (`archivo_ventas`/
+# `archivo_compras`/`validar`) debe excluir lo que Marangatú ya integra por
+# otra vía. Por eso el filtro NO va en el SQL de `_comprobantes()`: se aplica
+# aparte, con `_excluir_de_archivo()`, solo donde corresponde.
 def _comprobantes(con, tipo, periodo):
     d, h = _rango(periodo)
     filas = []
     for f in con.execute(
         "SELECT f.fecha, f.numero, f.timbrado, f.condicion, f.gravado_10, f.iva_10, "
-        "f.gravado_5, f.iva_5, f.exento, f.exportacion, f.subtipo, f.total, t.nombre, t.nif "
+        "f.gravado_5, f.iva_5, f.exento, f.exportacion, f.subtipo, f.autoliquidar_iva, "
+        "f.total, f.de_id, t.nombre, t.nif, t.es_exterior "
         "FROM factura f JOIN tercero t ON t.id = f.tercero_id "
         "WHERE f.tipo = ? AND f.estado = 'REGISTRADA' AND f.fecha BETWEEN ? AND ? "
-        # electrónicos: Marangatú ya los tiene por SIFEN/e-Kuatia, no van acá
-        "AND f.de_id IS NULL "
-        # servicio del exterior SIN autoliquidar (percepción bancaria/tarjeta,
-        # el caso normal): no hay comprobante propio que reportar — el
-        # extracto de tarjeta es el respaldo, no algo que emita esta empresa.
-        # Se infiere de iva_10=iva_5=0 porque registrar() exige justamente eso
-        # cuando autoliquidar_iva=False (no hay columna propia que lo marque).
-        "AND NOT (f.subtipo = 'SERVICIO_EXTERIOR' AND f.iva_10 = 0 AND f.iva_5 = 0) "
         "ORDER BY f.fecha, f.numero, f.id", (tipo, d, h),
     ):
         filas.append({**dict(f), "clase": "FAC", "signo": 1,
                       "numero_asociado": None, "timbrado_asociado": None})
     for n in con.execute(
         "SELECT n.clase, n.fecha, n.numero, n.timbrado, n.gravado_10, n.iva_10, "
-        "n.gravado_5, n.iva_5, n.exento, n.exportacion, 'LOCAL' AS subtipo, n.total, "
-        "t.nombre, t.nif, fo.numero AS numero_asociado, fo.timbrado AS timbrado_asociado "
+        "n.gravado_5, n.iva_5, n.exento, n.exportacion, 'LOCAL' AS subtipo, "
+        "0 AS autoliquidar_iva, n.total, n.de_id, t.nombre, t.nif, t.es_exterior, "
+        "fo.numero AS numero_asociado, fo.timbrado AS timbrado_asociado "
         "FROM nota n JOIN tercero t ON t.id = n.tercero_id "
         "LEFT JOIN factura fo ON fo.id = n.factura_id "
         "WHERE n.tipo = ? AND n.estado = 'REGISTRADA' AND n.fecha BETWEEN ? AND ? "
@@ -198,14 +216,28 @@ def _comprobantes(con, tipo, periodo):
     return filas
 
 
+def _excluir_de_archivo(comprobantes: list[dict]) -> list[dict]:
+    """De la lista de `_comprobantes()`, saca lo que Marangatú YA tiene por
+    otra vía y que el archivo RG 90/2021 no debe duplicar: comprobantes
+    (factura o nota) con documento electrónico propio (SIFEN/e-Kuatia), y
+    compras de servicio del exterior que NO se autoliquidaron (el extracto de
+    tarjeta/banco es el respaldo — no hay nada propio que esta empresa emita
+    para ese caso). NO se usa para el libro de ventas/compras legal, que
+    tiene que mostrar todo lo registrado."""
+    return [c for c in comprobantes
+            if not c.get("de_id")
+            and not (c.get("subtipo") == "SERVICIO_EXTERIOR" and not c.get("autoliquidar_iva"))]
+
+
 def _libro(con, tipo, periodo):
     d, h = _rango(periodo)
     filas = []
     neto = dict.fromkeys(("gravado_10", "iva_10", "gravado_5", "iva_5", "exento",
                           "exportacion", "total"), 0.0)
     for c in _comprobantes(con, tipo, periodo):
-        tid, ident, dv = _id_tercero(c["nif"])
+        tid, ident, dv = _id_tercero(c["nif"], bool(c.get("es_exterior")))
         subtipo = c.get("subtipo", "LOCAL")
+        autoliq = bool(c.get("autoliquidar_iva"))
         fila = {
             "fecha": c["fecha"], "doc": c["clase"], "signo": c["signo"],
             "tipo_comprobante": _tipo_comprobante_de(c["clase"], subtipo),
@@ -213,8 +245,10 @@ def _libro(con, tipo, periodo):
             "tipo_identificacion": tid, "identificacion": ident, "dv": dv,
             "nombre": c["nombre"] or "SIN NOMBRE",
             "condicion": COND.get((c.get("condicion") or "CONTADO").upper(), 1),
-            "subtipo": subtipo,
-            "moneda_extranjera": "S" if subtipo == "IMPORTACION" else "N",
+            "subtipo": subtipo, "autoliquidar_iva": autoliq, "de_id": c.get("de_id"),
+            # operación con un proveedor/cliente del exterior (importación,
+            # o servicio del exterior facturado en moneda extranjera)
+            "moneda_extranjera": "S" if subtipo in ("IMPORTACION", "SERVICIO_EXTERIOR") else "N",
             "numero_asociado": c.get("numero_asociado"),
             "timbrado_asociado": c.get("timbrado_asociado"),
             # importes SIEMPRE positivos (la NC/ND se distingue por "doc"/"signo")
@@ -231,10 +265,14 @@ def _libro(con, tipo, periodo):
 
 
 def libro_ventas(con: sqlite3.Connection, periodo: str) -> dict:
+    """Libro legal de ventas del período: TODO comprobante registrado (incluye
+    los electrónicos — para el archivo RG 90/2021 en sí, ver `archivo_ventas`)."""
     return _libro(con, "VENTA", periodo)
 
 
 def libro_compras(con: sqlite3.Connection, periodo: str) -> dict:
+    """Libro legal de compras del período: TODO comprobante registrado (incluye
+    los electrónicos — para el archivo RG 90/2021 en sí, ver `archivo_compras`)."""
     return _libro(con, "COMPRA", periodo)
 
 
@@ -410,12 +448,13 @@ _RE_NUM_COMP = re.compile(r"^\d{3}-\d{3}-\d{7}$")
 
 
 def validar(con: sqlite3.Connection, periodo: str) -> dict:
-    """Revisa que cada comprobante cumpla las reglas de la SET antes de generar el archivo."""
+    """Revisa que cada comprobante que VA A IR en el archivo (ver
+    `_excluir_de_archivo`) cumpla las reglas de la SET antes de generarlo."""
     problemas = []
     d, h = _rango(periodo)
     vistos: dict = {}
     for tipo in ("VENTA", "COMPRA"):
-        for c in _comprobantes(con, tipo, periodo):
+        for c in _excluir_de_archivo(_comprobantes(con, tipo, periodo)):
             ref = f"{tipo} {c['clase']} {c['numero']}"
             nif = (c["nif"] or "").strip()
             subtipo = c.get("subtipo", "LOCAL")
@@ -488,7 +527,14 @@ def _linea(fila: dict, tipo_registro: int, campos: list[str], delimitador: str,
         "gravado_10": fila["gravado_10"] + fila["iva_10"],
         "gravado_5": fila["gravado_5"] + fila["iva_5"],
         "exento": fila["exento"] + fila.get("exportacion", 0),
-        "total": fila["total"],
+        # en un SERVICIO_EXTERIOR autoliquidado, 'total' (lo que se le debe al
+        # proveedor exterior) excluye a propósito el IVA autoliquidado — pero
+        # gravado_10/gravado_5 de arriba SÍ lo incluyen (son "con IVA
+        # incluido" por definición del layout), así que hay que sumarlo acá
+        # también o la fila queda internamente inconsistente (gravado+exento
+        # != total, lo mismo que validar() ya corrige para su propio chequeo)
+        "total": fila["total"] + (fila["iva_10"] + fila["iva_5"]
+                                  if fila.get("subtipo") == "SERVICIO_EXTERIOR" else 0),
         "condicion": fila["condicion"],
         "moneda_extranjera": fila.get("moneda_extranjera", "N"),
         "imputa_iva": imputa_iva, "imputa_ire": imputa_ire, "imputa_irp": imputa_irp,
@@ -502,20 +548,25 @@ def _linea(fila: dict, tipo_registro: int, campos: list[str], delimitador: str,
 def _delimitador(con) -> str:
     # la propia especificación técnica se contradice (instrucción=coma,
     # ejemplo del anexo=punto y coma) — configurable por si Marangatú rechaza
-    # una de las dos en la práctica
-    return config.get(con, "marangatu_delimitador", ",")
+    # una de las dos en la práctica. Si alguien deja el parámetro vacío por
+    # error, un delimitador "" haría .replace("", " ") (mete un espacio entre
+    # cada letra) y "".join(...) (borra los separadores de campo) — se cae al
+    # default en vez de generar un archivo corrupto.
+    return config.get(con, "marangatu_delimitador", ",") or ","
 
 
 def archivo_ventas(con: sqlite3.Connection, periodo: str, ficha: dict | None = None) -> str:
     lib = libro_ventas(con, periodo)
     delim, imputa = _delimitador(con), _imputa_flags(ficha)
-    return "\r\n".join(_linea(f, 1, CAMPOS_VENTAS, delim, imputa) for f in lib["filas"])
+    filas = _excluir_de_archivo(lib["filas"])
+    return "\r\n".join(_linea(f, 1, CAMPOS_VENTAS, delim, imputa) for f in filas)
 
 
 def archivo_compras(con: sqlite3.Connection, periodo: str, ficha: dict | None = None) -> str:
     lib = libro_compras(con, periodo)
     delim, imputa = _delimitador(con), _imputa_flags(ficha)
-    return "\r\n".join(_linea(f, 2, CAMPOS_COMPRAS, delim, imputa) for f in lib["filas"])
+    filas = _excluir_de_archivo(lib["filas"])
+    return "\r\n".join(_linea(f, 2, CAMPOS_COMPRAS, delim, imputa) for f in filas)
 
 
 def paquete_marangatu(con: sqlite3.Connection, periodo: str, ficha: dict | None = None) -> bytes:
