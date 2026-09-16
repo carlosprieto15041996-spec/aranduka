@@ -34,10 +34,24 @@ _VISION_WORKSPACE: str | None = None   # solo hace falta para claves ligadas a l
 # flash estable vigente sin tener que actualizar el nombre.
 _GEMINI_KEY: str | None = None
 # "flash-lite" primero: es rápido (~8 s) y suficiente para la mayoría de las
-# facturas. Si falla o queda con poca confianza, se escala a "flash" (más preciso
-# pero por temporadas está lento). Configurable con ocr_gemini_modelo.
+# facturas. Si falla (incluido 429 = sin cupo) o queda con poca confianza, se
+# escala al siguiente de esta lista. Configurable con ocr_gemini_modelo.
 _GEMINI_MODELO = "gemini-flash-lite-latest"
-_GEMINI_FALLBACKS = ["gemini-flash-latest"]
+# Cada nombre de esta lista tiene su PROPIO cupo de RPM en Google AI Studio
+# (verificado 2026-09-16: p. ej. 2.5 Flash Lite=10 RPM, 3.1 Flash Lite=15 RPM,
+# separado del que usan los alias "-latest") — encadenar varios multiplica la
+# capacidad real disponible antes de caer al respaldo pago (Anthropic). Se
+# excluyen a propósito los modelos que no sirven para esto: TTS, "Live"
+# (streaming de audio/video), Embedding, generación de imagen/video
+# ("Nano Banana"/"Veo"), fundamentación de búsqueda, y Gemma (otra familia).
+_GEMINI_FALLBACKS = [
+    "gemini-flash-latest",
+    "gemini-2.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-3-flash",
+    "gemini-3.5-flash",
+]
 # umbral: si flash-lite devuelve menos que esto, se reintenta con el modelo grande
 _GEMINI_ESCALA = 0.75
 # Tope por intento: el endpoint /facturas/ocr tiene que responder antes de que lo
