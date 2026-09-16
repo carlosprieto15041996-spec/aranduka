@@ -161,8 +161,14 @@ async def guardia_seguridad(request: Request, call_next):
 
         auth = request.headers.get("authorization", "")
         token = auth[7:] if auth.lower().startswith("bearer ") else ""
-        # <img>, descargas y enlaces no pueden mandar cabecera: aceptar ?token=
-        if not token and request.method == "GET":
+        # un <img src=...>/window.open() no puede mandar cabecera Authorization
+        # (a diferencia de descargarUrl()/abrirConToken(), que sí usan fetch()
+        # con la cabecera y no necesitan esto) — acotado a las rutas que de
+        # verdad lo usan así en la SPA, no a cualquier GET: el token en la URL
+        # queda expuesto en logs de acceso, historial del navegador y Referer,
+        # así que no vale la pena ampliar la superficie más de lo necesario
+        _RUTAS_TOKEN_EN_QUERY = ("/facturas-imagen/",)
+        if not token and request.method == "GET" and path.startswith(_RUTAS_TOKEN_EN_QUERY):
             token = request.query_params.get("token", "")
         try:
             usr = seguridad.usuario_de_token(con, token)

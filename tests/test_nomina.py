@@ -53,6 +53,19 @@ def test_horas_extra_y_bonificacion_familiar():
     assert r["total_devengado"] == 2_600_000 + extra + bonif
 
 
+def test_bonificacion_familiar_exenta_de_irp():
+    # antes la retención mensual de IRP usaba total_devengado (que SÍ suma la
+    # BFA), inconsistente con liquidacion_irp_anual (que la excluye) —
+    # sobre-retenía todo el año a cualquier empleado con hijos bajo IRP
+    emp = Empleado(salario_base=12_000_000, hijos=3, regimen_irp=True)
+    r = calcular_nomina(emp, Novedades(), PAR)
+    bfa = round(3 * 2_798_309 * 0.05)
+    linea_irp = next(l for l in r["lineas"] if l["codigo"] == "IRP")
+    renta_gravada_correcta = 12_000_000 - r["aporte_obrero"]   # sin BFA
+    assert linea_irp["base"] == renta_gravada_correcta
+    assert linea_irp["base"] != 12_000_000 + bfa - r["aporte_obrero"]
+
+
 def test_sin_ips_si_no_aporta():
     r = calcular_nomina(Empleado(salario_base=3_000_000, aporta_ips=False), Novedades(), PAR)
     assert r["aporte_obrero"] == 0 and r["aporte_patronal"] == 0

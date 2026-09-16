@@ -68,6 +68,31 @@ def test_retencion_standalone_y_anular(con, datos):
     assert reportes.balance_comprobacion(con)["cuadra"]   # asiento revertido
 
 
+def test_registrar_no_deja_asiento_huerfano_si_falla(con, datos):
+    # antes, _asiento(..., commit=commit) comiteaba el asiento ANTES del
+    # INSERT INTO retencion; si ese INSERT fallaba después (acá, por una FK
+    # a un documento inexistente), el asiento ya quedaba comiteado y huérfano
+    antes = con.execute("SELECT COUNT(*) FROM asiento").fetchone()[0]
+    with pytest.raises(Exception):
+        retenciones.registrar(con, "PRACTICADA", datos["prov"], "2026-02-15",
+                              ret_iva=90_000, documento_id=999_999)
+    despues = con.execute("SELECT COUNT(*) FROM asiento").fetchone()[0]
+    assert despues == antes
+
+
+def test_numero_de_retencion_no_puede_duplicarse(con, datos):
+    # el índice único (esquema.sql) es la garantía de fondo contra dos
+    # numeraciones simultáneas emitiendo el mismo comprobante — numerar()
+    # reintenta con el siguiente número si la choca (ver _next_numero_ret)
+    import sqlite3
+    retenciones.registrar(con, "PRACTICADA", datos["prov"], "2026-02-15",
+                          ret_iva=90_000, numero="001-001-9999999")
+    ids2 = retenciones.registrar(con, "PRACTICADA", datos["prov"], "2026-02-16", ret_iva=50_000)
+    with pytest.raises(sqlite3.IntegrityError):
+        con.execute("UPDATE retencion SET numero = ? WHERE id = ?",
+                   ("001-001-9999999", ids2[0]))
+
+
 def test_no_anular_retencion_de_un_pago(con, datos):
     doc = facturas.obtener(con, 1)["documento_id"]
     cartera.aplicar(con, doc, 11_000_000, "2026-02-10", "banco", retencion_iva=300_000)

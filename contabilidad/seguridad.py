@@ -19,6 +19,7 @@ import hashlib
 import hmac
 import secrets
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 
 from .db import USUARIO_ACTUAL, auditar
@@ -77,6 +78,13 @@ def verificar_clave(clave: str, almacenado: str) -> bool:
         return hmac.compare_digest(dk.hex(), hash_hex)
     except (ValueError, AttributeError):
         return False
+
+
+# hash "de relleno" fijo, contra el que se verifica cuando el usuario no
+# existe o está inactivo — sin esto, verificar_clave() (PBKDF2, 200.000
+# iteraciones) solo se ejecutaba para un usuario real y activo, y la
+# diferencia de tiempo de respuesta permitía enumerar qué usuarios existen
+_HASH_RELLENO = hash_clave(secrets.token_urlsafe(32))
 
 
 # --------------------------------------------------------------- permisos
@@ -153,6 +161,10 @@ def cambiar_clave(con: sqlite3.Connection, usuario_id: int, clave_nueva: str,
                   actor: str = "sistema") -> None:
     con.execute("UPDATE usuario SET clave_hash = ? WHERE id = ?",
                 (hash_clave(clave_nueva), usuario_id))
+    # sin esto, un token ya emitido seguía siendo válido hasta su expiración
+    # (hasta 8 horas) aunque se resetee la contraseña como medida de
+    # contención de una cuenta comprometida — igual que ya hace activar(False)
+    con.execute("UPDATE sesion SET revocada = 1 WHERE usuario_id = ?", (usuario_id,))
     auditar(con, "cambiar_clave", "usuario", usuario_id, None, actor)
     con.commit()
 
@@ -195,39 +207,53 @@ def _intentos_recientes(con, usuario: str) -> int:
     ).fetchone()[0]
 
 
+_LOGIN_LOCK = threading.Lock()
+
+
 def login(con: sqlite3.Connection, usuario: str, clave: str,
          codigo_totp: str | None = None) -> dict:
     # el nombre de usuario no distingue mayúsculas ni espacios al costado
     usuario = (usuario or "").strip()
-    if _intentos_recientes(con, usuario) >= LOGIN_MAX_INTENTOS:
-        raise ErrorSeguridad(
-            f"Demasiados intentos fallidos. Esperá {LOGIN_VENTANA_MIN} minutos "
-            "y volvé a probar.")
-    u = con.execute("SELECT * FROM usuario WHERE lower(usuario) = lower(?)",
-                    (usuario,)).fetchone()
-    clave_ok = u is not None and u["activo"] and verificar_clave(clave, u["clave_hash"])
-    # el código TOTP (si el usuario tiene MFA activo) se valida junto con la
-    # contraseña: un fallo de cualquiera de los dos cuenta igual para el bloqueo,
-    # así no se puede usar el código como forma de probar contraseñas más rápido.
-    mfa_ok = True
-    if clave_ok and u["totp_activo"]:
-        if not codigo_totp:
-            raise ErrorMFARequerido("Ingresá el código de tu app de autenticación.")
-        mfa_ok = _totp_verificar(u["totp_secret"], codigo_totp)
-    if not clave_ok or not mfa_ok:
-        auditar(con, "login_fallido", "usuario", None, usuario, usuario)
-        con.commit()
-        restantes = LOGIN_MAX_INTENTOS - _intentos_recientes(con, usuario)
-        if not clave_ok:
-            msg = "Usuario o contraseña incorrectos."
-        else:
-            msg = "Código incorrecto."
-        if 0 < restantes <= 3:
-            plural = "intento" if restantes == 1 else "intentos"
+    # el chequeo de "¿ya se pasó del límite?" y el registro del intento
+    # fallido no son atómicos entre sí — sin este lock, ráfagas de requests
+    # concurrentes podían leer el mismo contador antes de que cualquiera
+    # confirmara su fila de auditoría, superando el límite de intentos.
+    # Alcanza con un lock en memoria del proceso porque el servicio corre en
+    # una sola instancia sin --workers (mismo supuesto que ratelimit.py).
+    with _LOGIN_LOCK:
+        if _intentos_recientes(con, usuario) >= LOGIN_MAX_INTENTOS:
             raise ErrorSeguridad(
-                f"{msg} Te queda{'' if restantes == 1 else 'n'} "
-                f"{restantes} {plural} antes del bloqueo temporal.")
-        raise ErrorSeguridad(msg)
+                f"Demasiados intentos fallidos. Esperá {LOGIN_VENTANA_MIN} minutos "
+                "y volvé a probar.")
+        u = con.execute("SELECT * FROM usuario WHERE lower(usuario) = lower(?)",
+                        (usuario,)).fetchone()
+        if u is not None and u["activo"]:
+            clave_ok = verificar_clave(clave, u["clave_hash"])
+        else:
+            verificar_clave(clave, _HASH_RELLENO)   # mismo costo, resultado descartado
+            clave_ok = False
+        # el código TOTP (si el usuario tiene MFA activo) se valida junto con la
+        # contraseña: un fallo de cualquiera de los dos cuenta igual para el bloqueo,
+        # así no se puede usar el código como forma de probar contraseñas más rápido.
+        mfa_ok = True
+        if clave_ok and u["totp_activo"]:
+            if not codigo_totp:
+                raise ErrorMFARequerido("Ingresá el código de tu app de autenticación.")
+            mfa_ok = _totp_verificar(u["totp_secret"], codigo_totp)
+        if not clave_ok or not mfa_ok:
+            auditar(con, "login_fallido", "usuario", None, usuario, usuario)
+            con.commit()
+            restantes = LOGIN_MAX_INTENTOS - _intentos_recientes(con, usuario)
+            if not clave_ok:
+                msg = "Usuario o contraseña incorrectos."
+            else:
+                msg = "Código incorrecto."
+            if 0 < restantes <= 3:
+                plural = "intento" if restantes == 1 else "intentos"
+                raise ErrorSeguridad(
+                    f"{msg} Te queda{'' if restantes == 1 else 'n'} "
+                    f"{restantes} {plural} antes del bloqueo temporal.")
+            raise ErrorSeguridad(msg)
     token = secrets.token_urlsafe(32)
     expira = (_ahora() + timedelta(hours=SESION_HORAS)).isoformat(timespec="seconds")
     con.execute("INSERT INTO sesion (token, usuario_id, expira_en) VALUES (?, ?, ?)",

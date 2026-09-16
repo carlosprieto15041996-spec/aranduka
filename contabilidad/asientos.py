@@ -32,7 +32,7 @@ def _ejercicio_de(con: sqlite3.Connection, fecha: str) -> int:
     return fila["id"]
 
 
-def asegurar_ejercicio(con: sqlite3.Connection, anio: int) -> int:
+def asegurar_ejercicio(con: sqlite3.Connection, anio: int, commit: bool = True) -> int:
     fila = con.execute("SELECT id FROM ejercicio WHERE anio = ?", (anio,)).fetchone()
     if fila:
         return fila["id"]
@@ -40,7 +40,8 @@ def asegurar_ejercicio(con: sqlite3.Connection, anio: int) -> int:
         "INSERT INTO ejercicio (anio, fecha_ini, fecha_fin) VALUES (?, ?, ?)",
         (anio, f"{anio}-01-01", f"{anio}-12-31"),
     )
-    con.commit()
+    if commit:
+        con.commit()
     return cur.lastrowid
 
 
@@ -57,8 +58,14 @@ def registrar(con: sqlite3.Connection, fecha: str, concepto: str,
     except ValueError as e:
         raise ErrorAsiento(f"Fecha inválida: {fecha}") from e
 
-    total_debe = round(sum(l.debe for l in lineas), 2)
-    total_haber = round(sum(l.haber for l in lineas), 2)
+    # el cuadre se valida sobre el MISMO valor redondeado que se va a
+    # persistir por línea (abajo, en el INSERT) — validar sobre la suma cruda
+    # sin redondear cada línea antes podía pasar el chequeo (p. ej. dos líneas
+    # de 1.005 + una de 2.01: la suma cruda cuadra) y aun así grabar un
+    # asiento descuadrado en la base (round(1.005,2)+round(1.005,2) = 2.0,
+    # no 2.01)
+    total_debe = round(sum(round(l.debe, 2) for l in lineas), 2)
+    total_haber = round(sum(round(l.haber, 2) for l in lineas), 2)
     if abs(total_debe - total_haber) > CENTIMO:
         raise ErrorAsiento(
             f"El asiento no cuadra: debe={total_debe:.2f} haber={total_haber:.2f}"
@@ -69,6 +76,10 @@ def registrar(con: sqlite3.Connection, fecha: str, concepto: str,
     for l in lineas:
         if l.debe == 0 and l.haber == 0:
             raise ErrorAsiento(f"Línea sin importe en la cuenta {l.cuenta}")
+        if l.debe < 0 or l.haber < 0:
+            raise ErrorAsiento(f"Importe negativo en la cuenta {l.cuenta}: "
+                               "debe/haber no pueden ser negativos (para revertir, "
+                               "invertí de qué lado va el importe, no le pongas signo)")
         c = con.execute("SELECT imputable, activa FROM cuenta WHERE codigo = ?",
                         (l.cuenta,)).fetchone()
         if c is None:
@@ -81,7 +92,12 @@ def registrar(con: sqlite3.Connection, fecha: str, concepto: str,
     if abrir_ejercicio:
         try:
             date.fromisoformat(fecha)
-            asegurar_ejercicio(con, int(fecha[:4]))
+            # respeta el commit=False del caller: si esto comitea siempre,
+            # confirma de paso todo lo que el caller ya insertó en la misma
+            # transacción antes de llegar acá (p. ej. el DELETE de
+            # facturas._limpiar_documento_huerfano), rompiendo la garantía de
+            # "entra entera o no entra" en la primera factura/nota de un año
+            asegurar_ejercicio(con, int(fecha[:4]), commit=commit)
         except (ValueError, TypeError):
             pass
     ejercicio_id = _ejercicio_de(con, fecha)

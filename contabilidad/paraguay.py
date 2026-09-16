@@ -180,7 +180,12 @@ def calcular_nomina(emp: Empleado, nov: Novedades, par: ParametrosPY) -> dict:
 
     irp = 0
     if emp.regimen_irp:
-        renta_gravada = total_devengado - aporte_obrero
+        # la bonificación familiar (BFA) está exenta de IRP — igual que ya lo
+        # trata liquidaciones.liquidacion_irp_anual(); antes se incluía acá
+        # (usando total_devengado, que sí la suma) y se sobre-retenía todo el
+        # año a cualquier empleado con hijos, corrigiéndose recién al cierre
+        renta_gravada = sum(l["importe"] for l in lineas
+                            if l["tipo"] == "DEVENGO" and l["codigo"] != "BFA") - aporte_obrero
         irp = irp_retencion_mensual(renta_gravada)
         if irp:
             add("IRP", "Retención IRP (estimación mensual)", "DEDUCCION", irp,

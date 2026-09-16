@@ -33,6 +33,16 @@ def _meses_entre(desde: str, hasta: str) -> float:
     return (h.year - d.year) * 12 + (h.month - d.month) + (h.day - d.day) / 30
 
 
+def _hace_un_anio(fecha_iso: str) -> str:
+    """Un año antes de `fecha_iso`, sin explotar en 29 de febrero (cae al 28
+    si ese año no es bisiesto — `date.replace` no acepta un día inválido)."""
+    f = date.fromisoformat(fecha_iso)
+    try:
+        return f.replace(year=f.year - 1).isoformat()
+    except ValueError:
+        return f.replace(year=f.year - 1, day=28).isoformat()
+
+
 # ------------------------------------------------------------ vacaciones
 def registrar_vacaciones(con: sqlite3.Connection, empleado_id: int, fecha_desde: str,
                          fecha_hasta: str, fecha_pago: str, *, dias: float | None = None,
@@ -42,6 +52,14 @@ def registrar_vacaciones(con: sqlite3.Connection, empleado_id: int, fecha_desde:
         raise ErrorLiquidacion("El empleado no tiene fecha de ingreso registrada")
     par = ParametrosPY.desde_db(con)
     antig = _meses_entre(e["fecha_ingreso"], fecha_desde)
+    if dias is None and antig < 12:
+        # Ley del Trabajo art. 218: el derecho a vacaciones anuales recién se
+        # adquiere al cumplir un año de servicio — antes esto no se chequeaba
+        # y un empleado de 1 mes podía cargarse con los 12 días completos
+        raise ErrorLiquidacion(
+            f"El empleado todavía no cumplió un año de antigüedad ({antig:.1f} meses) — "
+            "no tiene vacaciones devengadas. Si igual corresponde pagar algo "
+            "(convenio particular, etc.), pasá `dias` explícito.")
     dias = dias if dias is not None else dias_vacaciones(antig)
     importe = _g(con, e["salario_base"] / 30 * dias)
     obrero = _g(con, importe * par.ips_obrero) if e["aporta_ips"] else 0
@@ -90,8 +108,14 @@ def calcular_liquidacion(con: sqlite3.Connection, empleado_id: int, fecha_egreso
     dia = sal / 30
     anio = fecha_egreso[:4]
 
-    meses_en_anio = _meses_entre(f"{anio}-01-01", fecha_egreso)
-    meses_periodo_vac = min(antig, _meses_entre(f"{int(anio)-1}-{fecha_egreso[5:]}", fecha_egreso)
+    # el aguinaldo proporcional se cuenta desde el 1/1 del año DE EGRESO, salvo
+    # que el empleado haya ingresado después — antes esto no se comparaba con
+    # la fecha de ingreso y sobrepagaba mucho a quien entró y salió en el
+    # mismo año (p. ej. entra en noviembre, sale en diciembre: cobraba como
+    # si hubiera trabajado 11 meses en vez de ~1,6)
+    inicio_anio_o_ingreso = max(f"{anio}-01-01", e["fecha_ingreso"])
+    meses_en_anio = _meses_entre(inicio_anio_o_ingreso, fecha_egreso)
+    meses_periodo_vac = min(antig, _meses_entre(_hace_un_anio(fecha_egreso), fecha_egreso)
                             if antig >= 12 else antig)
 
     conceptos: dict[str, dict] = {}

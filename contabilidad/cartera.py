@@ -85,42 +85,52 @@ def registrar_documento(con: sqlite3.Connection, tercero_id: int, numero: str,
         base = round(base if base is not None else importe, 2)
         iva = round(importe - base, 2)
 
+    # Documento + asiento automático entran juntos en UNA transacción: si el
+    # INSERT falla (p. ej. número duplicado), el asiento recién creado no
+    # queda huérfano comiteado en el mayor. Antes, _asiento_factura() lo
+    # comiteaba de una (ignoraba el `commit` del llamador) y esta función no
+    # tenía ningún rollback propio.
     auto = False
-    if asiento_id is None and generar_asiento:
-        asiento_id = _asiento_factura(
-            con, t, sentido, numero, fecha, round(importe, 2), base, iva,
-            cuenta_resultado or CUENTA_RESULTADO[sentido],
-            cuenta_iva or CUENTA_IVA[sentido],
-            concepto or f"Factura {numero} - {t['nombre']}", usuario,
-        )
-        auto = True
-
     try:
-        cur = con.execute(
-            "INSERT INTO documento (tercero_id, sentido, numero, fecha, vencimiento, "
-            "importe, asiento_id, asiento_auto) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (tercero_id, sentido, numero, fecha, vencimiento, round(importe, 2),
-             asiento_id, int(auto)),
-        )
-    except Exception as e:  # noqa: BLE001
-        txt = str(e).lower()
-        if "ix_doc_num" in txt or ("unique" in txt and "numero" in txt) or "duplicate" in txt:
-            raise ErrorCartera(
-                f"Ya existe una factura N° {numero} para {t['nombre']}. "
-                "Si es la misma factura ya está cargada; si es otra, revisá el número."
-            ) from e
-        if type(e).__name__ in ("IntegrityError", "OperationalError", "DataError") or isinstance(e, sqlite3.IntegrityError):
-            raise ErrorCartera(f"Documento inválido: {e}") from e
+        if asiento_id is None and generar_asiento:
+            asiento_id = _asiento_factura(
+                con, t, sentido, numero, fecha, round(importe, 2), base, iva,
+                cuenta_resultado or CUENTA_RESULTADO[sentido],
+                cuenta_iva or CUENTA_IVA[sentido],
+                concepto or f"Factura {numero} - {t['nombre']}", usuario, commit=False,
+            )
+            auto = True
+
+        try:
+            cur = con.execute(
+                "INSERT INTO documento (tercero_id, sentido, numero, fecha, vencimiento, "
+                "importe, asiento_id, asiento_auto) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (tercero_id, sentido, numero, fecha, vencimiento, round(importe, 2),
+                 asiento_id, int(auto)),
+            )
+        except Exception as e:  # noqa: BLE001
+            txt = str(e).lower()
+            if "ix_doc_num" in txt or ("unique" in txt and "numero" in txt) or "duplicate" in txt:
+                raise ErrorCartera(
+                    f"Ya existe una factura N° {numero} para {t['nombre']}. "
+                    "Si es la misma factura ya está cargada; si es otra, revisá el número."
+                ) from e
+            if type(e).__name__ in ("IntegrityError", "OperationalError", "DataError") or isinstance(e, sqlite3.IntegrityError):
+                raise ErrorCartera(f"Documento inválido: {e}") from e
+            raise
+        auditar(con, "registrar", "documento", cur.lastrowid,
+                f"{sentido} {numero} {importe} asiento={asiento_id}", usuario)
+        if commit:
+            con.commit()
+    except Exception:
+        if commit:
+            con.rollback()
         raise
-    auditar(con, "registrar", "documento", cur.lastrowid,
-            f"{sentido} {numero} {importe} asiento={asiento_id}", usuario)
-    if commit:
-        con.commit()
     return cur.lastrowid
 
 
 def _asiento_factura(con, t, sentido, numero, fecha, total, base, iva,
-                     cuenta_resultado, cuenta_iva, concepto, usuario) -> int:
+                     cuenta_resultado, cuenta_iva, concepto, usuario, commit: bool = True) -> int:
     for c in (t["cuenta"], cuenta_resultado, *( [cuenta_iva] if iva else [] )):
         if not _cuenta_existe(con, c):
             raise ErrorCartera(f"La cuenta {c} no existe (necesaria para el asiento automático)")
@@ -134,7 +144,8 @@ def _asiento_factura(con, t, sentido, numero, fecha, total, base, iva,
         if iva:
             lineas.append(Linea(cuenta_iva, debe=iva, detalle="IVA soportado"))
         lineas.append(Linea(t["cuenta"], haber=total, detalle=f"Proveedor {t['nombre']}"))
-    return asientos.registrar(con, fecha, concepto, lineas, referencia=numero, usuario=usuario)
+    return asientos.registrar(con, fecha, concepto, lineas, referencia=numero,
+                              usuario=usuario, commit=commit)
 
 
 def _pendiente(con, documento_id) -> tuple[sqlite3.Row, float]:
@@ -170,60 +181,80 @@ def aplicar(con: sqlite3.Connection, documento_id: int, importe: float, fecha: s
     if ret_total >= importe:
         raise ErrorCartera("Las retenciones no pueden alcanzar o superar el importe aplicado")
 
-    auto = False
-    if asiento_id is None and generar_asiento:
-        tes = cuenta_tesoreria or CUENTA_TESORERIA.get((medio or "").lower(), TESORERIA_POR_DEFECTO)
-        neto = round(importe - ret_total, 2)
-        ctas = [tes, t["cuenta"]]
-        if ret_iva:
-            ctas.append("4770" if d["sentido"] == "COBRAR" else "4752")
-        if ret_renta:
-            ctas.append("4771" if d["sentido"] == "COBRAR" else "4753")
-        for c in ctas:
-            if not _cuenta_existe(con, c):
-                raise ErrorCartera(f"La cuenta {c} no existe (necesaria para el asiento automático)")
-        if d["sentido"] == "COBRAR":
-            lineas = [Linea(tes, debe=neto)]
-            if ret_iva:
-                lineas.append(Linea("4770", debe=ret_iva, detalle="Retención de IVA sufrida"))
-            if ret_renta:
-                lineas.append(Linea("4771", debe=ret_renta, detalle="Retención de renta sufrida"))
-            lineas.append(Linea(t["cuenta"], haber=importe))
-            concepto = f"Cobro {d['numero']} - {t['nombre']}"
-        else:
-            lineas = [Linea(t["cuenta"], debe=importe)]
-            if ret_iva:
-                lineas.append(Linea("4752", haber=ret_iva, detalle="Retención de IVA practicada"))
-            if ret_renta:
-                lineas.append(Linea("4753", haber=ret_renta, detalle="Retención de renta practicada"))
-            lineas.append(Linea(tes, haber=neto))
-            concepto = f"Pago {d['numero']} - {t['nombre']}"
-        asiento_id = asientos.registrar(con, fecha, concepto, lineas,
-                                        referencia=d["numero"], usuario=usuario,
-                                        commit=False)
-        auto = True
+    if ret_total > 0 and asiento_id is None and not generar_asiento:
+        # una retención siempre afecta una cuenta real (4770/4752/...); sin
+        # asiento propio ni uno provisto, quedaría con asiento_id=NULL — una
+        # retención "fantasma" que el Formulario 120/libro de retenciones sí
+        # cuenta pero que el mayor contable nunca refleja
+        raise ErrorCartera(
+            "No se puede aplicar una retención sin generar (o recibir) un asiento: "
+            "pasá generar_asiento=True (default) o un asiento_id propio que ya "
+            "incluya las líneas de la retención")
 
-    cur = con.execute(
-        "INSERT INTO aplicacion (documento_id, fecha, importe, medio, asiento_id, asiento_auto, nota) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (documento_id, fecha, importe, medio, asiento_id, int(auto), nota),
-    )
-    aplicacion_id = cur.lastrowid
-    if ret_total > 0:
-        from . import retenciones
-        retenciones.registrar(
-            con, "SUFRIDA" if d["sentido"] == "COBRAR" else "PRACTICADA",
-            d["tercero_id"], fecha, ret_iva=ret_iva, ret_renta=ret_renta, base=importe,
-            numero=ret_numero, timbrado=ret_timbrado, documento_id=documento_id,
-            aplicacion_id=aplicacion_id, asiento_id=asiento_id, generar_asiento=False,
-            usuario=usuario, commit=commit)
-    nuevo_pendiente = round(pendiente - importe, 2)
-    estado = "SALDADO" if nuevo_pendiente <= 0.005 else "PARCIAL"
-    con.execute("UPDATE documento SET estado = ? WHERE id = ?", (estado, documento_id))
-    auditar(con, "aplicar", "documento", documento_id,
-            f"{importe} -> {estado} asiento={asiento_id}", usuario)
-    if commit:
-        con.commit()
+    auto = False
+    try:
+        if asiento_id is None and generar_asiento:
+            tes = cuenta_tesoreria or CUENTA_TESORERIA.get((medio or "").lower(), TESORERIA_POR_DEFECTO)
+            neto = round(importe - ret_total, 2)
+            ctas = [tes, t["cuenta"]]
+            if ret_iva:
+                ctas.append("4770" if d["sentido"] == "COBRAR" else "4752")
+            if ret_renta:
+                ctas.append("4771" if d["sentido"] == "COBRAR" else "4753")
+            for c in ctas:
+                if not _cuenta_existe(con, c):
+                    raise ErrorCartera(f"La cuenta {c} no existe (necesaria para el asiento automático)")
+            if d["sentido"] == "COBRAR":
+                lineas = [Linea(tes, debe=neto)]
+                if ret_iva:
+                    lineas.append(Linea("4770", debe=ret_iva, detalle="Retención de IVA sufrida"))
+                if ret_renta:
+                    lineas.append(Linea("4771", debe=ret_renta, detalle="Retención de renta sufrida"))
+                lineas.append(Linea(t["cuenta"], haber=importe))
+                concepto = f"Cobro {d['numero']} - {t['nombre']}"
+            else:
+                lineas = [Linea(t["cuenta"], debe=importe)]
+                if ret_iva:
+                    lineas.append(Linea("4752", haber=ret_iva, detalle="Retención de IVA practicada"))
+                if ret_renta:
+                    lineas.append(Linea("4753", haber=ret_renta, detalle="Retención de renta practicada"))
+                lineas.append(Linea(tes, haber=neto))
+                concepto = f"Pago {d['numero']} - {t['nombre']}"
+            asiento_id = asientos.registrar(con, fecha, concepto, lineas,
+                                            referencia=d["numero"], usuario=usuario,
+                                            commit=False)
+            auto = True
+
+        cur = con.execute(
+            "INSERT INTO aplicacion (documento_id, fecha, importe, medio, asiento_id, asiento_auto, nota) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (documento_id, fecha, importe, medio, asiento_id, int(auto), nota),
+        )
+        aplicacion_id = cur.lastrowid
+        if ret_total > 0:
+            from . import retenciones
+            # commit=False siempre acá adentro (no el `commit` del llamador):
+            # antes, con el commit=True default de aplicar(), esto comiteaba
+            # a mitad de camino, antes del UPDATE documento de abajo — si algo
+            # fallaba después, quedaban asiento+retención comiteados pero el
+            # documento sin actualizar su estado
+            retenciones.registrar(
+                con, "SUFRIDA" if d["sentido"] == "COBRAR" else "PRACTICADA",
+                d["tercero_id"], fecha, ret_iva=ret_iva, ret_renta=ret_renta, base=importe,
+                numero=ret_numero, timbrado=ret_timbrado, documento_id=documento_id,
+                aplicacion_id=aplicacion_id, asiento_id=asiento_id, generar_asiento=False,
+                usuario=usuario, commit=False)
+        nuevo_pendiente = round(pendiente - importe, 2)
+        estado = "SALDADO" if nuevo_pendiente <= 0.005 else "PARCIAL"
+        con.execute("UPDATE documento SET estado = ? WHERE id = ?", (estado, documento_id))
+        auditar(con, "aplicar", "documento", documento_id,
+                f"{importe} -> {estado} asiento={asiento_id}", usuario)
+        if commit:
+            con.commit()
+    except Exception:
+        if commit:
+            con.rollback()
+        raise
     return aplicacion_id
 
 
@@ -291,14 +322,18 @@ def anular_documento(con: sqlite3.Connection, documento_id: int,
     d, _ = _pendiente(con, documento_id)
     if con.execute("SELECT 1 FROM aplicacion WHERE documento_id = ?", (documento_id,)).fetchone():
         raise ErrorCartera("No se puede anular: tiene cobros/pagos aplicados")
-    if d["asiento_auto"] and d["asiento_id"]:
-        try:
-            asientos.anular(con, d["asiento_id"], fecha_anulacion, usuario=usuario)
-        except asientos.ErrorAsiento as e:
-            raise ErrorCartera(f"No se pudo anular el asiento asociado: {e}") from e
-    con.execute("UPDATE documento SET estado = 'ANULADO' WHERE id = ?", (documento_id,))
-    auditar(con, "anular", "documento", documento_id, d["numero"], usuario)
-    con.commit()
+    try:
+        if d["asiento_auto"] and d["asiento_id"]:
+            asientos.anular(con, d["asiento_id"], fecha_anulacion, usuario=usuario, commit=False)
+        con.execute("UPDATE documento SET estado = 'ANULADO' WHERE id = ?", (documento_id,))
+        auditar(con, "anular", "documento", documento_id, d["numero"], usuario)
+        con.commit()
+    except asientos.ErrorAsiento as e:
+        con.rollback()
+        raise ErrorCartera(f"No se pudo anular el asiento asociado: {e}") from e
+    except Exception:
+        con.rollback()
+        raise
 
 
 def detalle(con: sqlite3.Connection, documento_id: int) -> dict:

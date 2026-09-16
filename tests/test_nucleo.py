@@ -25,6 +25,27 @@ def test_asiento_descuadrado_falla(con):
         ])
 
 
+def test_asiento_no_queda_descuadrado_por_redondeo_de_linea(con):
+    # dos líneas de 1.005 al debe (redondean a 1.0 cada una = 2.0) vs una
+    # línea de 2.01 al haber: la SUMA cruda cuadra (2.01 == 2.01) pero el
+    # valor que de verdad se graba por línea, redondeado, no — antes esto
+    # pasaba la validación y dejaba un asiento descuadrado en la base
+    with pytest.raises(ErrorAsiento):
+        asientos.registrar(con, "2026-01-02", "redondeo", [
+            Linea("5720", debe=1.005), Linea("5720", debe=1.005), Linea("1000", haber=2.01),
+        ])
+
+
+def test_importe_negativo_rechazado(con):
+    # dos importes negativos "cuadran" matemáticamente (-100 == -100) y
+    # pasaban todas las validaciones en Python, reventando recién en el
+    # INSERT con una excepción cruda de la base (500 no controlado en la API)
+    with pytest.raises(ErrorAsiento):
+        asientos.registrar(con, "2026-01-02", "negativo", [
+            Linea("5720", debe=-100), Linea("1000", haber=-100),
+        ])
+
+
 def test_cuenta_grupo_rechazada(con):
     with pytest.raises(ErrorAsiento):
         asientos.registrar(con, "2026-01-02", "x", [
@@ -63,6 +84,19 @@ def test_estado_resultados_y_balance(con):
     bg = reportes.balance_general(con)
     assert bg["cuadra"]
     assert bg["total_activo"] == 10700
+
+
+def test_abrir_ejercicio_respeta_commit_false(con):
+    # antes, abrir_ejercicio=True hacía commit() de una SIN IMPORTAR el
+    # commit=False del caller — confirmaba de paso todo lo que ya estuviera
+    # pendiente en la conexión, rompiendo la atomicidad de facturas/notas en
+    # la primera del año (el propio caso de uso real de este flag)
+    assert con.execute("SELECT 1 FROM ejercicio WHERE anio = 2031").fetchone() is None
+    asientos.registrar(con, "2031-03-10", "primer asiento del año", [
+        Linea("5720", debe=1000), Linea("1000", haber=1000)],
+        abrir_ejercicio=True, commit=False)
+    con.rollback()
+    assert con.execute("SELECT 1 FROM ejercicio WHERE anio = 2031").fetchone() is None
 
 
 def test_anulacion_genera_inverso(con):

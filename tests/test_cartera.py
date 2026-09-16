@@ -51,6 +51,31 @@ def test_numero_duplicado_rechazado(con):
         cartera.registrar_documento(con, cid, "F1", "2026-02-01", 200.0)
 
 
+def test_numero_duplicado_no_deja_asiento_huerfano(con):
+    # antes, _asiento_factura() comiteaba el asiento de una (ignoraba el
+    # commit=False implícito de la transacción); si el INSERT INTO documento
+    # fallaba después (numero duplicado), el asiento ya generado quedaba
+    # comiteado y huérfano en el mayor
+    cid = terceros.crear(con, "CLIENTE", "Cliente A")
+    cartera.registrar_documento(con, cid, "F1", "2026-01-01", 1210.0, iva=210.0)
+    antes = con.execute("SELECT COUNT(*) FROM asiento").fetchone()[0]
+    with pytest.raises(ErrorCartera):
+        cartera.registrar_documento(con, cid, "F1", "2026-02-01", 2420.0, iva=420.0)
+    despues = con.execute("SELECT COUNT(*) FROM asiento").fetchone()[0]
+    assert despues == antes
+
+
+def test_aplicar_con_retencion_sin_asiento_falla(con):
+    # una retención sin generar_asiento ni asiento_id propio quedaba con
+    # asiento_id=NULL: el Formulario 120/libro de retenciones la contaba
+    # pero el mayor contable nunca reflejaba el pasivo/crédito
+    pid = terceros.crear(con, "PROVEEDOR", "Prov B")
+    did = cartera.registrar_documento(con, pid, "C1", "2026-01-10", 1_000_000.0)
+    with pytest.raises(ErrorCartera):
+        cartera.aplicar(con, did, 1_000_000.0, "2026-01-20", generar_asiento=False,
+                        retencion_iva=100_000.0)
+
+
 def test_no_anular_con_aplicaciones(con):
     cid = terceros.crear(con, "CLIENTE", "Cliente A")
     did = cartera.registrar_documento(con, cid, "F1", "2026-01-01", 100.0)

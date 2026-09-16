@@ -104,6 +104,18 @@ def test_admin_cambia_clave_de_otro(con):
     assert seguridad.login(con, "beto", "clave-nueva-2")["token"]
 
 
+def test_cambiar_clave_revoca_sesiones_activas(con):
+    # antes, resetear la contraseña de una cuenta comprometida como medida de
+    # contención no era efectivo de inmediato: el token ya emitido seguía
+    # sirviendo hasta las 8 horas de expiración
+    uid = seguridad.crear_usuario(con, "beto", "Beto", "clave-vieja-1", rol="AUDITOR")
+    tok = seguridad.login(con, "beto", "clave-vieja-1")["token"]
+    seguridad.usuario_de_token(con, tok)   # todavía válido
+    seguridad.cambiar_clave(con, uid, "clave-nueva-2", actor="admin")
+    with pytest.raises(seguridad.ErrorSeguridad):
+        seguridad.usuario_de_token(con, tok)
+
+
 # ---------------- MFA (TOTP) ----------------
 def _codigo_valido(secreto):
     import pyotp

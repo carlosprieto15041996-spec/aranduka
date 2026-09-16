@@ -77,49 +77,59 @@ def registrar(con, sentido: str, tercero_id: int, fecha: str, *,
     if ret_iva <= 0 and ret_renta <= 0:
         raise ErrorRetencion("La retención no tiene importe")
 
-    asiento_auto = 0
-    if asiento_id is None and generar_asiento:
-        asiento_auto = 1
-        cta_tercero = t["cuenta"] or ("4300" if t["tipo"] == "CLIENTE" else "4000")
-        total = round(ret_iva + ret_renta, config.decimales(con))
-        if sentido == "PRACTICADA":
-            lineas = [Linea(cta_tercero, debe=total)]
-            if ret_iva > 0:
-                lineas.append(Linea(CTA_RET_IVA_PAGAR, haber=ret_iva))
-            if ret_renta > 0:
-                lineas.append(Linea(CTA_RET_RENTA_PAGAR, haber=ret_renta))
-            concepto = f"Retención practicada a {t['nombre']}"
-        else:
-            lineas = []
-            if ret_iva > 0:
-                lineas.append(Linea(CTA_RET_IVA_SUFRIDA, debe=ret_iva))
-            if ret_renta > 0:
-                lineas.append(Linea(CTA_RET_RENTA_SUFRIDA, debe=ret_renta))
-            lineas.append(Linea(cta_tercero, haber=total))
-            concepto = f"Retención sufrida de {t['nombre']}"
-        asiento_id = _asiento(con, fecha, concepto, lineas,
-                              referencia=numero or "RET", usuario=usuario, commit=commit)
+    # el asiento (si se genera) y las filas `retencion` entran juntos en UNA
+    # transacción: antes, con el commit=True default, `_asiento(...,
+    # commit=commit)` comiteaba el asiento YA, y si el INSERT INTO retencion
+    # de abajo fallaba después, quedaba un asiento comiteado y huérfano —
+    # ninguna fila `retencion` lo referencia.
+    try:
+        asiento_auto = 0
+        if asiento_id is None and generar_asiento:
+            asiento_auto = 1
+            cta_tercero = t["cuenta"] or ("4300" if t["tipo"] == "CLIENTE" else "4000")
+            total = round(ret_iva + ret_renta, config.decimales(con))
+            if sentido == "PRACTICADA":
+                lineas = [Linea(cta_tercero, debe=total)]
+                if ret_iva > 0:
+                    lineas.append(Linea(CTA_RET_IVA_PAGAR, haber=ret_iva))
+                if ret_renta > 0:
+                    lineas.append(Linea(CTA_RET_RENTA_PAGAR, haber=ret_renta))
+                concepto = f"Retención practicada a {t['nombre']}"
+            else:
+                lineas = []
+                if ret_iva > 0:
+                    lineas.append(Linea(CTA_RET_IVA_SUFRIDA, debe=ret_iva))
+                if ret_renta > 0:
+                    lineas.append(Linea(CTA_RET_RENTA_SUFRIDA, debe=ret_renta))
+                lineas.append(Linea(cta_tercero, haber=total))
+                concepto = f"Retención sufrida de {t['nombre']}"
+            asiento_id = _asiento(con, fecha, concepto, lineas,
+                                  referencia=numero or "RET", usuario=usuario, commit=False)
 
-    _tc = tasas(con)
-    tv = _tc["iva"] if tasa_iva is None else tasa_iva
-    tr = _tc["renta"] if tasa_renta is None else tasa_renta
-    ids = []
-    for tipo, importe, tasa in (("IVA", ret_iva, tv), ("RENTA", ret_renta, tr)):
-        if importe <= 0:
-            continue
-        base_tipo = round(importe / tasa, config.decimales(con)) if tasa else (base or importe)
-        cur = con.execute(
-            "INSERT INTO retencion (sentido, tipo, tercero_id, factura_id, documento_id, "
-            "aplicacion_id, fecha, numero, timbrado, base, tasa, importe, asiento_id, asiento_auto) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (sentido, tipo, tercero_id, factura_id, documento_id, aplicacion_id, fecha,
-             numero, timbrado, base_tipo, tasa, importe, asiento_id, asiento_auto),
-        )
-        ids.append(cur.lastrowid)
-        auditar(con, "registrar", "retencion", cur.lastrowid,
-                f"{sentido} {tipo} {importe} tercero={tercero_id}", usuario)
-    if commit:
-        con.commit()
+        _tc = tasas(con)
+        tv = _tc["iva"] if tasa_iva is None else tasa_iva
+        tr = _tc["renta"] if tasa_renta is None else tasa_renta
+        ids = []
+        for tipo, importe, tasa in (("IVA", ret_iva, tv), ("RENTA", ret_renta, tr)):
+            if importe <= 0:
+                continue
+            base_tipo = round(importe / tasa, config.decimales(con)) if tasa else (base or importe)
+            cur = con.execute(
+                "INSERT INTO retencion (sentido, tipo, tercero_id, factura_id, documento_id, "
+                "aplicacion_id, fecha, numero, timbrado, base, tasa, importe, asiento_id, asiento_auto) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (sentido, tipo, tercero_id, factura_id, documento_id, aplicacion_id, fecha,
+                 numero, timbrado, base_tipo, tasa, importe, asiento_id, asiento_auto),
+            )
+            ids.append(cur.lastrowid)
+            auditar(con, "registrar", "retencion", cur.lastrowid,
+                    f"{sentido} {tipo} {importe} tercero={tercero_id}", usuario)
+        if commit:
+            con.commit()
+    except Exception:
+        if commit:
+            con.rollback()
+        raise
     return ids
 
 
@@ -155,16 +165,28 @@ def anular(con, retencion_id: int, fecha: str | None = None, usuario: str = "sis
     otras = con.execute(
         "SELECT COUNT(*) FROM retencion WHERE asiento_id = ? AND id != ? AND estado = 'REGISTRADA'",
         (r["asiento_id"], retencion_id)).fetchone()[0]
-    if r["asiento_auto"] and r["asiento_id"] and not otras:
-        try:
+    # revertir el asiento y marcar la retención ANULADA entran juntos en UNA
+    # transacción: antes, con el commit=True default, asientos.anular(...,
+    # commit=commit) comiteaba la reversión ACÁ MISMO — si algo fallaba
+    # después (p. ej. auditar()), la retención quedaba REGISTRADA con su
+    # asiento ya revertido, y un segundo intento de anularla chocaba con
+    # "el asiento ya está anulado" sin ninguna forma de destrabarla
+    try:
+        if r["asiento_auto"] and r["asiento_id"] and not otras:
             asientos.anular(con, r["asiento_id"], fecha or date.today().isoformat(),
-                            usuario=usuario, commit=commit)
-        except asientos.ErrorAsiento as e:
-            raise ErrorRetencion(f"No se pudo anular el asiento: {e}") from e
-    con.execute("UPDATE retencion SET estado = 'ANULADA' WHERE id = ?", (retencion_id,))
-    auditar(con, "anular", "retencion", retencion_id, r["numero"] or "", usuario)
-    if commit:
-        con.commit()
+                            usuario=usuario, commit=False)
+        con.execute("UPDATE retencion SET estado = 'ANULADA' WHERE id = ?", (retencion_id,))
+        auditar(con, "anular", "retencion", retencion_id, r["numero"] or "", usuario)
+        if commit:
+            con.commit()
+    except asientos.ErrorAsiento as e:
+        if commit:
+            con.rollback()
+        raise ErrorRetencion(f"No se pudo anular el asiento: {e}") from e
+    except Exception:
+        if commit:
+            con.rollback()
+        raise
 
 
 def libro(con, periodo: str, sentido: str) -> dict:
@@ -198,10 +220,25 @@ def numerar(con, retencion_ids: list[int], usuario: str = "sistema") -> str:
     est = config.get(con, "ret_establecimiento", "001")
     punto = config.get(con, "ret_punto", "001")
     timb = config.get(con, "ret_timbrado", "") or config.get(con, "fe_timbrado", "")
-    numero = _next_numero_ret(con, est, punto)
     q = ",".join("?" for _ in retencion_ids)
-    con.execute(f"UPDATE retencion SET numero=?, timbrado=? WHERE id IN ({q})",
-                [numero, timb, *retencion_ids])
+    # bajo concurrencia (dos usuarios/pestañas numerando casi al mismo tiempo)
+    # dos transacciones pueden calcular el mismo "próximo número" antes de
+    # que cualquiera confirme — el índice único de `retencion.numero`
+    # (esquema.sql) hace que la que pierde la carrera falle en vez de emitir
+    # un comprobante legal duplicado; acá se reintenta con el siguiente
+    # número en vez de propagarle a quien llama una excepción cruda de la base
+    for intento in range(5):
+        numero = _next_numero_ret(con, est, punto)
+        try:
+            con.execute(f"UPDATE retencion SET numero=?, timbrado=? WHERE id IN ({q})",
+                        [numero, timb, *retencion_ids])
+            break
+        except sqlite3.IntegrityError:
+            con.rollback()
+            if intento == 4:
+                raise ErrorRetencion(
+                    "No se pudo asignar un número de comprobante único tras varios "
+                    "intentos (numeración simultánea) — reintentá de nuevo")
     auditar(con, "numerar", "retencion", numero, str(retencion_ids), usuario)
     con.commit()
     return numero

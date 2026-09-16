@@ -67,6 +67,35 @@ def test_liquidacion_renuncia_sin_indemnizacion(con):
     assert "Vacaciones proporcionales no gozadas" in conceptos
 
 
+def test_aguinaldo_proporcional_respeta_fecha_de_ingreso(con):
+    # antes se contaba siempre desde el 1/1 del año de egreso, sin comparar
+    # con la fecha de ingreso: un empleado que entra y sale el mismo año
+    # cobraba como si hubiera trabajado desde enero
+    e = nomina.crear_empleado(con, "Nuevo", 3_000_000, fecha_ingreso="2026-11-01")
+    lid = liquidaciones.calcular_liquidacion(con, e, "2026-12-20", "RENUNCIA")
+    conceptos = liquidaciones.recibo_liquidacion(con, lid)["conceptos"]
+    # ~1,633 meses (1/11 a 20/12) de aguinaldo, NO ~11,633 meses desde enero
+    esperado = round(3_000_000 * ((1 + 19 / 30) / 12))
+    assert conceptos["Aguinaldo proporcional"]["importe"] == esperado
+    assert conceptos["Aguinaldo proporcional"]["importe"] < 1_000_000
+
+
+def test_liquidacion_no_explota_con_egreso_29_febrero(con):
+    e = nomina.crear_empleado(con, "Bisiesto", 3_000_000, fecha_ingreso="2020-01-01")
+    lid = liquidaciones.calcular_liquidacion(con, e, "2024-02-29", "RENUNCIA")
+    assert lid  # no debe lanzar ValueError al construir "un año antes" de 29/feb
+
+
+def test_vacaciones_exige_un_anio_de_antiguedad(con):
+    # Ley del Trabajo art. 218: sin un año cumplido no hay vacaciones anuales
+    e = nomina.crear_empleado(con, "Nuevo", 3_000_000, fecha_ingreso="2026-01-01")
+    with pytest.raises(ErrorLiquidacion):
+        liquidaciones.registrar_vacaciones(con, e, "2026-02-01", "2026-02-05", "2026-01-31")
+    # pasando `dias` explícito (p. ej. un convenio particular) sí se puede
+    vid = liquidaciones.registrar_vacaciones(con, e, "2026-02-01", "2026-02-02", "2026-01-31", dias=2)
+    assert con.execute("SELECT dias FROM vacaciones WHERE id=?", (vid,)).fetchone()["dias"] == 2
+
+
 def test_no_recontabilizar_liquidacion(con):
     e = nomina.crear_empleado(con, "Eva", 3_000_000, fecha_ingreso="2023-01-01")
     lid = liquidaciones.calcular_liquidacion(con, e, "2026-05-31", "MUTUO")

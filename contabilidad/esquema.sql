@@ -133,6 +133,10 @@ CREATE TABLE IF NOT EXISTS retencion (
 );
 CREATE INDEX IF NOT EXISTS ix_retencion_fecha ON retencion(fecha);
 CREATE INDEX IF NOT EXISTS ix_retencion_tercero ON retencion(tercero_id);
+-- sin esto, dos numeraciones casi simultáneas (dos usuarios, dos pestañas)
+-- pueden calcular el mismo "próximo número" antes de que cualquiera
+-- confirme y emitir el mismo comprobante de retención dos veces
+CREATE UNIQUE INDEX IF NOT EXISTS ix_retencion_numero ON retencion(numero) WHERE numero IS NOT NULL;
 
 -- Familiares a cargo del contribuyente (para la DDJJ informativa del IRP).
 CREATE TABLE IF NOT EXISTS familiar_cargo (
