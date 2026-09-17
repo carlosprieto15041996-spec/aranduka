@@ -377,11 +377,16 @@ def crear_base_empresa(slug: str) -> None:
         if existe:
             # Sobra de un borrado anterior que no pudo completarse: una empresa
             # nueva SIEMPRE arranca vacía, así que la tiramos y la rehacemos.
+            # Si el DROP falla, NO hay que seguir como si la base ya estuviera
+            # lista: eso sembraría la empresa nueva encima de datos de OTRO
+            # tenant que hayan quedado en esa base residual.
             try:
                 admin.execute(f'DROP DATABASE IF EXISTS "{nombre}" WITH (FORCE)')
                 existe = None
-            except Exception:
-                pass
+            except Exception as e:
+                raise RuntimeError(
+                    f"No se pudo eliminar la base residual '{nombre}' antes de "
+                    f"recrearla: {e}") from e
         if not existe:
             admin.execute(f'CREATE DATABASE "{nombre}"')
     finally:
@@ -459,6 +464,7 @@ _MIGRACIONES = [
     ("factura_item", "afectacion_iva", "TEXT"),
     ("nota_item", "afectacion_iva", "TEXT"),
     ("tercero", "es_exterior", "INTEGER NOT NULL DEFAULT 0"),
+    ("honorario", "monto_cobrado", "REAL"),
 ]
 
 
@@ -469,16 +475,19 @@ _MIGRACIONES = [
 # que fácilmente superan sus ~6-7 cifras significativas).
 _TIPOS_PG = {"REAL": "DOUBLE PRECISION"}
 
-# (tabla, nombre de constraint, condición) que esquema.sql declara inline en una
-# tabla nueva pero que una migración por ALTER TABLE ADD COLUMN no reproduce: sin
-# esto, una base migrada queda sin la validación que sí tiene una base creada de cero.
+# (tabla, nombre de constraint, condición, columna) que esquema.sql declara
+# inline en una tabla nueva pero que una migración por ALTER TABLE ADD COLUMN
+# no reproduce: sin esto, una base migrada queda sin la validación que sí
+# tiene una base creada de cero. `columna` es la columna que valida la
+# condición (se usa para construir el trigger equivalente en SQLite, más
+# abajo, que no soporta agregar un CHECK a una tabla ya existente).
 _CHECKS_PG = [
     ("factura", "chk_factura_subtipo",
-     "subtipo IN ('LOCAL','IMPORTACION','SERVICIO_EXTERIOR')"),
+     "subtipo IN ('LOCAL','IMPORTACION','SERVICIO_EXTERIOR')", "subtipo"),
     ("factura_item", "chk_factura_item_afectacion",
-     "afectacion_iva IS NULL OR afectacion_iva IN ('GRAVADA','EXENTA','EXPORTACION')"),
+     "afectacion_iva IS NULL OR afectacion_iva IN ('GRAVADA','EXENTA','EXPORTACION')", "afectacion_iva"),
     ("nota_item", "chk_nota_item_afectacion",
-     "afectacion_iva IS NULL OR afectacion_iva IN ('GRAVADA','EXENTA','EXPORTACION')"),
+     "afectacion_iva IS NULL OR afectacion_iva IN ('GRAVADA','EXENTA','EXPORTACION')", "afectacion_iva"),
 ]
 
 
@@ -504,7 +513,7 @@ def _migrar(con) -> None:
                     con.commit()
                 except Exception:
                     con.rollback()
-        for tabla, nombre, condicion in _CHECKS_PG:
+        for tabla, nombre, condicion, _columna in _CHECKS_PG:
             try:
                 con.execute(f"ALTER TABLE {tabla} ADD CONSTRAINT {nombre} CHECK ({condicion})")
                 con.commit()
@@ -518,6 +527,25 @@ def _migrar(con) -> None:
             continue
         if cols and columna not in cols:
             con.execute(f"ALTER TABLE {tabla} ADD COLUMN {columna} {definicion}")
+    # SQLite no soporta agregar un CHECK a una tabla ya existente (haría falta
+    # recrearla): se reproduce la misma validación con un trigger, que sí se
+    # puede agregar sin tocar la tabla ni sus datos. Sin esto, una base SQLite
+    # migrada (a diferencia de una creada de cero, o de Postgres vía
+    # ALTER TABLE ADD CONSTRAINT arriba) aceptaba valores que el esquema
+    # rechaza en cualquier otro caso.
+    for tabla, nombre, condicion, columna in _CHECKS_PG:
+        try:
+            cols = {r["name"] for r in con.execute(f"PRAGMA table_info({tabla})")}
+        except Exception:
+            continue
+        if not cols or columna not in cols:
+            continue
+        condicion_new = re.sub(rf"\b{columna}\b", f"NEW.{columna}", condicion)
+        for evento in ("INSERT", "UPDATE"):
+            con.execute(
+                f"CREATE TRIGGER IF NOT EXISTS trg_{nombre}_{evento.lower()} "
+                f"BEFORE {evento} ON {tabla} WHEN NOT ({condicion_new}) "
+                f"BEGIN SELECT RAISE(ABORT, '{nombre}'); END")
 
 
 _INICIALIZADAS: set[str] = set()
@@ -573,12 +601,27 @@ def auditar(con, accion: str, entidad: str,
         usuario = USUARIO_ACTUAL.get()
     ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
     eid = str(entidad_id) if entidad_id is not None else None
-    prev = con.execute("SELECT hash FROM auditoria ORDER BY id DESC LIMIT 1").fetchone()
-    hash_anterior = (prev[0] if prev else "") or ""
-    payload = "|".join([ts, usuario, accion, entidad, eid or "", detalle or "", hash_anterior])
-    h = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-    con.execute(
-        "INSERT INTO auditoria (ts, usuario, accion, entidad, entidad_id, detalle, "
-        "hash_anterior, hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (ts, usuario, accion, entidad, eid, detalle, hash_anterior, h),
-    )
+    # el SELECT del último hash + el INSERT que lo encadena no son atómicos:
+    # dos transacciones concurrentes pueden leer el mismo "último hash" antes
+    # de que cualquiera confirme, y las dos encadenarían su fila al mismo
+    # padre. `id` es autoincremental y se asigna en el INSERT (no en el
+    # commit), así que si nuestra fila NO quedó justo después de la que
+    # leímos, alguien más se coló en el medio: deshacemos y reintentamos con
+    # el hash actualizado en vez de dejar la cadena bifurcada.
+    for _intento in range(5):
+        prev = con.execute("SELECT id, hash FROM auditoria ORDER BY id DESC LIMIT 1").fetchone()
+        prev_id = prev[0] if prev else None
+        hash_anterior = (prev[1] if prev else "") or ""
+        payload = "|".join([ts, usuario, accion, entidad, eid or "", detalle or "", hash_anterior])
+        h = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        cur = con.execute(
+            "INSERT INTO auditoria (ts, usuario, accion, entidad, entidad_id, detalle, "
+            "hash_anterior, hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (ts, usuario, accion, entidad, eid, detalle, hash_anterior, h),
+        )
+        nuevo_id = cur.lastrowid
+        if nuevo_id == (prev_id or 0) + 1:
+            return
+        con.execute("DELETE FROM auditoria WHERE id = ?", (nuevo_id,))
+    raise RuntimeError(
+        "No se pudo encadenar el registro de auditoría tras varios intentos (alta concurrencia)")

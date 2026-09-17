@@ -24,8 +24,10 @@ def resumen(con: sqlite3.Connection, hasta: str | None = None) -> dict:
         {"cuenta": r["codigo"], "nombre": r["nombre"], "saldo": _redondear(con, r["s"])}
         for r in con.execute(
             "SELECT c.codigo, c.nombre, COALESCE(SUM(m.debe - m.haber), 0) AS s "
-            "FROM cuenta c LEFT JOIN movimiento m ON m.cuenta = c.codigo "
-            "LEFT JOIN asiento a ON a.id = m.asiento_id AND a.anulado = 0 AND a.fecha <= ? "
+            "FROM cuenta c LEFT JOIN ("
+            "  SELECT m.cuenta AS cuenta, m.debe AS debe, m.haber AS haber FROM movimiento m "
+            "  JOIN asiento a ON a.id = m.asiento_id AND a.anulado = 0 AND a.fecha <= ?"
+            ") m ON m.cuenta = c.codigo "
             "WHERE c.codigo LIKE '57%' AND c.imputable = 1 "
             "GROUP BY c.codigo, c.nombre ORDER BY c.codigo", (tope,),
         )

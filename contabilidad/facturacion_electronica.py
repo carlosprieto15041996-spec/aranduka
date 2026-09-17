@@ -94,7 +94,7 @@ def _xml(emisor, de: dict, items: list[dict]) -> str:
     tasas = {}
     for it in items:
         tasas.setdefault(it["iva"], {"gravado": 0.0, "iva": 0.0})
-    total_general = sum(it["cantidad"] * it["precio_unitario"] for it in items)
+    total_general = 0.0
     total_iva = 0.0
     filas_items = []
     for it in items:
@@ -102,6 +102,7 @@ def _xml(emisor, de: dict, items: list[dict]) -> str:
         tasa = it["iva"]
         # IVA incluido en el precio (criterio habitual en PY)
         iva_monto = round(bruto - bruto / (1 + tasa), 2) if tasa else 0.0
+        total_general += bruto
         total_iva += iva_monto
         filas_items.append(
             f"    <gCamItem><dCodInt>{e(it.get('codigo','') )}</dCodInt>"
@@ -143,14 +144,14 @@ def _xml(emisor, de: dict, items: list[dict]) -> str:
 def emitir(con: sqlite3.Connection, *, items: list[dict], tipo_de: str = "01",
           fecha_emision: str | None = None, ruc_receptor: str | None = None,
           nombre_receptor: str | None = None, cartera_documento_id: int | None = None,
-          codigo_seguridad: str | None = None, usuario: str = "sistema") -> int:
+          codigo_seguridad: str | None = None, usuario: str = "sistema",
+          commit: bool = True) -> int:
     if tipo_de not in TIPOS_DE:
         raise ErrorFE(f"Tipo de documento electrónico inválido: {tipo_de}")
     if not items:
         raise ErrorFE("El documento electrónico necesita al menos un ítem")
     emisor = emisor_config(con)
     est, punto = emisor["fe_establecimiento"], emisor["fe_punto"]
-    numero = proximo_numero(con, tipo_de, est, punto)
     fecha_emision = fecha_emision or date.today().isoformat()
     codigo_seguridad = codigo_seguridad or f"{secrets.randbelow(10**9):09d}"
 
@@ -160,28 +161,41 @@ def emitir(con: sqlite3.Connection, *, items: list[dict], tipo_de: str = "01",
         it["cantidad"] = float(it["cantidad"])
         it["precio_unitario"] = float(it["precio_unitario"])
 
-    cdc = generar_cdc(tipo_de, emisor["fe_ruc"], emisor["fe_dv"], est, punto, numero,
-                      emisor["fe_tipo_contribuyente"], fecha_emision,
-                      emisor["fe_tipo_emision"], codigo_seguridad)
-    total = round(sum(it["cantidad"] * it["precio_unitario"] for it in items), 2)
-    de = {"tipo_de": tipo_de, "establecimiento": est, "punto": punto, "numero": numero,
-          "timbrado": emisor["fe_timbrado"], "fecha_emision": fecha_emision,
-          "ruc_receptor": ruc_receptor, "nombre_receptor": nombre_receptor,
-          "cdc": cdc, "codigo_seguridad": codigo_seguridad}
-    xml = _xml(emisor, de, items)
+    total = round(sum(round(it["cantidad"] * it["precio_unitario"], 2) for it in items), 2)
 
-    try:
-        cur = con.execute(
-            "INSERT INTO documento_electronico (tipo_de, cartera_documento_id, establecimiento, "
-            "punto, numero, timbrado, fecha_emision, ruc_receptor, nombre_receptor, total, "
-            "codigo_seguridad, cdc, xml) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (tipo_de, cartera_documento_id, est, punto, numero, emisor["fe_timbrado"],
-             fecha_emision, ruc_receptor, nombre_receptor, total, codigo_seguridad, cdc, xml),
-        )
-    except sqlite3.IntegrityError as ex:
-        raise ErrorFE(f"No se pudo registrar el DE: {ex}") from ex
+    # bajo concurrencia (dos DE emitiéndose casi al mismo tiempo) dos
+    # transacciones pueden calcular el mismo "próximo número" antes de que
+    # cualquiera confirme; el índice único ix_de_numero hace que la que
+    # pierde la carrera falle en el INSERT en vez de emitir un DE duplicado
+    # -- acá se reintenta con el siguiente número en vez de propagarle a
+    # quien llama una excepción cruda de la base.
+    for intento in range(5):
+        numero = proximo_numero(con, tipo_de, est, punto)
+        cdc = generar_cdc(tipo_de, emisor["fe_ruc"], emisor["fe_dv"], est, punto, numero,
+                          emisor["fe_tipo_contribuyente"], fecha_emision,
+                          emisor["fe_tipo_emision"], codigo_seguridad)
+        de = {"tipo_de": tipo_de, "establecimiento": est, "punto": punto, "numero": numero,
+              "timbrado": emisor["fe_timbrado"], "fecha_emision": fecha_emision,
+              "ruc_receptor": ruc_receptor, "nombre_receptor": nombre_receptor,
+              "cdc": cdc, "codigo_seguridad": codigo_seguridad}
+        xml = _xml(emisor, de, items)
+        try:
+            cur = con.execute(
+                "INSERT INTO documento_electronico (tipo_de, cartera_documento_id, establecimiento, "
+                "punto, numero, timbrado, fecha_emision, ruc_receptor, nombre_receptor, total, "
+                "codigo_seguridad, cdc, xml) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (tipo_de, cartera_documento_id, est, punto, numero, emisor["fe_timbrado"],
+                 fecha_emision, ruc_receptor, nombre_receptor, total, codigo_seguridad, cdc, xml),
+            )
+            break
+        except sqlite3.IntegrityError as ex:
+            con.rollback()
+            if intento == 4:
+                raise ErrorFE(
+                    f"No se pudo emitir el DE tras varios intentos (numeración simultánea): {ex}") from ex
     auditar(con, "emitir", "documento_electronico", cur.lastrowid, cdc, usuario)
-    con.commit()
+    if commit:
+        con.commit()
     return cur.lastrowid
 
 
@@ -275,7 +289,7 @@ class TransmisorSIFEN(Transmisor):
 
 
 def transmitir(con: sqlite3.Connection, de_id: int, transmisor: Transmisor | None = None,
-               usuario: str = "sistema") -> dict:
+               usuario: str = "sistema", commit: bool = True) -> dict:
     de = con.execute("SELECT * FROM documento_electronico WHERE id = ?", (de_id,)).fetchone()
     if de is None:
         raise ErrorFE(f"DE {de_id} no existe")
@@ -287,7 +301,8 @@ def transmitir(con: sqlite3.Connection, de_id: int, transmisor: Transmisor | Non
     con.execute("UPDATE documento_electronico SET estado = ?, respuesta = ? WHERE id = ?",
                 (estado, json.dumps(resp, ensure_ascii=False), de_id))
     auditar(con, "transmitir", "documento_electronico", de_id, estado, usuario)
-    con.commit()
+    if commit:
+        con.commit()
     return {"de_id": de_id, "estado": estado, "respuesta": resp}
 
 

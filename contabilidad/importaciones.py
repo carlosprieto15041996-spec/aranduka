@@ -39,7 +39,17 @@ def registrar_despacho(con: sqlite3.Connection, tercero_id: int, numero_di: str,
         raise ErrorImportacion(
             f"El IVA pagado ({iva_pagado}) no coincide con base_imponible_iva×tasa "
             f"({esperado}, tolerancia {tolerancia}); revisá los datos del despacho")
-    bruto = round(base_imponible_iva + iva_pagado, dec)
+    # bruto se arma desde base_imponible_iva × (1+tasa), NO desde
+    # base_imponible_iva + iva_pagado: fact.registrar() vuelve a partir este
+    # bruto en base/IVA dividiendo por (1+tasa) (factura con IVA incluido), y
+    # si iva_pagado difiere del IVA teórico dentro de la tolerancia ya validada
+    # arriba (redondeo de Aduana), partir la suma literal introduce un segundo
+    # desvío no controlado entre lo asentado y base_imponible_iva/iva_pagado
+    # declarados. Con el bruto teórico, la partición reproduce esos valores
+    # exactamente; la mínima diferencia de redondeo queda donde el propio
+    # docstring del módulo dice que debe quedar: como margen de tolerancia ya
+    # aceptado, no como un importe a asentar aparte.
+    bruto = round(base_imponible_iva * (1 + iva_tasa), dec)
     item = fact.Item(descripcion=f"Importación — Despacho {numero_di}",
                      precio_unitario=bruto, cantidad=1, iva_tasa=iva_tasa)
     try:

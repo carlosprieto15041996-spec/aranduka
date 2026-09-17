@@ -68,8 +68,22 @@ def _fecha(txt: str) -> str:
     raise ErrorBanco(f"Fecha no reconocida: {txt!r}")
 
 
-def _hash(fecha: str, importe: float, concepto: str, referencia: str | None) -> str:
+def _hash(fecha: str, importe: float, concepto: str, referencia: str | None,
+          ocurrencia: int = 0) -> str:
+    # `ocurrencia` distingue dos líneas REALES y distintas del extracto que
+    # comparten fecha+importe+concepto+referencia (p. ej. dos comisiones
+    # idénticas el mismo día): sin esto, la segunda choca con la primera en el
+    # índice único y se descarta en silencio como si fuera un reimport.
+    # ocurrencia=0 (la primera vez que aparece esa combinación en el import
+    # actual) NO suma sufijo: el hash es idéntico al que ya se calculaba antes
+    # de este fix, así que sigue coincidiendo con los movimientos ya
+    # guardados en la base y el reimport del mismo archivo se sigue
+    # detectando como duplicado. Solo la 2ª, 3ª... aparición de esa misma
+    # combinación DENTRO del mismo import agrega el sufijo, para no chocar
+    # con la primera.
     base = f"{fecha}|{importe:.2f}|{concepto.strip().lower()}|{(referencia or '').strip().lower()}"
+    if ocurrencia:
+        base += f"|{ocurrencia}"
     return hashlib.sha1(base.encode("utf-8")).hexdigest()
 
 
@@ -86,6 +100,7 @@ def importar_extracto_csv(con: sqlite3.Connection, cuenta_bancaria_id: int, ruta
     """
     _cuenta_bancaria(con, cuenta_bancaria_id)
     importados = duplicados = total = 0
+    vistos: dict[tuple, int] = {}
     with open(ruta, encoding="utf-8-sig", newline="") as f:
         lector = csv.DictReader(f, delimiter=delimiter)
         campos = {c.lower(): c for c in (lector.fieldnames or [])}
@@ -106,7 +121,10 @@ def importar_extracto_csv(con: sqlite3.Connection, cuenta_bancaria_id: int, ruta
             referencia = (fila.get(col(col_referencia)) or "").strip() or None
             saldo_col = col(col_saldo)
             saldo = _num(fila[saldo_col], decimal) if saldo_col and fila.get(saldo_col) else None
-            h = _hash(fecha, importe, concepto, referencia)
+            clave = (fecha, round(importe, 2), concepto.strip().lower(),
+                    (referencia or "").strip().lower())
+            ocurrencia = vistos.get(clave, 0)
+            h = _hash(fecha, importe, concepto, referencia, ocurrencia)
             try:
                 con.execute(
                     "INSERT INTO movimiento_banco "
@@ -115,6 +133,7 @@ def importar_extracto_csv(con: sqlite3.Connection, cuenta_bancaria_id: int, ruta
                     (cuenta_bancaria_id, fecha, importe, concepto, referencia, saldo, h),
                 )
                 importados += 1
+                vistos[clave] = ocurrencia + 1
             except sqlite3.IntegrityError:
                 duplicados += 1
     auditar(con, "importar", "cuenta_bancaria", cuenta_bancaria_id,

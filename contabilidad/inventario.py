@@ -84,7 +84,8 @@ def _asiento(con, p, tipo, valor, fecha, concepto, referencia, contrapartida, us
     for c in (contrapartida,):
         if tipo == "ENTRADA" and con.execute("SELECT 1 FROM cuenta WHERE codigo=?", (c,)).fetchone() is None:
             raise ErrorInventario(f"La cuenta {c} no existe")
-    return asientos.registrar(con, fecha, concepto, lineas, referencia=referencia, usuario=usuario)
+    return asientos.registrar(con, fecha, concepto, lineas, referencia=referencia, usuario=usuario,
+                              commit=False)
 
 
 def _registrar_mov(con, producto_id, fecha, tipo, cantidad_signed, coste_unit, valor_signed,
@@ -116,22 +117,29 @@ def entrada(con: sqlite3.Connection, producto_id: int, fecha: str, cantidad: flo
         raise ErrorInventario("Cantidad debe ser positiva y coste no negativo")
     _fecha(fecha)
     valor = round(cantidad * coste_unitario, 2)
-    asiento_id = None
-    if generar_asiento:
-        asiento_id = _asiento(con, p, "ENTRADA", valor, fecha,
-                              concepto or f"Entrada almacén {p['sku']}", referencia,
-                              contrapartida, usuario)
-    mov_id = _registrar_mov(con, producto_id, fecha, "ENTRADA", cantidad, coste_unitario,
-                            valor, concepto, referencia, asiento_id, generar_asiento)
-    if p["metodo"] == "FIFO":
-        con.execute(
-            "INSERT INTO lote (producto_id, fecha, cantidad_inicial, cantidad_restante, "
-            "coste_unit, movimiento_id) VALUES (?, ?, ?, ?, ?, ?)",
-            (producto_id, fecha, cantidad, cantidad, coste_unitario, mov_id),
-        )
-    _aplicar_stock(con, producto_id, cantidad, valor)
-    auditar(con, "entrada", "producto", producto_id, f"{cantidad} @ {coste_unitario}", usuario)
-    con.commit()
+    try:
+        asiento_id = None
+        if generar_asiento:
+            asiento_id = _asiento(con, p, "ENTRADA", valor, fecha,
+                                  concepto or f"Entrada almacén {p['sku']}", referencia,
+                                  contrapartida, usuario)
+        mov_id = _registrar_mov(con, producto_id, fecha, "ENTRADA", cantidad, coste_unitario,
+                                valor, concepto, referencia, asiento_id, generar_asiento)
+        if p["metodo"] == "FIFO":
+            con.execute(
+                "INSERT INTO lote (producto_id, fecha, cantidad_inicial, cantidad_restante, "
+                "coste_unit, movimiento_id) VALUES (?, ?, ?, ?, ?, ?)",
+                (producto_id, fecha, cantidad, cantidad, coste_unitario, mov_id),
+            )
+        _aplicar_stock(con, producto_id, cantidad, valor)
+        auditar(con, "entrada", "producto", producto_id, f"{cantidad} @ {coste_unitario}", usuario)
+        con.commit()
+    except asientos.ErrorAsiento as e:
+        con.rollback()
+        raise ErrorInventario(str(e)) from e
+    except Exception:
+        con.rollback()
+        raise
     return mov_id
 
 
@@ -174,20 +182,27 @@ def salida(con: sqlite3.Connection, producto_id: int, fecha: str, cantidad: floa
         raise ErrorInventario("La cantidad debe ser positiva")
     _fecha(fecha)
     cu, valor, consumos = _coste_salida(con, p, cantidad)
-    asiento_id = None
-    if generar_asiento:
-        asiento_id = _asiento(con, p, "SALIDA", valor, fecha,
-                              concepto or f"Salida almacén {p['sku']}", referencia, None, usuario)
-    mov_id = _registrar_mov(con, producto_id, fecha, "SALIDA", -cantidad, cu, -valor,
-                            concepto, referencia, asiento_id, generar_asiento)
-    for lote_id, toma, cu_lote in consumos:
-        con.execute("UPDATE lote SET cantidad_restante = ROUND(cantidad_restante - ?, 6) "
-                    "WHERE id = ?", (toma, lote_id))
-        con.execute("INSERT INTO consumo_lote (movimiento_id, lote_id, cantidad, coste_unit) "
-                    "VALUES (?, ?, ?, ?)", (mov_id, lote_id, toma, cu_lote))
-    _aplicar_stock(con, producto_id, -cantidad, -valor)
-    auditar(con, "salida", "producto", producto_id, f"{cantidad} @ {cu}", usuario)
-    con.commit()
+    try:
+        asiento_id = None
+        if generar_asiento:
+            asiento_id = _asiento(con, p, "SALIDA", valor, fecha,
+                                  concepto or f"Salida almacén {p['sku']}", referencia, None, usuario)
+        mov_id = _registrar_mov(con, producto_id, fecha, "SALIDA", -cantidad, cu, -valor,
+                                concepto, referencia, asiento_id, generar_asiento)
+        for lote_id, toma, cu_lote in consumos:
+            con.execute("UPDATE lote SET cantidad_restante = ROUND(cantidad_restante - ?, 6) "
+                        "WHERE id = ?", (toma, lote_id))
+            con.execute("INSERT INTO consumo_lote (movimiento_id, lote_id, cantidad, coste_unit) "
+                        "VALUES (?, ?, ?, ?)", (mov_id, lote_id, toma, cu_lote))
+        _aplicar_stock(con, producto_id, -cantidad, -valor)
+        auditar(con, "salida", "producto", producto_id, f"{cantidad} @ {cu}", usuario)
+        con.commit()
+    except asientos.ErrorAsiento as e:
+        con.rollback()
+        raise ErrorInventario(str(e)) from e
+    except Exception:
+        con.rollback()
+        raise
     return mov_id
 
 
@@ -208,28 +223,35 @@ def ajuste(con: sqlite3.Connection, producto_id: int, fecha: str, cantidad_conta
     else:
         cu, valor_abs, consumos = _coste_salida(con, p, -diff)
         valor = -valor_abs
-    asiento_id = None
-    if generar_asiento:
-        asiento_id = _asiento(con, p, "AJUSTE", valor, fecha,
-                              concepto or f"Ajuste inventario {p['sku']}", None, None, usuario)
-    mov_id = _registrar_mov(con, producto_id, fecha, "AJUSTE", diff, cu, valor,
-                            concepto, None, asiento_id, generar_asiento)
-    if p["metodo"] == "FIFO":
-        if diff > 0:
-            con.execute(
-                "INSERT INTO lote (producto_id, fecha, cantidad_inicial, cantidad_restante, "
-                "coste_unit, movimiento_id) VALUES (?, ?, ?, ?, ?, ?)",
-                (producto_id, fecha, diff, diff, cu, mov_id),
-            )
-        else:
-            for lote_id, toma, cu_lote in consumos:
-                con.execute("UPDATE lote SET cantidad_restante = ROUND(cantidad_restante - ?, 6) "
-                            "WHERE id = ?", (toma, lote_id))
-                con.execute("INSERT INTO consumo_lote (movimiento_id, lote_id, cantidad, coste_unit) "
-                            "VALUES (?, ?, ?, ?)", (mov_id, lote_id, toma, cu_lote))
-    _aplicar_stock(con, producto_id, diff, valor)
-    auditar(con, "ajuste", "producto", producto_id, f"{p['stock_cantidad']} -> {cantidad_contada}", usuario)
-    con.commit()
+    try:
+        asiento_id = None
+        if generar_asiento:
+            asiento_id = _asiento(con, p, "AJUSTE", valor, fecha,
+                                  concepto or f"Ajuste inventario {p['sku']}", None, None, usuario)
+        mov_id = _registrar_mov(con, producto_id, fecha, "AJUSTE", diff, cu, valor,
+                                concepto, None, asiento_id, generar_asiento)
+        if p["metodo"] == "FIFO":
+            if diff > 0:
+                con.execute(
+                    "INSERT INTO lote (producto_id, fecha, cantidad_inicial, cantidad_restante, "
+                    "coste_unit, movimiento_id) VALUES (?, ?, ?, ?, ?, ?)",
+                    (producto_id, fecha, diff, diff, cu, mov_id),
+                )
+            else:
+                for lote_id, toma, cu_lote in consumos:
+                    con.execute("UPDATE lote SET cantidad_restante = ROUND(cantidad_restante - ?, 6) "
+                                "WHERE id = ?", (toma, lote_id))
+                    con.execute("INSERT INTO consumo_lote (movimiento_id, lote_id, cantidad, coste_unit) "
+                                "VALUES (?, ?, ?, ?)", (mov_id, lote_id, toma, cu_lote))
+        _aplicar_stock(con, producto_id, diff, valor)
+        auditar(con, "ajuste", "producto", producto_id, f"{p['stock_cantidad']} -> {cantidad_contada}", usuario)
+        con.commit()
+    except asientos.ErrorAsiento as e:
+        con.rollback()
+        raise ErrorInventario(str(e)) from e
+    except Exception:
+        con.rollback()
+        raise
     return mov_id
 
 

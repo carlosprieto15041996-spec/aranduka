@@ -85,9 +85,9 @@ def plan(con: sqlite3.Connection, anio: int, tipo: str = "IRE", *,
             con.execute(
                 "INSERT INTO anticipo (tipo, anio, numero, monto, vencimiento) VALUES (?, ?, ?, ?, ?)",
                 (tipo, anio, n, monto_cuota, vtos[n - 1]))
-    con.commit()
     auditar(con, "planificar", "anticipo", f"{tipo}-{anio}",
             f"{cuotas} x {monto_cuota}", usuario)
+    con.commit()
     return listar(con, anio, tipo)
 
 

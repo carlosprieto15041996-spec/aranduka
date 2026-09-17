@@ -673,6 +673,7 @@ CREATE TABLE IF NOT EXISTS honorario (
     pagado        INTEGER NOT NULL DEFAULT 0,
     fecha_pago    TEXT,
     notas         TEXT,
+    monto_cobrado REAL,          -- neto realmente depositado (si el cliente retuvo IVA/Renta); NULL = igual a `monto`
     creado_en     TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (empresa_slug, periodo)
 );

@@ -56,7 +56,7 @@ def registrar(con_control, slug: str, periodo: str, monto: float, *,
         "INSERT INTO honorario (empresa_slug, periodo, concepto, monto, moneda, notas) "
         "VALUES (?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(empresa_slug, periodo) DO UPDATE SET monto = excluded.monto, "
-        "concepto = excluded.concepto, notas = excluded.notas",
+        "moneda = excluded.moneda, concepto = excluded.concepto, notas = excluded.notas",
         (slug, periodo, concepto, monto, moneda or "PYG", notas))
     auditar(con_control, "crear", "honorario", f"{slug}/{periodo}", f"monto={monto}", usuario)
     con_control.commit()
@@ -100,11 +100,15 @@ def marcar_emitido(con_control, hon_id: int, numero: str | None = None,
     return _fila(con_control.execute("SELECT * FROM honorario WHERE id = ?", (hon_id,)).fetchone())
 
 
-def marcar_pagado(con_control, hon_id: int, fecha: str | None = None,
-                  usuario: str = "sistema") -> dict:
+def marcar_pagado(con_control, hon_id: int, fecha: str | None = None, *,
+                  monto_cobrado: float | None = None, usuario: str = "sistema") -> dict:
+    """`monto_cobrado` es el neto realmente depositado, si el cliente retuvo
+    IVA/Renta al pagar (habitual en honorarios profesionales en Paraguay). Si
+    no se especifica, se asume que se cobró el monto facturado completo."""
     f = fecha or date.today().isoformat()
     con_control.execute(
-        "UPDATE honorario SET pagado = 1, fecha_pago = ? WHERE id = ?", (f, hon_id))
+        "UPDATE honorario SET pagado = 1, fecha_pago = ?, monto_cobrado = ? WHERE id = ?",
+        (f, monto_cobrado, hon_id))
     auditar(con_control, "cobrar", "honorario", hon_id, f, usuario)
     con_control.commit()
     return _fila(con_control.execute("SELECT * FROM honorario WHERE id = ?", (hon_id,)).fetchone())
@@ -112,10 +116,28 @@ def marcar_pagado(con_control, hon_id: int, fecha: str | None = None,
 
 def resumen(con_control, periodo: str | None = None) -> dict:
     hs = listar(con_control, periodo)
-    fact = sum(h["monto"] for h in hs)
-    cob = sum(h["monto"] for h in hs if h["pagado"])
-    return {"honorarios": len(hs), "facturado": round(fact, 2),
-            "cobrado": round(cob, 2), "pendiente": round(fact - cob, 2)}
+    monedas: dict[str, dict] = {}
+    for h in hs:
+        m = monedas.setdefault(h["moneda"], {"facturado": 0.0, "cobrado": 0.0})
+        m["facturado"] += h["monto"]
+        if h["pagado"]:
+            m["cobrado"] += h["monto_cobrado"] if h["monto_cobrado"] is not None else h["monto"]
+    principal = "PYG" if "PYG" in monedas else next(iter(monedas), "PYG")
+    v = monedas.get(principal, {"facturado": 0.0, "cobrado": 0.0})
+    out = {"honorarios": len(hs), "moneda": principal,
+           "facturado": round(v["facturado"], 2), "cobrado": round(v["cobrado"], 2),
+           "pendiente": round(v["facturado"] - v["cobrado"], 2)}
+    if len(monedas) > 1:
+        # más de una moneda entre los honorarios del período: sumarlas todas
+        # como si fueran la misma unidad da un número sin sentido económico,
+        # así que el total principal (arriba) queda acotado a `principal` y
+        # el resto se expone aparte, por moneda.
+        out["por_moneda"] = {
+            m: {"facturado": round(vv["facturado"], 2), "cobrado": round(vv["cobrado"], 2),
+                "pendiente": round(vv["facturado"] - vv["cobrado"], 2)}
+            for m, vv in monedas.items()
+        }
+    return out
 
 
 def tablero(con_control, periodo: str | None = None) -> dict:

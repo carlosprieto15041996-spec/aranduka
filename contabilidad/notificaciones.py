@@ -55,6 +55,12 @@ def enviar_avisos(con_control, *, forzar: bool = False) -> dict:
     av = estudio.avisos(con_control)
     if not forzar and not av["avisos"]:
         return {"enviado": False, "motivo": "No hay avisos que enviar", "avisos": 0}
+    if not forzar and config.get(con_control, "avisos_email_ultimo_envio") == av["hoy"]:
+        # idempotencia: nada impide que un cron duplicado o un reintento del
+        # mismo día dispare enviar_avisos() dos veces -- sin esto, el mismo
+        # resumen de vencimientos se manda dos veces el mismo día.
+        return {"enviado": False, "motivo": "Ya se envió el resumen de avisos hoy",
+                "avisos": av["total"]}
 
     texto, html = _cuerpo(av)
     destinatarios = [x.strip() for x in str(c["avisos_email_a"]).replace(";", ",").split(",") if x.strip()]
@@ -79,5 +85,7 @@ def enviar_avisos(con_control, *, forzar: bool = False) -> dict:
     except Exception as e:  # noqa: BLE001
         return {"enviado": False, "motivo": f"Error SMTP: {e}"}
 
+    config.set(con_control, "avisos_email_ultimo_envio", av["hoy"])
+    con_control.commit()
     return {"enviado": True, "a": destinatarios, "avisos": av["total"],
             "criticos": av["criticos"]}

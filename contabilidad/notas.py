@@ -138,22 +138,37 @@ def registrar(con: sqlite3.Connection, clase: str, tipo: str, tercero_id: int,
     return nota_id
 
 
+def _recalcular_documento(con, documento_id):
+    """Recalcula documento.importe/estado desde cero a partir del total de la
+    factura y de TODAS las notas activas (estado != ANULADA) que la ajustan.
+
+    Es idempotente y no depende del orden en que se registran o anulan las
+    notas -- a diferencia de aplicar un delta incremental sobre el importe ya
+    guardado, que pisa el efecto de otras notas vigentes cuando se anula una
+    de varias, o intenta guardar un importe <= 0 (viola el CHECK de la tabla)
+    cuando una nota cancela el documento por completo.
+    """
+    fac = con.execute("SELECT total FROM factura WHERE documento_id = ?", (documento_id,)).fetchone()
+    if fac is None:
+        return
+    ajuste = con.execute(
+        "SELECT COALESCE(SUM(CASE WHEN clase = 'NC' THEN -total ELSE total END), 0) AS s "
+        "FROM nota WHERE documento_id = ? AND estado != 'ANULADA'", (documento_id,)
+    ).fetchone()["s"]
+    nuevo = round(fac["total"] + ajuste, 2)
+    if nuevo <= 0.005:
+        con.execute("UPDATE documento SET estado = 'ANULADO' WHERE id = ?", (documento_id,))
+        return
+    aplicado = con.execute("SELECT COALESCE(SUM(importe),0) AS s FROM aplicacion "
+                           "WHERE documento_id = ?", (documento_id,)).fetchone()["s"]
+    estado = "SALDADO" if nuevo - aplicado <= 0.005 else ("PARCIAL" if aplicado > 0 else "PENDIENTE")
+    con.execute("UPDATE documento SET importe = ?, estado = ? WHERE id = ?", (nuevo, estado, documento_id))
+
+
 def _registrar_cuerpo(con, aid, clase, tipo, tercero_id, numero, timbrado, fecha, motivo,
                       tot, items, dec, fac, factura_id, signo, aplicar_a_documento,
                       emitir_de, t, usuario):
-    doc_id = None
-    if aplicar_a_documento and fac and fac["documento_id"]:
-        # ajusta el documento de cartera: NC baja el pendiente, ND lo sube
-        d = con.execute("SELECT * FROM documento WHERE id = ?", (fac["documento_id"],)).fetchone()
-        nuevo = round(d["importe"] + signo * tot["total"], 2)
-        if nuevo < 0:
-            nuevo = 0.0
-        con.execute("UPDATE documento SET importe = ? WHERE id = ?", (nuevo, d["id"]))
-        aplicado = con.execute("SELECT COALESCE(SUM(importe),0) AS s FROM aplicacion "
-                               "WHERE documento_id = ?", (d["id"],)).fetchone()["s"]
-        estado = "SALDADO" if nuevo - aplicado <= 0.005 else ("PARCIAL" if aplicado > 0 else "PENDIENTE")
-        con.execute("UPDATE documento SET estado = ? WHERE id = ?", (estado, d["id"]))
-        doc_id = d["id"]
+    doc_id = fac["documento_id"] if (aplicar_a_documento and fac and fac["documento_id"]) else None
 
     cur = con.execute(
         "INSERT INTO nota (clase, tipo, tercero_id, factura_id, numero, timbrado, fecha, motivo, "
@@ -171,13 +186,16 @@ def _registrar_cuerpo(con, aid, clase, tipo, tercero_id, numero, timbrado, fecha
           _afectacion(it), round(it.cantidad * it.precio_unitario, dec)) for it in items],
     )
 
+    if doc_id is not None:
+        _recalcular_documento(con, doc_id)
+
     if emitir_de and tipo == "VENTA" and fac and fac["de_id"]:
         de_items = [{"descripcion": it.descripcion, "cantidad": it.cantidad,
                      "precio_unitario": it.precio_unitario, "iva": it.iva_tasa} for it in items]
         de_id = fe.emitir(con, items=de_items, tipo_de=TIPO_DE[clase], fecha_emision=fecha,
                           ruc_receptor=t["nif"], nombre_receptor=t["nombre"],
-                          cartera_documento_id=doc_id, usuario=usuario)
-        fe.transmitir(con, de_id, usuario=usuario)
+                          cartera_documento_id=doc_id, usuario=usuario, commit=False)
+        fe.transmitir(con, de_id, usuario=usuario, commit=False)
         con.execute("UPDATE nota SET de_id = ? WHERE id = ?", (de_id, nota_id))
 
     auditar(con, "registrar", "nota", nota_id, f"{clase} {tipo} {numero} {tot['total']}", usuario)
@@ -220,11 +238,17 @@ def anular(con: sqlite3.Connection, nota_id: int, fecha: str | None = None,
         raise ErrorNota(f"Nota {nota_id} no existe")
     if n["estado"] == "ANULADA":
         raise ErrorNota("La nota ya está anulada")
-    if n["asiento_id"]:
-        asientos.anular(con, n["asiento_id"], fecha, usuario=usuario)
-    if n["documento_id"] and n["factura_id"]:
-        fac = con.execute("SELECT total FROM factura WHERE id = ?", (n["factura_id"],)).fetchone()
-        con.execute("UPDATE documento SET importe = ? WHERE id = ?", (fac["total"], n["documento_id"]))
-    con.execute("UPDATE nota SET estado = 'ANULADA' WHERE id = ?", (nota_id,))
-    auditar(con, "anular", "nota", nota_id, n["numero"], usuario)
-    con.commit()
+    try:
+        if n["asiento_id"]:
+            asientos.anular(con, n["asiento_id"], fecha, usuario=usuario, commit=False)
+        con.execute("UPDATE nota SET estado = 'ANULADA' WHERE id = ?", (nota_id,))
+        if n["documento_id"]:
+            _recalcular_documento(con, n["documento_id"])
+        auditar(con, "anular", "nota", nota_id, n["numero"], usuario)
+        con.commit()
+    except asientos.ErrorAsiento as e:
+        con.rollback()
+        raise ErrorNota(str(e)) from e
+    except Exception:
+        con.rollback()
+        raise

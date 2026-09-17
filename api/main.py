@@ -1521,11 +1521,11 @@ def honorarios_emitir(hon_id: int, numero: Optional[str] = None):
 
 
 @app.post("/honorarios/{hon_id}/pagar", dependencies=[Perm("*")])
-def honorarios_pagar(hon_id: int, fecha: Optional[str] = None):
+def honorarios_pagar(hon_id: int, fecha: Optional[str] = None, monto_cobrado: Optional[float] = None):
     from contabilidad import honorarios as hon
     con = db_control()
     try:
-        return hon.marcar_pagado(con, hon_id, fecha)
+        return hon.marcar_pagado(con, hon_id, fecha, monto_cobrado=monto_cobrado)
     finally:
         con.close()
 

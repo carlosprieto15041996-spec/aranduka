@@ -89,7 +89,11 @@ def test_baja_activo_con_perdida(con):
     activos.depreciar_periodo(con, 2026, 1)
     activos.depreciar_periodo(con, 2026, 2)
     res = activos.baja_activo(con, aid, "2026-03-15", valor_venta=25_000_000)
-    assert res["valor_neto"] == round(30_000_000 - 2 * round(30_000_000 / 60), 2)
+    # la baja devenga además la depreciación parcial de marzo (15 de 31 días),
+    # el período que depreciar_periodo todavía no había procesado
+    cuota = round(30_000_000 / 60)
+    parcial_marzo = round(cuota * 15 / 31)
+    assert res["valor_neto"] == round(30_000_000 - 2 * cuota - parcial_marzo, 2)
     assert res["resultado"] < 0   # se vendió por debajo del valor neto
     a = asientos.obtener(con, res["asiento_id"])
     td = round(sum(m["debe"] for m in a["movimientos"]), 2)

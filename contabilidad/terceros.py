@@ -15,7 +15,7 @@ class ErrorTercero(Exception):
 
 def crear(con: sqlite3.Connection, tipo: str, nombre: str, nif: str | None = None,
           email: str | None = None, cuenta: str | None = None, dias_pago: int = 30, *,
-          es_exterior: bool = False, usuario: str = "sistema") -> int:
+          es_exterior: bool = False, usuario: str = "sistema", commit: bool = True) -> int:
     tipo = tipo.upper()
     if tipo not in TIPOS:
         raise ErrorTercero(f"Tipo inválido: {tipo}")
@@ -31,7 +31,8 @@ def crear(con: sqlite3.Connection, tipo: str, nombre: str, nif: str | None = Non
     except sqlite3.IntegrityError as e:
         raise ErrorTercero(f"No se pudo crear el tercero: {e}") from e
     auditar(con, "crear", "tercero", cur.lastrowid, f"{tipo} {nombre}", usuario)
-    con.commit()
+    if commit:
+        con.commit()
     return cur.lastrowid
 
 

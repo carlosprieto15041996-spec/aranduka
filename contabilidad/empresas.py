@@ -270,8 +270,14 @@ def crear(con_control, nombre: str, ruc: str | None = None, *,
     marc = ", ".join("?" for _ in campos)
     cur = con_control.execute(
         f"INSERT INTO empresa ({', '.join(campos)}) VALUES ({marc})", vals)
-    con_control.commit()
-    _sembrar_base(slug, f, plan_base)
+    try:
+        # sembrar ANTES de comitear el alta en el directorio: si falla, se
+        # descarta el INSERT de arriba (rollback) en vez de dejar una empresa
+        # registrada en el directorio sin una base de datos funcional detrás.
+        _sembrar_base(slug, f, plan_base)
+    except Exception:
+        con_control.rollback()
+        raise
     auditar(con_control, "crear", "empresa", cur.lastrowid, f"{f['nombre']} ({slug})", usuario)
     con_control.commit()
     if encargado:
@@ -290,7 +296,12 @@ def actualizar(con_control, slug: str, cambios: dict, usuario: str = "sistema") 
         return dict(obtener(con_control, slug))
     sets = ", ".join(f"{k} = ?" for k in f)
     con_control.execute(f"UPDATE empresa SET {sets} WHERE slug = ?", [*f.values(), slug])
-    # reflejar razón social / RUC en la base de la propia empresa
+    # reflejar razón social / RUC en la base de la propia empresa. Es un
+    # "mejor esfuerzo": si la base del cliente está momentáneamente
+    # inalcanzable no hace falta abortar la edición del directorio (la fuente
+    # de verdad es la base de control), pero el fallo NO puede quedar
+    # silencioso -- si no, control y cliente divergen sin que nadie se entere.
+    sync_error = None
     try:
         c = conectar_empresa(slug)
         try:
@@ -305,11 +316,17 @@ def actualizar(con_control, slug: str, cambios: dict, usuario: str = "sistema") 
             c.commit()
         finally:
             c.close()
-    except Exception:
-        pass
-    auditar(con_control, "editar", "empresa", slug, ", ".join(f.keys()), usuario)
+    except Exception as e:  # noqa: BLE001
+        sync_error = str(e)
+    detalle = ", ".join(f.keys())
+    if sync_error:
+        detalle += f" (no se pudo reflejar en la base del cliente: {sync_error})"
+    auditar(con_control, "editar", "empresa", slug, detalle, usuario)
     con_control.commit()
-    return dict(obtener(con_control, slug))
+    r = dict(obtener(con_control, slug))
+    if sync_error:
+        r["sync_error"] = sync_error
+    return r
 
 
 def registrar_existente(con_control, slug: str, nombre: str, ruc: str | None = None,
@@ -336,6 +353,14 @@ def eliminar(con_control, slug: str, usuario: str = "sistema") -> None:
     """Borra la empresa y TODA su base de datos. Irreversible."""
     if not existe(con_control, slug):
         raise ErrorEmpresa("La empresa no existe")
+    # se marca inactiva y se comitea ANTES del paso irreversible: si el borrado
+    # de la base física falla, o si falla el borrado posterior de las filas de
+    # la base de control, el directorio no queda mostrando una empresa
+    # "activa" cuya base de datos ya no existe -- en el peor caso queda
+    # inactiva y a medio borrar, visiblemente rota, en vez de silenciosamente
+    # inconsistente.
+    con_control.execute("UPDATE empresa SET activa = 0 WHERE slug = ?", (slug,))
+    con_control.commit()
     try:
         eliminar_base_empresa(slug)
     except Exception as e:  # noqa: BLE001

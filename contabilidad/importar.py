@@ -155,8 +155,14 @@ def importar_asientos(con: sqlite3.Connection, filas: list[dict],
     """Cada fila es una línea; se agrupan por 'grupo'. Columnas:
     grupo, fecha, concepto, cuenta, debe, haber, [detalle], [centro]."""
     grupos: dict = {}
-    for f in filas:
+    for idx, f in enumerate(filas, 1):
         g = str(f.get("grupo") or f.get("asiento") or "").strip()
+        if not g:
+            # sin agrupador: esta fila es SU PROPIO asiento, no se fusiona con
+            # las demás filas en blanco -- si no, filas de asientos distintos
+            # con esa columna vacía terminaban mezcladas en un solo asiento
+            # fabricado que no cuadra o mezcla conceptos ajenos.
+            g = f"(sin grupo, fila {idx})"
         grupos.setdefault(g, []).append(f)
     ok, errs = 0, []
     for g, ls in grupos.items():
@@ -184,9 +190,18 @@ def importar_facturas(con: sqlite3.Connection, filas: list[dict],
     cantidad, precio_unitario, iva."""
     from . import facturas as fac
     grupos: dict = {}
-    for f in filas:
-        grupos.setdefault(str(f.get("numero") or "").strip(), []).append(f)
     ok, errs = 0, []
+    for idx, f in enumerate(filas, 1):
+        numero = str(f.get("numero") or "").strip()
+        if not numero:
+            # sin número: no se puede fabricar uno (quedaría un número de
+            # comprobante falso en la factura real) ni fusionar la fila con
+            # otras filas también en blanco -- si no, ítems (y hasta
+            # terceros) de facturas distintas se mezclaban en una sola
+            # factura fabricada. Se reporta como error individual.
+            errs.append({"fila": idx, "error": "La fila no tiene número de comprobante"})
+            continue
+        grupos.setdefault(numero, []).append(f)
     for numero, ls in grupos.items():
         try:
             cab = ls[0]
@@ -201,8 +216,12 @@ def importar_facturas(con: sqlite3.Connection, filas: list[dict],
             if row is None and nombre:
                 row = con.execute("SELECT id FROM tercero WHERE tipo=? AND nombre=?",
                                   (esperado, nombre)).fetchone()
+            # el tercero creado para esta fila y la factura van en la MISMA
+            # transacción: si registrar() falla después, no puede quedar un
+            # tercero huérfano ya comiteado mientras la fila se reporta como
+            # error (mismo patrón de atomicidad ya corregido en otros módulos).
             tercero_id = row["id"] if row else terceros.crear(
-                con, esperado, nombre or "(sin nombre)", nif=nif, usuario=usuario)
+                con, esperado, nombre or "(sin nombre)", nif=nif, usuario=usuario, commit=False)
             items = [fac.Item(str(x.get("descripcion") or "Ítem").strip(),
                               _num(x["precio_unitario"]),
                               cantidad=_num(x.get("cantidad") or 1) or 1,
@@ -215,6 +234,7 @@ def importar_facturas(con: sqlite3.Connection, filas: list[dict],
                           origen="INTEGRACION", usuario=usuario)
             ok += 1
         except Exception as e:  # noqa: BLE001
+            con.rollback()
             errs.append({"numero": numero, "error": str(e)})
     return {"importados": ok, "errores": errs}
 

@@ -109,8 +109,8 @@ def cerrar_ejercicio(con: sqlite3.Connection, anio: int, fecha: str | None = Non
     saldo = con.execute(
         "SELECT COALESCE(SUM(m.debe - m.haber), 0) AS s FROM movimiento m "
         "JOIN asiento a ON a.id = m.asiento_id "
-        "WHERE a.anulado = 0 AND m.cuenta = ? AND a.fecha <= ?",
-        (CUENTA_RESULTADO_EJERCICIO, f"{anio}-12-31"),
+        "WHERE a.anulado = 0 AND m.cuenta = ? AND a.fecha BETWEEN ? AND ?",
+        (CUENTA_RESULTADO_EJERCICIO, f"{anio}-01-01", f"{anio}-12-31"),
     ).fetchone()["s"]
     saldo = round(saldo, 2)   # <0 = beneficio (saldo acreedor), >0 = pérdida
 

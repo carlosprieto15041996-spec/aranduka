@@ -124,7 +124,7 @@ def estado_resultados(con: sqlite3.Connection, desde: str | None = None,
             total_ing += val
             if _es(("70",), cod):
                 ventas += val
-            elif _es(("76",), cod):
+            elif _es(("7600",), cod):
                 fin_ingresos += val
             else:
                 otros_ingresos += val

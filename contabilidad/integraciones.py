@@ -90,6 +90,17 @@ def procesar_pendientes(con: sqlite3.Connection, slug: str | None = None,
     sql += " ORDER BY e.id"
     procesados, errores = [], []
     for ev in con.execute(sql, params).fetchall():
+        # reclamo atómico: si dos invocaciones concurrentes (webhook + reintento,
+        # o webhook + botón manual) leen el mismo evento PENDIENTE, este UPDATE
+        # condicionado hace que solo una lo tome -- la otra ve rowcount=0 y lo
+        # saltea en vez de despacharlo (y sus efectos: factura, salida de
+        # inventario, cobro...) dos veces.
+        claim = con.execute(
+            "UPDATE evento_integracion SET estado = 'ERROR', resultado = '(procesando)' "
+            "WHERE id = ? AND estado = 'PENDIENTE'", (ev["id"],))
+        con.commit()
+        if claim.rowcount == 0:
+            continue
         payload = json.loads(ev["payload"])
         try:
             res = _despachar(con, ev, payload, usuario)
@@ -187,8 +198,17 @@ def _venta(con, p, cfg, ev, usuario):
 def _pago(con, p, cfg, ev, usuario):
     doc_id = p.get("cartera_documento_id")
     if not doc_id and p.get("documento_numero"):
-        fila = con.execute("SELECT id FROM documento WHERE numero = ?",
-                           (p["documento_numero"],)).fetchone()
+        # sentido='COBRAR': un pago que llega de un cliente nunca debe poder
+        # aplicarse sobre un documento a PAGAR (a un proveedor) que casualmente
+        # comparta el mismo número. Si además viene el RUC del cliente, se
+        # acota también por tercero para no cruzar el pago con otro cliente.
+        sql = "SELECT id FROM documento WHERE numero = ? AND sentido = 'COBRAR'"
+        params: list = [p["documento_numero"]]
+        nif = (p.get("cliente") or {}).get("ruc")
+        if nif:
+            sql += " AND tercero_id = (SELECT id FROM tercero WHERE tipo = 'CLIENTE' AND nif = ?)"
+            params.append(nif)
+        fila = con.execute(sql, params).fetchone()
         doc_id = fila["id"] if fila else None
     if not doc_id:
         raise ErrorIntegracion("No se identificó el documento a cobrar")

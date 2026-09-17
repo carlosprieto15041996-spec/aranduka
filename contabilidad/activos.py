@@ -10,6 +10,7 @@ Asiento:  (D) 6800 Depreciación   (H) 2800 Depreciación acumulada
 """
 from __future__ import annotations
 
+import calendar
 import sqlite3
 from datetime import date
 
@@ -39,6 +40,8 @@ def alta_activo(con: sqlite3.Connection, nombre: str, fecha_alta: str, valor_alt
                 generar_asiento: bool = False, usuario: str = "sistema") -> int:
     if valor_alta <= 0 or vida_util_meses <= 0:
         raise ErrorActivo("Valor y vida útil deben ser positivos")
+    if valor_residual < 0 or valor_residual >= valor_alta:
+        raise ErrorActivo("El valor residual debe ser menor al valor de alta")
     for c in (cuenta_activo, cuenta_dep_acum, cuenta_gasto):
         if con.execute("SELECT 1 FROM cuenta WHERE codigo = ?", (c,)).fetchone() is None:
             raise ErrorActivo(f"La cuenta {c} no existe")
@@ -100,7 +103,17 @@ def depreciar_periodo(con: sqlite3.Connection, anio: int, mes: int,
         if meses_dep >= a["vida_util_meses"] or _meses(a["fecha_alta"], fin_periodo) < 0:
             continue
         depreciable = a["valor_alta"] - a["valor_residual"]
-        cuota = _g(con, min(cuota_mensual(a), depreciable - _acumulado(con, a["id"])))
+        restante = depreciable - _acumulado(con, a["id"])
+        if meses_dep + 1 >= a["vida_util_meses"]:
+            # última cuota: asienta el resto exacto en vez de la cuota teórica
+            # sin redondear, para que la acumulada llegue siempre EXACTO al
+            # importe depreciable (si no, redondear la misma cuota sin
+            # redondear en cada período dejaba un resto de centavos sin
+            # depreciar para siempre cuando vida_util_meses no lo divide
+            # exacto).
+            cuota = _g(con, restante)
+        else:
+            cuota = _g(con, min(cuota_mensual(a), restante))
         if cuota <= 0:
             continue
         acumulado = round(_acumulado(con, a["id"]) + cuota, 2)
@@ -139,11 +152,36 @@ def baja_activo(con: sqlite3.Connection, activo_id: int, fecha: str, *,
         raise ErrorActivo(f"Activo {activo_id} no existe")
     if a["estado"] == "BAJA":
         raise ErrorActivo("El activo ya está dado de baja")
-    dep = _acumulado(con, activo_id)
+
+    # Depreciación parcial del período corriente: si depreciar_periodo() todavía
+    # no corrió para el mes de la baja, la fracción de mes transcurrida hasta
+    # `fecha` se pierde para siempre (el activo pasa a BAJA y depreciar_periodo
+    # ya no lo vuelve a tocar). Se devenga acá, prorrateada por día.
+    periodo = fecha[:7]
+    depreciable = a["valor_alta"] - a["valor_residual"]
+    acumulado_previo = _acumulado(con, activo_id)
+    meses_dep = con.execute("SELECT COUNT(*) AS n FROM depreciacion WHERE activo_fijo_id = ?",
+                            (activo_id,)).fetchone()["n"]
+    ya_del_periodo = con.execute(
+        "SELECT 1 FROM depreciacion WHERE activo_fijo_id = ? AND periodo = ?",
+        (activo_id, periodo)).fetchone()
+    dep_extra = 0.0
+    if not ya_del_periodo and meses_dep < a["vida_util_meses"] and acumulado_previo < depreciable - 0.005:
+        d = date.fromisoformat(fecha)
+        dias_mes = calendar.monthrange(d.year, d.month)[1]
+        cuota_teorica = min(cuota_mensual(a), depreciable - acumulado_previo)
+        dep_extra = _g(con, cuota_teorica * d.day / dias_mes)
+
+    dep = round(acumulado_previo + dep_extra, 2)
     neto = round(a["valor_alta"] - dep, 2)
     resultado = round(valor_venta - neto, 2)
 
-    lineas = [Linea(a["cuenta_dep_acum"], debe=dep, detalle=a["nombre"])]
+    lineas = []
+    if dep_extra:
+        lineas.append(Linea(a["cuenta_gasto"], debe=dep_extra, centro=a["centro_costo"],
+                            detalle=f"Depreciación parcial (baja) {a['nombre']}"))
+        lineas.append(Linea(a["cuenta_dep_acum"], haber=dep_extra, detalle=a["nombre"]))
+    lineas.append(Linea(a["cuenta_dep_acum"], debe=dep, detalle=a["nombre"]))
     if valor_venta:
         lineas.append(Linea(cuenta_cobro, debe=valor_venta))
     if resultado > 0:      # beneficio en la venta
@@ -157,6 +195,10 @@ def baja_activo(con: sqlite3.Connection, activo_id: int, fecha: str, *,
         asiento_id = asientos.registrar(con, fecha, f"Baja de activo fijo: {a['nombre']}",
                                         lineas, referencia=f"AF-BAJA-{activo_id}", usuario=usuario,
                                         commit=False)
+        if dep_extra:
+            con.execute(
+                "INSERT INTO depreciacion (activo_fijo_id, periodo, importe, acumulado, asiento_id) "
+                "VALUES (?, ?, ?, ?, ?)", (activo_id, periodo, dep_extra, dep, asiento_id))
         con.execute("UPDATE activo_fijo SET estado = 'BAJA', fecha_baja = ? WHERE id = ?",
                     (fecha, activo_id))
         auditar(con, "baja", "activo_fijo", activo_id, f"neto={neto} resultado={resultado}", usuario)

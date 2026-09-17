@@ -89,6 +89,9 @@ def crear_backup(destino: str | Path | None = None, *, comprimir: bool = True,
         carpeta = dir_backups()
         carpeta.mkdir(parents=True, exist_ok=True)
         final = _pg_backup(carpeta, nombre)
+        if not _integridad(final):
+            final.unlink(missing_ok=True)
+            raise ErrorBackup("El volcado de PostgreSQL no pasó la verificación de integridad")
         con = conectar()
         try:
             auditar(con, "backup", "base_datos", None, final.name)
@@ -189,7 +192,18 @@ def restaurar(archivo: str | Path, *, confirmar: bool = False) -> dict:
         respaldo = actual.with_name(actual.stem + "-pre-restore-" +
                                     datetime.now().strftime("%Y%m%d-%H%M%S") + ".db")
         shutil.copyfile(actual, respaldo)
-    shutil.move(str(tmp), actual)
+        if not _integridad(respaldo):
+            respaldo.unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)
+            raise ErrorBackup(
+                "No se pudo verificar el respaldo de la base actual antes de restaurar; "
+                "se abortó para no sobrescribirla sin una copia previa confiable")
+    # tmp.replace(actual) en vez de shutil.move(): tmp vive junto a `actual`
+    # (mismo directorio -> misma unidad/filesystem), así que el reemplazo es
+    # un rename atómico. shutil.move() cae a copiar+borrar cuando cruza de
+    # filesystem, y una interrupción a mitad de esa copia dejaría la base de
+    # producción truncada; el rename atómico no tiene ese estado intermedio.
+    tmp.replace(actual)
     return {"restaurado_desde": origen.name, "respaldo_previo": respaldo.name if respaldo else None}
 
 
