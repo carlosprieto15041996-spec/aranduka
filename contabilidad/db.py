@@ -596,32 +596,33 @@ def inicializar(con, forzar: bool = False) -> None:
 def auditar(con, accion: str, entidad: str,
             entidad_id: str | int | None = None, detalle: str | None = None,
             usuario: str = "sistema") -> None:
-    """Registra un evento de auditoría encadenado por hash (tamper-evident)."""
+    """Registra un evento de auditoría encadenado por hash (tamper-evident).
+
+    Conocido y sin resolver: el SELECT del último hash + el INSERT que lo
+    encadena no son atómicos, así que dos transacciones concurrentes sobre la
+    MISMA base (dos operaciones del mismo cliente casi al mismo tiempo) pueden
+    leer el mismo "último hash" antes de que cualquiera confirme y encadenar
+    su fila al mismo padre. Se intentó corregir con un reintento basado en que
+    `id` quedara contiguo al último leído, pero el id lo asigna una SEQUENCE
+    de PostgreSQL que NO es transaccional: cualquier rollback anterior en esta
+    tabla dentro de la misma sesión (algo habitual, p. ej. en los tests de
+    "falla a mitad no deja huérfano") deja huecos en `id` sin que haya
+    existido ninguna carrera real, y el reintento fallaba siempre en
+    PostgreSQL. Se revierte a la versión simple hasta tener un mecanismo que
+    no dependa de la contigüidad de `id` (p. ej. un índice único sobre
+    `hash_anterior` + reintento con SAVEPOINT en vez de rollback completo,
+    para no deshacer el trabajo del llamador que todavía no comiteó).
+    """
     if usuario == "sistema":
         usuario = USUARIO_ACTUAL.get()
     ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
     eid = str(entidad_id) if entidad_id is not None else None
-    # el SELECT del último hash + el INSERT que lo encadena no son atómicos:
-    # dos transacciones concurrentes pueden leer el mismo "último hash" antes
-    # de que cualquiera confirme, y las dos encadenarían su fila al mismo
-    # padre. `id` es autoincremental y se asigna en el INSERT (no en el
-    # commit), así que si nuestra fila NO quedó justo después de la que
-    # leímos, alguien más se coló en el medio: deshacemos y reintentamos con
-    # el hash actualizado en vez de dejar la cadena bifurcada.
-    for _intento in range(5):
-        prev = con.execute("SELECT id, hash FROM auditoria ORDER BY id DESC LIMIT 1").fetchone()
-        prev_id = prev[0] if prev else None
-        hash_anterior = (prev[1] if prev else "") or ""
-        payload = "|".join([ts, usuario, accion, entidad, eid or "", detalle or "", hash_anterior])
-        h = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-        cur = con.execute(
-            "INSERT INTO auditoria (ts, usuario, accion, entidad, entidad_id, detalle, "
-            "hash_anterior, hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (ts, usuario, accion, entidad, eid, detalle, hash_anterior, h),
-        )
-        nuevo_id = cur.lastrowid
-        if nuevo_id == (prev_id or 0) + 1:
-            return
-        con.execute("DELETE FROM auditoria WHERE id = ?", (nuevo_id,))
-    raise RuntimeError(
-        "No se pudo encadenar el registro de auditoría tras varios intentos (alta concurrencia)")
+    prev = con.execute("SELECT hash FROM auditoria ORDER BY id DESC LIMIT 1").fetchone()
+    hash_anterior = (prev[0] if prev else "") or ""
+    payload = "|".join([ts, usuario, accion, entidad, eid or "", detalle or "", hash_anterior])
+    h = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    con.execute(
+        "INSERT INTO auditoria (ts, usuario, accion, entidad, entidad_id, detalle, "
+        "hash_anterior, hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (ts, usuario, accion, entidad, eid, detalle, hash_anterior, h),
+    )
