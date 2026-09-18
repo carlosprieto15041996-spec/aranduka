@@ -1845,6 +1845,7 @@ class ItemIn(BaseModel):
     cantidad: float = 1
     iva_tasa: float = 0.10
     afectacion_iva: Optional[str] = None   # solo si iva_tasa==0: 'EXENTA' | 'EXPORTACION'
+    sku: Optional[str] = None   # si coincide con un producto de inventario, mueve stock
 
 
 class FacturaIn(BaseModel):

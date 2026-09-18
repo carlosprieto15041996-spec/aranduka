@@ -161,9 +161,15 @@ def _venta(con, p, cfg, ev, usuario):
         descripcion=it.get("descripcion") or it.get("sku") or "Ítem",
         precio_unitario=float(it["precio_unitario"]),
         cantidad=float(it.get("cantidad", 1)),
-        iva_tasa=float(it.get("iva", iva_def))) for it in items]
+        iva_tasa=float(it.get("iva", iva_def)),
+        sku=it.get("sku")) for it in items]
 
     tercero_id = _tercero_de(con, p.get("cliente"))
+    # facturas.registrar() mueve el stock de los ítems con SKU en la MISMA
+    # transacción que la factura (ver contabilidad/facturas.py): si el stock
+    # no alcanza, la factura entera se rechaza en vez de quedar registrada
+    # con la salida de inventario pendiente de un segundo paso separado que
+    # podía fallar sin revertir la factura ya comiteada.
     fid = facturas.registrar(
         con, "VENTA", tercero_id, numero, fecha, fac_items,
         timbrado=p.get("timbrado"),
@@ -180,11 +186,12 @@ def _venta(con, p, cfg, ev, usuario):
         sku = it.get("sku")
         if not sku:
             continue
-        prod = con.execute("SELECT id FROM producto WHERE sku = ?", (sku,)).fetchone()
-        if prod:
-            mid = inventario.salida(con, prod["id"], fecha, float(it.get("cantidad", 1)),
-                                    concepto=f"Venta {numero}", referencia=numero, usuario=usuario)
-            salidas.append({"sku": sku, "movimiento_id": mid})
+        mid = con.execute(
+            "SELECT ms.id FROM movimiento_stock ms JOIN producto pr ON pr.id = ms.producto_id "
+            "WHERE pr.sku = ? AND ms.referencia = ? AND ms.tipo = 'SALIDA' "
+            "ORDER BY ms.id DESC LIMIT 1", (sku, numero)).fetchone()
+        if mid:
+            salidas.append({"sku": sku, "movimiento_id": mid["id"]})
     if salidas:
         res["salidas_inventario"] = salidas
     if p.get("pagado"):

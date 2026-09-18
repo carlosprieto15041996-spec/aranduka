@@ -15,9 +15,10 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date
 
-from . import asientos, cartera, config, facturacion_electronica as fe
+from . import asientos, cartera, config, facturacion_electronica as fe, inventario as inv
 from .asientos import Linea
 from .db import auditar
+from .inventario import ErrorInventario
 
 IVA_10 = 0.10
 IVA_5 = 0.05
@@ -75,6 +76,7 @@ class Item:
     cantidad: float = 1
     iva_tasa: float = IVA_10        # 0.10 / 0.05 / 0
     afectacion_iva: str | None = None   # solo se mira si iva_tasa==0: None/'EXENTA' | 'EXPORTACION'
+    sku: str | None = None          # si coincide con un producto de inventario.py, mueve stock
 
 
 def _dec(con):
@@ -340,6 +342,46 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
               _afectacion(it), round(it.cantidad * it.precio_unitario, dec)) for it in items],
         )
 
+        if any(it.sku for it in items):
+            # ítems con SKU mueven stock en la MISMA transacción que la
+            # factura: antes eran dos registros paralelos que dependían de
+            # la disciplina manual del usuario (facturas.py no referenciaba
+            # inventario.py en ningún punto) y solo un cuadre_contable()
+            # posterior detectaba el desvío, después del hecho.
+            #
+            # VENTA: inventario.salida() genera SU PROPIO asiento de costo
+            # (Dr 6100 Costo de mercaderías vendidas / Cr 3000 Existencias),
+            # una entrada independiente de la del ingreso por la venta (Dr
+            # Cliente / Cr 7000) -- reconocer el ingreso y reconocer el costo
+            # son dos hechos económicos distintos en un inventario perpetuo,
+            # no una doble contabilización.
+            #
+            # COMPRA: se registra con generar_asiento=False -- si no, se
+            # duplicaría el asiento de la propia factura (que ya debitó
+            # `cuenta`, la que haya elegido/sugerido el usuario, por el total
+            # de la compra). Acá solo se actualiza cantidad/costo de stock
+            # (kardex, lotes FIFO) para que las próximas salidas calculen bien
+            # el costo; si `cuenta` no es 3000 (Existencias), cuadre_contable()
+            # reflejará honestamente que este ítem se imputó como gasto
+            # directo, no como activo de inventario -- decisión del usuario,
+            # no un descuadre a esconder.
+            for it in items:
+                if not it.sku:
+                    continue
+                prod = con.execute("SELECT id FROM producto WHERE sku = ?", (it.sku,)).fetchone()
+                if prod is None:
+                    raise ErrorFactura(f"No existe ningún producto con SKU {it.sku!r}")
+                if tipo == "VENTA":
+                    inv.salida(con, prod["id"], fecha, it.cantidad,
+                              concepto=f"Venta {numero}", referencia=numero,
+                              usuario=usuario, commit=False)
+                else:
+                    costo_unit = round(it.precio_unitario / (1 + it.iva_tasa) if it.iva_tasa
+                                       else it.precio_unitario, 6)
+                    inv.entrada(con, prod["id"], fecha, it.cantidad, costo_unit,
+                               concepto=f"Compra {numero}", referencia=numero,
+                               generar_asiento=False, usuario=usuario, commit=False)
+
         if subtipo == "SERVICIO_EXTERIOR" and autoliquidar_iva and iva > 0:
             # deja registrada la autoliquidación como retención PRACTICADA
             # (ver comentario más arriba) — no genera asiento propio (ya está
@@ -367,7 +409,7 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
         auditar(con, "registrar", "factura", factura_id, f"{tipo} {numero} {tot['total']}", usuario)
         if commit:
             con.commit()
-    except (asientos.ErrorAsiento, cartera.ErrorCartera) as e:
+    except (asientos.ErrorAsiento, cartera.ErrorCartera, ErrorInventario) as e:
         if commit:
             con.rollback()
         raise ErrorFactura(str(e)) from e
@@ -422,6 +464,17 @@ def anular(con: sqlite3.Connection, factura_id: int, fecha: str | None = None,
         raise ErrorFactura("La factura ya está anulada")
     if _aplicaciones_manuales(con, f["documento_id"]):
         raise ErrorFactura("No se puede anular: la factura tiene cobros/pagos cargados a mano")
+    if con.execute("SELECT 1 FROM movimiento_stock WHERE referencia = ?", (f["numero"],)).fetchone():
+        # anular() revierte el ASIENTO (partida doble), pero no hay una forma
+        # segura de revertir automáticamente el movimiento físico de stock: en
+        # una VENTA, el costo se calculó con el promedio/lote vigente en ese
+        # momento (no necesariamente el de ahora); en una COMPRA, ese stock
+        # puede haberse vendido ya. Se pide revertirlo a mano con un ajuste de
+        # inventario antes de anular, en vez de intentar una reversión
+        # automática que podría quedar mal calculada o fallar a mitad de camino.
+        raise ErrorFactura(
+            "La factura movió stock de inventario (ítems con SKU); revertí ese movimiento a mano "
+            "con un ajuste de inventario antes de anularla")
     from . import retenciones as _ret
     try:
         # retenciones asociadas (p. ej. la autofactura de un servicio del
@@ -489,6 +542,10 @@ def _sin_movimientos(con, f) -> None:
         raise ErrorFactura("La factura tiene retenciones asociadas; anulalas antes de editar o borrar")
     if con.execute("SELECT 1 FROM nota WHERE factura_id = ?", (f["id"],)).fetchone():
         raise ErrorFactura("La factura tiene notas de crédito/débito asociadas; anulalas primero")
+    if con.execute("SELECT 1 FROM movimiento_stock WHERE referencia = ?", (f["numero"],)).fetchone():
+        raise ErrorFactura(
+            "La factura movió stock de inventario (ítems con SKU); revertí ese movimiento a mano "
+            "con un ajuste de inventario antes de editarla o borrarla")
 
 
 def reimputar(con: sqlite3.Connection, factura_id: int, cuenta: str,

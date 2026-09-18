@@ -111,7 +111,8 @@ def _aplicar_stock(con, producto_id, dcant, dvalor):
 def entrada(con: sqlite3.Connection, producto_id: int, fecha: str, cantidad: float,
             coste_unitario: float, *, concepto: str | None = None,
             referencia: str | None = None, contrapartida: str = "4000",
-            generar_asiento: bool = True, usuario: str = "sistema") -> int:
+            generar_asiento: bool = True, usuario: str = "sistema",
+            commit: bool = True) -> int:
     p = obtener(con, producto_id)
     if cantidad <= 0 or coste_unitario < 0:
         raise ErrorInventario("Cantidad debe ser positiva y coste no negativo")
@@ -133,7 +134,8 @@ def entrada(con: sqlite3.Connection, producto_id: int, fecha: str, cantidad: flo
             )
         _aplicar_stock(con, producto_id, cantidad, valor)
         auditar(con, "entrada", "producto", producto_id, f"{cantidad} @ {coste_unitario}", usuario)
-        con.commit()
+        if commit:
+            con.commit()
     except asientos.ErrorAsiento as e:
         con.rollback()
         raise ErrorInventario(str(e)) from e
@@ -176,7 +178,8 @@ def _coste_salida(con, p, cantidad, mov_id_placeholder=None):
 
 def salida(con: sqlite3.Connection, producto_id: int, fecha: str, cantidad: float, *,
            concepto: str | None = None, referencia: str | None = None,
-           generar_asiento: bool = True, usuario: str = "sistema") -> int:
+           generar_asiento: bool = True, usuario: str = "sistema",
+           commit: bool = True) -> int:
     p = obtener(con, producto_id)
     if cantidad <= 0:
         raise ErrorInventario("La cantidad debe ser positiva")
@@ -196,7 +199,8 @@ def salida(con: sqlite3.Connection, producto_id: int, fecha: str, cantidad: floa
                         "VALUES (?, ?, ?, ?)", (mov_id, lote_id, toma, cu_lote))
         _aplicar_stock(con, producto_id, -cantidad, -valor)
         auditar(con, "salida", "producto", producto_id, f"{cantidad} @ {cu}", usuario)
-        con.commit()
+        if commit:
+            con.commit()
     except asientos.ErrorAsiento as e:
         con.rollback()
         raise ErrorInventario(str(e)) from e
@@ -209,7 +213,8 @@ def salida(con: sqlite3.Connection, producto_id: int, fecha: str, cantidad: floa
 # ------------------------------------------------------------------ ajuste
 def ajuste(con: sqlite3.Connection, producto_id: int, fecha: str, cantidad_contada: float, *,
            coste_unitario: float | None = None, concepto: str | None = None,
-           generar_asiento: bool = True, usuario: str = "sistema") -> int | None:
+           generar_asiento: bool = True, usuario: str = "sistema",
+           commit: bool = True) -> int | None:
     """Regulariza el stock a la cantidad física contada."""
     p = obtener(con, producto_id)
     _fecha(fecha)
@@ -245,7 +250,8 @@ def ajuste(con: sqlite3.Connection, producto_id: int, fecha: str, cantidad_conta
                                 "VALUES (?, ?, ?, ?)", (mov_id, lote_id, toma, cu_lote))
         _aplicar_stock(con, producto_id, diff, valor)
         auditar(con, "ajuste", "producto", producto_id, f"{p['stock_cantidad']} -> {cantidad_contada}", usuario)
-        con.commit()
+        if commit:
+            con.commit()
     except asientos.ErrorAsiento as e:
         con.rollback()
         raise ErrorInventario(str(e)) from e

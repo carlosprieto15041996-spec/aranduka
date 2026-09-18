@@ -705,3 +705,77 @@ def test_anular_factura_servicio_exterior_anula_la_retencion_asociada(con):
     for r in con.execute("SELECT estado FROM retencion WHERE factura_id = ?", (fid,)).fetchall():
         assert r["estado"] == "ANULADA"
     assert facturas.obtener(con, fid)["estado"] == "ANULADA"
+
+
+# ---------------- integración con inventario (por SKU) ----------------
+def test_venta_con_sku_descuenta_stock_y_asienta_costo(con):
+    from contabilidad import inventario
+    pid = inventario.crear_producto(con, "SKU-1", "Producto 1", "PROMEDIO")
+    inventario.entrada(con, pid, "2026-01-01", 10, 100_000)   # costo 100.000/u
+    cli = terceros.crear(con, "CLIENTE", "Cliente SKU", nif="80012345-6")
+    facturas.registrar(con, "VENTA", cli, "V-SKU-1", "2026-02-01",
+                       [Item("Producto 1", 220_000, 2, 0.10, sku="SKU-1")],
+                       condicion="CONTADO", cuenta="7000")
+    v = inventario.valoracion(con, pid)["productos"][0]
+    assert v["cantidad"] == 8   # 10 - 2 vendidas
+    # el costo de venta (2 * 100.000) generó SU PROPIO asiento, aparte del de la venta
+    costo = con.execute(
+        "SELECT SUM(m.debe) FROM movimiento m JOIN asiento a ON a.id = m.asiento_id "
+        "WHERE m.cuenta = '6100' AND a.anulado = 0").fetchone()[0]
+    assert costo == 200_000
+
+
+def test_compra_con_sku_carga_stock_sin_duplicar_asiento(con):
+    from contabilidad import inventario
+    pid = inventario.crear_producto(con, "SKU-2", "Producto 2", "PROMEDIO")
+    prov = terceros.crear(con, "PROVEEDOR", "Prov SKU", nif="80098765-4")
+    facturas.registrar(con, "COMPRA", prov, "C-SKU-1", "2026-02-01",
+                       [Item("Producto 2", 110_000, 5, 0.10, sku="SKU-2")],
+                       condicion="CONTADO", cuenta="6000")
+    v = inventario.valoracion(con, pid)["productos"][0]
+    assert v["cantidad"] == 5
+    assert v["valor"] == 500_000   # 5 * 100.000 (neto de IVA)
+    # la compra se imputó a 6000 (gasto): inventario.entrada() con
+    # generar_asiento=False solo actualizó cantidad/costo, sin duplicar el
+    # débito en la cuenta de existencias (3000)
+    existencias_tocada = con.execute(
+        "SELECT COUNT(*) FROM movimiento WHERE cuenta = '3000'").fetchone()[0]
+    assert existencias_tocada == 0
+
+
+def test_sku_inexistente_rechaza_la_factura_entera(con):
+    cli = terceros.crear(con, "CLIENTE", "Cliente X", nif="80012345-6")
+    with pytest.raises(ErrorFactura, match="SKU"):
+        facturas.registrar(con, "VENTA", cli, "V-SKU-2", "2026-02-01",
+                           [Item("Fantasma", 100_000, 1, 0.10, sku="NO-EXISTE")],
+                           condicion="CONTADO", cuenta="7000")
+    assert facturas.listar(con) == []
+
+
+def test_no_se_puede_anular_ni_editar_factura_con_movimiento_de_stock(con):
+    from contabilidad import inventario
+    pid = inventario.crear_producto(con, "SKU-4", "Producto 4", "PROMEDIO")
+    inventario.entrada(con, pid, "2026-01-01", 10, 100_000)
+    cli = terceros.crear(con, "CLIENTE", "Cliente Z", nif="80012345-6")
+    fid = facturas.registrar(con, "VENTA", cli, "V-SKU-4", "2026-02-01",
+                             [Item("Producto 4", 220_000, 1, 0.10, sku="SKU-4")],
+                             condicion="CONTADO", cuenta="7000")
+    with pytest.raises(ErrorFactura, match="stock"):
+        facturas.anular(con, fid)
+    with pytest.raises(ErrorFactura, match="stock"):
+        facturas.eliminar(con, fid)
+    with pytest.raises(ErrorFactura, match="stock"):
+        facturas.editar(con, fid, tercero_id=cli, numero="V-SKU-4", fecha="2026-02-01",
+                        items=[Item("Producto 4", 220_000, 1, 0.10)], cuenta="7000")
+
+
+def test_venta_con_sku_sin_stock_rechaza_toda_la_factura(con):
+    from contabilidad import inventario
+    inventario.crear_producto(con, "SKU-3", "Producto 3", "PROMEDIO")
+    cli = terceros.crear(con, "CLIENTE", "Cliente Y", nif="80012345-6")
+    with pytest.raises(ErrorFactura):
+        facturas.registrar(con, "VENTA", cli, "V-SKU-3", "2026-02-01",
+                           [Item("Producto 3", 100_000, 1, 0.10, sku="SKU-3")],
+                           condicion="CONTADO", cuenta="7000")
+    # no queda ni la factura ni el documento de cartera (todo o nada)
+    assert facturas.listar(con) == []
