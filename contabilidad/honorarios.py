@@ -140,6 +140,28 @@ def resumen(con_control, periodo: str | None = None) -> dict:
     return out
 
 
+def aging(con_control, a_fecha: str | None = None) -> dict:
+    """Antigüedad de saldos: honorarios emitidos y sin cobrar, agrupados por
+    días transcurridos desde la emisión (no hay fecha de vencimiento propia
+    en `honorario`; se usa fecha_emision como referencia, igual que hace
+    cartera.vencidos() con el vencimiento del documento)."""
+    a_fecha = a_fecha or date.today().isoformat()
+    hoy = date.fromisoformat(a_fecha)
+    tramos = {"0-30": 0.0, "31-60": 0.0, "61-90": 0.0, "+90": 0.0}
+    filas = []
+    for h in con_control.execute(
+            "SELECT * FROM honorario WHERE emitido = 1 AND pagado = 0 "
+            "AND fecha_emision IS NOT NULL ORDER BY fecha_emision"):
+        h = dict(h)
+        dias = (hoy - date.fromisoformat(h["fecha_emision"])).days
+        tramo = "0-30" if dias <= 30 else "31-60" if dias <= 60 else "61-90" if dias <= 90 else "+90"
+        tramos[tramo] += h["monto"]
+        filas.append({**h, "dias": dias, "tramo": tramo})
+    return {"a_fecha": a_fecha, "honorarios": filas,
+            "por_tramo": {k: round(v, 2) for k, v in tramos.items()},
+            "total": round(sum(tramos.values()), 2)}
+
+
 def tablero(con_control, periodo: str | None = None) -> dict:
     from . import empresas as _emp
     periodo = periodo or date.today().isoformat()[:7]

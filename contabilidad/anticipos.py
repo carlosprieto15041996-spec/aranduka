@@ -91,6 +91,29 @@ def plan(con: sqlite3.Connection, anio: int, tipo: str = "IRE", *,
     return listar(con, anio, tipo)
 
 
+def mora(con: sqlite3.Connection, anio: int, tipo: str | None = None,
+        a_fecha: str | None = None) -> dict:
+    """Recargo moratorio estimado de las cuotas vencidas y sin pagar.
+
+    DUDOSO: la tasa de mora exacta a aplicar (interés resarcitorio de la SET,
+    hoy referenciado a la tasa BCP) no está confirmada con un contador; usa
+    `mora_tasa_mensual` de config (por defecto 1%/mes) hasta confirmarla.
+    """
+    a_fecha = a_fecha or date.today().isoformat()
+    tasa_mensual = config.get_float(con, "mora_tasa_mensual", 0.01)
+    filas = []
+    total_recargo = 0.0
+    for a in listar(con, anio, tipo):
+        if a["pagado"] or a["vencimiento"] >= a_fecha:
+            continue
+        dias = (date.fromisoformat(a_fecha) - date.fromisoformat(a["vencimiento"])).days
+        recargo = round(a["monto"] * tasa_mensual * dias / 30, 2)
+        total_recargo += recargo
+        filas.append({**a, "dias_atraso": dias, "recargo": recargo})
+    return {"anio": anio, "a_fecha": a_fecha, "tasa_mensual": tasa_mensual,
+            "cuotas_vencidas": filas, "total_recargo": round(total_recargo, 2)}
+
+
 def listar(con: sqlite3.Connection, anio: int, tipo: str | None = None) -> list[dict]:
     sql = "SELECT * FROM anticipo WHERE anio = ?"
     p: list = [anio]

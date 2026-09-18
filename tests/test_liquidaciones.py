@@ -203,6 +203,21 @@ def test_anticipos_ire_exento_si_el_promedio_no_supera_el_umbral(con):
     assert anticipos.plan(con, 2027, "IRE")[0]["monto"] > 0
 
 
+def test_anticipos_mora_sobre_cuota_vencida_sin_pagar(con):
+    from contabilidad import anticipos
+    for anio in (2024, 2025, 2026):
+        _resultado(con, anio, 400_000_000)
+    p = anticipos.plan(con, 2027, "IRE")   # cuota 1 vence 2027-05-15, monto 10M
+    r = anticipos.mora(con, 2027, "IRE", a_fecha="2027-06-14")   # 30 días de atraso
+    assert r["cuotas_vencidas"][0]["dias_atraso"] == 30
+    assert r["cuotas_vencidas"][0]["recargo"] == round(10_000_000 * 0.01, 2)   # 1%/mes por defecto
+    assert r["total_recargo"] == r["cuotas_vencidas"][0]["recargo"]
+
+    anticipos.pagar(con, p[0]["id"], "2027-05-14")   # pagada A TIEMPO: no genera mora
+    r2 = anticipos.mora(con, 2027, "IRE", a_fecha="2027-06-14")
+    assert all(c["id"] != p[0]["id"] for c in r2["cuotas_vencidas"])
+
+
 def test_ire_simple(con):
     asientos.registrar(con, "2026-04-01", "ventas",
                        [asientos.Linea("1000", debe=200_000_000), asientos.Linea("7000", haber=200_000_000)])

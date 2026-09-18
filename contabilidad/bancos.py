@@ -142,6 +142,72 @@ def importar_extracto_csv(con: sqlite3.Connection, cuenta_bancaria_id: int, ruta
     return {"importados": importados, "duplicados": duplicados, "total": total}
 
 
+_OFX_TAG_RE = re.compile(r"<(\w+)>([^<\r\n]*)")
+
+
+def _parse_ofx(texto: str) -> list[dict]:
+    """Extrae las transacciones <STMTTRN> de un extracto OFX 1.x (SGML, no
+    XML bien formado -- los tags de valor no siempre se cierran, por eso el
+    parseo es con regex y no con un parser XML)."""
+    bloques = re.findall(r"<STMTTRN>(.*?)</STMTTRN>", texto, re.IGNORECASE | re.DOTALL)
+    out = []
+    for b in bloques:
+        campos = {m.group(1).upper(): m.group(2).strip() for m in _OFX_TAG_RE.finditer(b)}
+        fecha_raw = (campos.get("DTPOSTED") or "")[:8]
+        if len(fecha_raw) != 8 or "TRNAMT" not in campos:
+            continue
+        fecha = f"{fecha_raw[0:4]}-{fecha_raw[4:6]}-{fecha_raw[6:8]}"
+        try:
+            importe = round(float(campos["TRNAMT"]), 2)
+            date.fromisoformat(fecha)
+        except ValueError:
+            continue
+        concepto = campos.get("NAME") or campos.get("MEMO") or ""
+        out.append({"fecha": fecha, "importe": importe, "concepto": concepto,
+                    "fitid": campos.get("FITID") or None})
+    return out
+
+
+def importar_extracto_ofx(con: sqlite3.Connection, cuenta_bancaria_id: int, ruta: str,
+                          usuario: str = "sistema") -> dict:
+    """Importa un extracto OFX (formato estándar que exportan los bancos que
+    ofrecen banca electrónica) -- alternativa a importar_extracto_csv() para
+    cuando el banco no da un CSV con columnas configurables. El FITID que
+    trae cada transacción es un identificador único real dado por el banco,
+    así que se usa para deduplicar en vez del hash heurístico del CSV
+    (fecha+importe+concepto), que solo hace falta cuando no hay FITID."""
+    _cuenta_bancaria(con, cuenta_bancaria_id)
+    with open(ruta, encoding="utf-8-sig", errors="replace") as f:
+        texto = f.read()
+    transacciones = _parse_ofx(texto)
+    if not transacciones:
+        raise ErrorBanco("No se encontraron transacciones (<STMTTRN>) en el archivo OFX")
+    importados = duplicados = 0
+    vistos: dict[tuple, int] = {}
+    for t in transacciones:
+        if t["fitid"]:
+            h = hashlib.sha1(f"OFX|{t['fitid']}".encode("utf-8")).hexdigest()
+        else:
+            clave = (t["fecha"], t["importe"], t["concepto"].strip().lower(), "")
+            ocurrencia = vistos.get(clave, 0)
+            h = _hash(t["fecha"], t["importe"], t["concepto"], None, ocurrencia)
+            vistos[clave] = ocurrencia + 1
+        try:
+            con.execute(
+                "INSERT INTO movimiento_banco "
+                "(cuenta_bancaria_id, fecha, importe, concepto, referencia, saldo, hash) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (cuenta_bancaria_id, t["fecha"], t["importe"], t["concepto"], t["fitid"], None, h),
+            )
+            importados += 1
+        except sqlite3.IntegrityError:
+            duplicados += 1
+    auditar(con, "importar_ofx", "cuenta_bancaria", cuenta_bancaria_id,
+            f"{importados} importados / {duplicados} duplicados", usuario)
+    con.commit()
+    return {"importados": importados, "duplicados": duplicados, "total": len(transacciones)}
+
+
 # ---------------------------------------------------------------- emparejamiento
 def _apuntes_libro_no_conciliados(con, cb):
     """Apuntes contables en la cuenta del banco sin conciliar. signo = debe - haber."""

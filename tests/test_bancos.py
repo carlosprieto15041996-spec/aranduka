@@ -28,6 +28,44 @@ def test_importar_deduplica(con, tmp_path):
     assert r2["importados"] == 0 and r2["duplicados"] == 2
 
 
+def _extracto_ofx(tmp_path, transacciones):
+    cuerpo = "\n".join(
+        f"<STMTTRN>\n<TRNTYPE>{tipo}\n<DTPOSTED>{fecha}120000\n<TRNAMT>{importe}\n"
+        f"<FITID>{fitid}\n<NAME>{concepto}\n</STMTTRN>"
+        for tipo, fecha, importe, fitid, concepto in transacciones)
+    p = tmp_path / "ext.ofx"
+    p.write_text(
+        "OFXHEADER:100\nDATA:OFXSGML\n<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS>"
+        f"<BANKTRANLIST>{cuerpo}</BANKTRANLIST>"
+        "</STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>", encoding="utf-8")
+    return str(p)
+
+
+def test_importar_ofx_deduplica_por_fitid(con, tmp_path):
+    cb = bancos.crear_cuenta_bancaria(con, "Banco", "5720")
+    ofx = _extracto_ofx(tmp_path, [
+        ("CREDIT", "20260102", "1000.00", "FIT-1", "ABONO"),
+        ("DEBIT", "20260103", "-50.00", "FIT-2", "CARGO"),
+    ])
+    r1 = bancos.importar_extracto_ofx(con, cb, ofx)
+    assert r1 == {"importados": 2, "duplicados": 0, "total": 2}
+    movs = con.execute("SELECT fecha, importe, referencia FROM movimiento_banco "
+                       "ORDER BY fecha").fetchall()
+    assert movs[0]["fecha"] == "2026-01-02" and movs[0]["importe"] == 1000.0
+    assert movs[0]["referencia"] == "FIT-1"
+
+    r2 = bancos.importar_extracto_ofx(con, cb, ofx)   # reimport del mismo archivo
+    assert r2["importados"] == 0 and r2["duplicados"] == 2
+
+
+def test_importar_ofx_sin_transacciones_rechaza(con, tmp_path):
+    cb = bancos.crear_cuenta_bancaria(con, "Banco", "5720")
+    p = tmp_path / "vacio.ofx"
+    p.write_text("<OFX></OFX>", encoding="utf-8")
+    with pytest.raises(ErrorBanco):
+        bancos.importar_extracto_ofx(con, cb, str(p))
+
+
 def test_conciliacion_automatica_1a1(con, tmp_path):
     cb = bancos.crear_cuenta_bancaria(con, "Banco", "5720")
     asientos.registrar(con, "2026-01-02", "Capital", [

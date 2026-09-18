@@ -767,6 +767,25 @@ async def importar_extracto(cb_id: int, archivo: UploadFile = File(...),
         con.close()
 
 
+@app.post("/bancos/{cb_id}/importar-ofx", dependencies=[Perm("banco.conciliar")])
+async def importar_extracto_ofx_ep(cb_id: int, archivo: UploadFile = File(...)):
+    import tempfile
+    con = db()
+    try:
+        data = await archivo.read()
+        with tempfile.NamedTemporaryFile("wb", suffix=".ofx", delete=False) as tmp:
+            tmp.write(data)
+            ruta = tmp.name
+        try:
+            return bancos.importar_extracto_ofx(con, cb_id, ruta)
+        finally:
+            os.unlink(ruta)
+    except ErrorBanco as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
 @app.get("/bancos/{cb_id}/sugerencias", dependencies=[Perm("lectura")])
 def banco_sugerencias(cb_id: int, dias: int = 4):
     con = db()
@@ -1443,6 +1462,16 @@ def estudio_checklist_set(slug: str, t: TareaMesIn):
 
 
 # ---------- honorarios del estudio ----------
+@app.get("/honorarios/aging", dependencies=[Perm("*")])
+def honorarios_aging(a_fecha: Optional[str] = None):
+    from contabilidad import honorarios as hon
+    con = db_control()
+    try:
+        return hon.aging(con, a_fecha)
+    finally:
+        con.close()
+
+
 class HonorarioPlanIn(BaseModel):
     monto: float
     moneda: str = "PYG"
@@ -2905,6 +2934,16 @@ def anticipos_listar(anio: int, tipo: Optional[str] = None):
     con = db()
     try:
         return ant.listar(con, anio, tipo)
+    finally:
+        con.close()
+
+
+@app.get("/anticipos/{anio}/mora", dependencies=[Perm("lectura")])
+def anticipos_mora(anio: int, tipo: Optional[str] = None, a_fecha: Optional[str] = None):
+    from contabilidad import anticipos as ant
+    con = db()
+    try:
+        return ant.mora(con, anio, tipo, a_fecha)
     finally:
         con.close()
 
