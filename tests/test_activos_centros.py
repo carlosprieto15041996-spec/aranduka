@@ -102,6 +102,49 @@ def test_baja_activo_con_perdida(con):
     assert con.execute("SELECT estado FROM activo_fijo WHERE id=?", (aid,)).fetchone()[0] == "BAJA"
 
 
+def test_mejora_aumenta_valor_y_vida_util(con):
+    aid = activos.alta_activo(con, "Camión", "2026-01-01", 60_000_000, 60,
+                              cuenta_activo="2190", contrapartida="5720", generar_asiento=True)
+    activos.depreciar_periodo(con, 2026, 1)   # cuota = 1.000.000
+    r = activos.registrar_mejora(con, aid, "2026-02-01", 12_000_000,
+                                 contrapartida="5720", extender_vida_util_meses=12)
+    assert r["valor_alta_nuevo"] == 72_000_000
+    assert r["vida_util_meses"] == 72
+    a = asientos.obtener(con, r["asiento_id"])
+    movs = {m["cuenta"]: (m["debe"], m["haber"]) for m in a["movimientos"]}
+    assert movs["2190"][0] == 12_000_000 and movs["5720"][1] == 12_000_000
+    # la depreciación futura recalcula sobre el nuevo valor/vida útil
+    r2 = activos.depreciar_periodo(con, 2026, 2)
+    assert r2["total"] == round(72_000_000 / 72)
+
+
+def test_mejora_rechaza_activo_dado_de_baja(con):
+    aid = activos.alta_activo(con, "Notebook", "2026-01-01", 3_000_000, 36, cuenta_activo="2170")
+    activos.baja_activo(con, aid, "2026-02-01")
+    with pytest.raises(ErrorActivo):
+        activos.registrar_mejora(con, aid, "2026-03-01", 500_000, contrapartida="5720")
+
+
+def test_reconciliacion_fiscal_ajuste_ire(con):
+    aid = activos.alta_activo(con, "Maquinaria", "2026-01-01", 12_000_000, 60,
+                              cuenta_activo="2170")   # contable: 5 años -> 200.000/mes
+    activos.fijar_vida_util_fiscal(con, aid, 24)      # fiscal (SET): 2 años -> 500.000/mes
+    for mes in range(1, 13):
+        activos.depreciar_periodo(con, 2026, mes)
+    r = activos.reconciliacion_fiscal(con, 2026)
+    fila = r["activos"][0]
+    assert fila["depreciacion_contable"] == 2_400_000   # 12 * 200.000
+    assert fila["depreciacion_fiscal"] == 6_000_000     # 12 * 500.000
+    assert fila["diferencia"] == -3_600_000
+    assert r["ajuste_ire"] == -3_600_000   # la contable depreció de menos frente a la fiscal
+
+
+def test_reconciliacion_fiscal_ignora_activos_sin_vida_util_fiscal(con):
+    activos.alta_activo(con, "Escritorio", "2026-01-01", 1_000_000, 60, cuenta_activo="2170")
+    r = activos.reconciliacion_fiscal(con, 2026)
+    assert r["activos"] == [] and r["ajuste_ire"] == 0
+
+
 def test_libro_activos_totales(con):
     activos.alta_activo(con, "A", "2026-01-01", 1_000_000, 10, cuenta_activo="2170")
     activos.alta_activo(con, "B", "2026-01-01", 2_000_000, 10, cuenta_activo="2180")

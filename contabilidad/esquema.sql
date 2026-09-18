@@ -572,6 +572,7 @@ CREATE TABLE IF NOT EXISTS activo_fijo (
     centro_costo      TEXT REFERENCES centro_costo(codigo),
     estado            TEXT NOT NULL DEFAULT 'ALTA' CHECK (estado IN ('ALTA','BAJA')),
     fecha_baja        TEXT,
+    vida_util_fiscal_meses INTEGER,   -- si difiere de vida_util_meses (tabla de SET); ver reconciliacion_fiscal()
     creado_en         TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

@@ -465,6 +465,9 @@ _MIGRACIONES = [
     ("nota_item", "afectacion_iva", "TEXT"),
     ("tercero", "es_exterior", "INTEGER NOT NULL DEFAULT 0"),
     ("honorario", "monto_cobrado", "REAL"),
+    # vida útil fiscal (tabla de SET), si distinta de la contable: alimenta
+    # activos.reconciliacion_fiscal() para el ajuste de IRE
+    ("activo_fijo", "vida_util_fiscal_meses", "INTEGER"),
 ]
 
 

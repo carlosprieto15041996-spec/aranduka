@@ -3126,6 +3126,41 @@ def baja_activo(activo_id: int, fecha: str, valor_venta: float = 0):
         con.close()
 
 
+@app.post("/activos/{activo_id}/mejora", dependencies=[Perm("asiento.crear")])
+def activo_mejora(activo_id: int, fecha: str, importe: float, contrapartida: str,
+                  extender_vida_util_meses: int = 0):
+    con = db()
+    try:
+        return activos.registrar_mejora(con, activo_id, fecha, importe,
+                                        contrapartida=contrapartida,
+                                        extender_vida_util_meses=extender_vida_util_meses)
+    except ErrorActivo as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.put("/activos/{activo_id}/vida-util-fiscal", dependencies=[Perm("asiento.crear")])
+def activo_vida_util_fiscal(activo_id: int, vida_util_fiscal_meses: Optional[int] = None):
+    con = db()
+    try:
+        activos.fijar_vida_util_fiscal(con, activo_id, vida_util_fiscal_meses)
+        return {"ok": True}
+    except ErrorActivo as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/activos/reconciliacion-fiscal", dependencies=[Perm("lectura")])
+def activos_reconciliacion_fiscal(anio: int):
+    con = db()
+    try:
+        return activos.reconciliacion_fiscal(con, anio)
+    finally:
+        con.close()
+
+
 # ---------- Marangatú (SET) ----------
 @app.get("/marangatu/{periodo}", dependencies=[Perm("lectura")])
 def marangatu_declaracion(periodo: str, saldo_favor_anterior: Optional[float] = None):

@@ -210,6 +210,111 @@ def baja_activo(con: sqlite3.Connection, activo_id: int, fecha: str, *,
             "resultado": resultado, "asiento_id": asiento_id}
 
 
+def registrar_mejora(con: sqlite3.Connection, activo_id: int, fecha: str, importe: float, *,
+                     contrapartida: str, extender_vida_util_meses: int = 0,
+                     usuario: str = "sistema") -> dict:
+    """Mejora o adición que aumenta el valor de origen del activo (renovación,
+    ampliación, repotenciación) y opcionalmente extiende su vida útil
+    restante. Se contabiliza igual que un alta: débito al mismo cuenta_activo,
+    crédito a la contrapartida (caja, banco o proveedor) por el importe pagado.
+
+    No es un "revalúo a valor razonable" (eso es una política contable que
+    excede este módulo, y normalmente requiere un contador para decidir si
+    corresponde y cómo contabilizar el excedente) -- esto es específicamente
+    para plata realmente gastada en mejorar el bien.
+    """
+    a = con.execute("SELECT * FROM activo_fijo WHERE id = ?", (activo_id,)).fetchone()
+    if a is None:
+        raise ErrorActivo(f"Activo {activo_id} no existe")
+    if a["estado"] != "ALTA":
+        raise ErrorActivo("Solo se puede mejorar un activo en estado ALTA")
+    if importe <= 0:
+        raise ErrorActivo("El importe de la mejora debe ser positivo")
+    if extender_vida_util_meses < 0:
+        raise ErrorActivo("La extensión de vida útil no puede ser negativa")
+
+    nuevo_valor = round(a["valor_alta"] + importe, 2)
+    nueva_vida = a["vida_util_meses"] + extender_vida_util_meses
+    try:
+        asiento_id = asientos.registrar(
+            con, fecha, f"Mejora de activo fijo: {a['nombre']}",
+            [Linea(a["cuenta_activo"], debe=importe, centro=a["centro_costo"]),
+             Linea(contrapartida, haber=importe)],
+            referencia=f"AF-MEJORA-{activo_id}-{fecha}", usuario=usuario, commit=False)
+        con.execute(
+            "UPDATE activo_fijo SET valor_alta = ?, vida_util_meses = ? WHERE id = ?",
+            (nuevo_valor, nueva_vida, activo_id))
+        auditar(con, "mejora", "activo_fijo", activo_id,
+               f"+{importe} vida_util={nueva_vida}m asiento={asiento_id}", usuario)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    return {"activo_id": activo_id, "valor_alta_anterior": a["valor_alta"],
+            "valor_alta_nuevo": nuevo_valor, "vida_util_meses": nueva_vida,
+            "asiento_id": asiento_id}
+
+
+def fijar_vida_util_fiscal(con: sqlite3.Connection, activo_id: int,
+                           vida_util_fiscal_meses: int | None, usuario: str = "sistema") -> None:
+    """Carga (o quita, con None) la vida útil fiscal de un activo, usada solo
+    por reconciliacion_fiscal() -- no afecta la depreciación contable."""
+    a = con.execute("SELECT 1 FROM activo_fijo WHERE id = ?", (activo_id,)).fetchone()
+    if a is None:
+        raise ErrorActivo(f"Activo {activo_id} no existe")
+    if vida_util_fiscal_meses is not None and vida_util_fiscal_meses <= 0:
+        raise ErrorActivo("La vida útil fiscal debe ser positiva")
+    con.execute("UPDATE activo_fijo SET vida_util_fiscal_meses = ? WHERE id = ?",
+               (vida_util_fiscal_meses, activo_id))
+    auditar(con, "vida_util_fiscal", "activo_fijo", activo_id, str(vida_util_fiscal_meses), usuario)
+    con.commit()
+
+
+def _meses_activo_en_anio(a, anio: int) -> int:
+    inicio_anio, fin_anio = date(anio, 1, 1), date(anio, 12, 31)
+    alta = date.fromisoformat(a["fecha_alta"])
+    baja = date.fromisoformat(a["fecha_baja"]) if a["fecha_baja"] else None
+    desde = max(alta, inicio_anio)
+    hasta = min(baja, fin_anio) if baja else fin_anio
+    if desde > hasta:
+        return 0
+    return (hasta.year - desde.year) * 12 + (hasta.month - desde.month) + 1
+
+
+def reconciliacion_fiscal(con: sqlite3.Connection, anio: int) -> dict:
+    """Compara, para los activos con `vida_util_fiscal_meses` cargado, la
+    depreciación CONTABLE asentada en el año contra la que correspondería
+    según la vida útil FISCAL (tabla de SET) -- la diferencia es el ajuste a
+    llevar a la conciliación del IRE (gravable si la fiscal fue menor a la
+    contable, deducible si fue mayor). Solo informa: no genera ningún asiento,
+    la conciliación fiscal es extracontable por naturaleza."""
+    filas = []
+    tot_contable = tot_fiscal = 0.0
+    for a in con.execute(
+            "SELECT * FROM activo_fijo WHERE vida_util_fiscal_meses IS NOT NULL "
+            "AND vida_util_fiscal_meses > 0"):
+        dep_contable = con.execute(
+            "SELECT COALESCE(SUM(importe), 0) AS s FROM depreciacion "
+            "WHERE activo_fijo_id = ? AND periodo LIKE ?", (a["id"], f"{anio}-%")).fetchone()["s"]
+        depreciable = a["valor_alta"] - a["valor_residual"]
+        cuota_fiscal = depreciable / a["vida_util_fiscal_meses"]
+        meses = _meses_activo_en_anio(a, anio)
+        dep_fiscal = round(cuota_fiscal * meses, 2)
+        diferencia = round(dep_contable - dep_fiscal, 2)
+        tot_contable += dep_contable
+        tot_fiscal += dep_fiscal
+        if abs(diferencia) > 0.005:
+            filas.append({"activo_id": a["id"], "nombre": a["nombre"],
+                         "vida_util_contable_meses": a["vida_util_meses"],
+                         "vida_util_fiscal_meses": a["vida_util_fiscal_meses"],
+                         "depreciacion_contable": round(dep_contable, 2),
+                         "depreciacion_fiscal": dep_fiscal, "diferencia": diferencia})
+    return {"anio": anio, "activos": filas,
+            "total_depreciacion_contable": round(tot_contable, 2),
+            "total_depreciacion_fiscal": round(tot_fiscal, 2),
+            "ajuste_ire": round(tot_contable - tot_fiscal, 2)}
+
+
 def libro_activos(con: sqlite3.Connection, a_fecha: str | None = None) -> dict:
     tope = a_fecha or date.today().isoformat()
     filas = []
