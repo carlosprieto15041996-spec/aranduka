@@ -11,6 +11,20 @@ def _redondear(con, x):
     return config.redondear(con, x or 0.0)
 
 
+def _variacion_pct(actual, anterior):
+    if not anterior:
+        return None
+    return round((actual - anterior) / abs(anterior) * 100, 1)
+
+
+def _tope_hace_un_anio(tope: str) -> str:
+    d = date.fromisoformat(tope)
+    try:
+        return d.replace(year=d.year - 1).isoformat()
+    except ValueError:      # 29 de febrero en un año no bisiesto
+        return d.replace(year=d.year - 1, day=28).isoformat()
+
+
 def resumen(con: sqlite3.Connection, hasta: str | None = None) -> dict:
     tope = hasta or date.today().isoformat()
 
@@ -68,6 +82,31 @@ def resumen(con: sqlite3.Connection, hasta: str | None = None) -> dict:
     inv = inventario.valoracion(con, a_fecha=tope)
     bajo_min = inventario.bajo_minimo(con)
 
+    bal = reportes.balance_general(con, tope)
+    ac, pc = bal["activo_corriente"], bal["pasivo_corriente"]
+    ratios = {
+        "liquidez_corriente": round(ac / pc, 2) if pc else None,
+        "prueba_acida": round((ac - inv["total"]) / pc, 2) if pc else None,
+        "endeudamiento": round(bal["total_pasivo"] / bal["total_activo"], 2) if bal["total_activo"] else None,
+        "rentabilidad_patrimonio": (round(er["resultado"] / bal["total_patrimonio"], 4)
+                                    if bal["total_patrimonio"] else None),
+        "margen_neto": round(er["resultado"] / er["total_ingresos"], 4) if er["total_ingresos"] else None,
+    }
+
+    anio_actual = int(tope[:4])
+    tope_anterior = _tope_hace_un_anio(tope)
+    er_actual = reportes.estado_resultados(con, f"{anio_actual}-01-01", tope)
+    er_anterior = reportes.estado_resultados(con, f"{anio_actual - 1}-01-01", tope_anterior)
+    comparacion_anual = {
+        "hasta_anterior": tope_anterior,
+        "resultado_actual": _redondear(con, er_actual["resultado"]),
+        "resultado_anterior": _redondear(con, er_anterior["resultado"]),
+        "variacion_resultado_pct": _variacion_pct(er_actual["resultado"], er_anterior["resultado"]),
+        "ventas_actual": _redondear(con, er_actual["total_ingresos"]),
+        "ventas_anterior": _redondear(con, er_anterior["total_ingresos"]),
+        "variacion_ventas_pct": _variacion_pct(er_actual["total_ingresos"], er_anterior["total_ingresos"]),
+    }
+
     ult = con.execute(
         "SELECT periodo FROM nomina WHERE tipo = 'MENSUAL' AND estado != 'ANULADA' "
         "ORDER BY periodo DESC LIMIT 1"
@@ -96,4 +135,6 @@ def resumen(con: sqlite3.Connection, hasta: str | None = None) -> dict:
         "nomina": nom,
         "ventas_mensuales": ventas_mes,
         "gastos_por_cuenta": gastos_cuenta,
+        "ratios": ratios,
+        "comparacion_anual": comparacion_anual,
     }

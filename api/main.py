@@ -1789,6 +1789,24 @@ def r_estado_resultados(desde: Optional[str] = None, hasta: Optional[str] = None
         con.close()
 
 
+@app.get("/reportes/flujo-efectivo", dependencies=[Perm("lectura")])
+def r_flujo_efectivo(desde: str, hasta: str):
+    con = db()
+    try:
+        return reportes.flujo_efectivo(con, desde, hasta)
+    finally:
+        con.close()
+
+
+@app.get("/reportes/estado-patrimonio", dependencies=[Perm("lectura")])
+def r_estado_patrimonio(desde: str, hasta: str):
+    con = db()
+    try:
+        return reportes.estado_patrimonio(con, desde, hasta)
+    finally:
+        con.close()
+
+
 @app.get("/reportes/libro-mayor", dependencies=[Perm("lectura")])
 def r_libro_mayor(desde: Optional[str] = None, hasta: Optional[str] = None,
                   incluir_sin_movimiento: bool = False):
@@ -3195,10 +3213,10 @@ def post_regularizar(anio: int, fecha: Optional[str] = None):
 
 
 @app.post("/cierre/{anio}/cerrar", dependencies=[Perm("ejercicio.cerrar")])
-def post_cerrar(anio: int, fecha: Optional[str] = None):
+def post_cerrar(anio: int, fecha: Optional[str] = None, forzar: bool = False):
     con = db()
     try:
-        return cierre.cerrar_ejercicio(con, anio, fecha)
+        return cierre.cerrar_ejercicio(con, anio, fecha, forzar=forzar)
     except ErrorCierre as e:
         raise HTTPException(400, str(e))
     finally:
@@ -3206,10 +3224,10 @@ def post_cerrar(anio: int, fecha: Optional[str] = None):
 
 
 @app.post("/cierre/{anio}/reabrir", dependencies=[Perm("*")])
-def post_reabrir(anio: int):
+def post_reabrir(anio: int, forzar: bool = False):
     con = db()
     try:
-        cierre.reabrir_ejercicio(con, anio)
+        cierre.reabrir_ejercicio(con, anio, forzar=forzar)
         return {"ok": True}
     except ErrorCierre as e:
         raise HTTPException(400, str(e))

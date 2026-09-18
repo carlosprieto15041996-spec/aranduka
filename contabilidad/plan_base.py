@@ -47,6 +47,8 @@ PLAN_BASE = [
     ("4760", "IPS - aportes a pagar", "PASIVO", None),
     ("52", "Deudas financieras a corto plazo", "PASIVO", None),
     ("5200", "Préstamos bancarios a corto plazo", "PASIVO", "52"),
+    ("55", "Deudas financieras a largo plazo", "PASIVO", None),
+    ("5500", "Préstamos bancarios a largo plazo", "PASIVO", "55"),
 
     # --- PATRIMONIO ---
     ("10", "Capital", "PATRIMONIO", None),

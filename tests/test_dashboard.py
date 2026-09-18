@@ -41,3 +41,26 @@ def test_resumen_con_datos(con):
     assert meses["2026-01"] == 10_000_000
     assert r["gastos_por_cuenta"][0]["cuenta"] == "6210"
     assert len(r["tesoreria_detalle"]) == 2   # 5700 y 5720
+
+
+def test_ratios_financieros(con):
+    asientos.registrar(con, "2026-01-02", "Capital", [
+        Linea("5720", debe=10_000_000), Linea("1000", haber=10_000_000)])
+    asientos.registrar(con, "2026-01-10", "Compra a crédito", [
+        Linea("6000", debe=4_000_000), Linea("4000", haber=4_000_000)])
+    r = dashboard.resumen(con, hasta="2026-03-01")
+    # activo corriente 10M (caja), pasivo corriente 4M (proveedores)
+    assert r["ratios"]["liquidez_corriente"] == 2.5
+    assert r["ratios"]["endeudamiento"] == round(4_000_000 / 10_000_000, 2)
+
+
+def test_comparacion_anual(con):
+    asientos.registrar(con, "2025-06-01", "Venta año pasado", [
+        Linea("5720", debe=5_000_000), Linea("7000", haber=5_000_000)])
+    asientos.registrar(con, "2026-06-01", "Venta este año", [
+        Linea("5720", debe=8_000_000), Linea("7000", haber=8_000_000)])
+    r = dashboard.resumen(con, hasta="2026-12-31")
+    comp = r["comparacion_anual"]
+    assert comp["ventas_actual"] == 8_000_000
+    assert comp["ventas_anterior"] == 5_000_000
+    assert comp["variacion_ventas_pct"] == 60.0

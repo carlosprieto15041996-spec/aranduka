@@ -100,3 +100,44 @@ def test_libro_diario(con):
     d = lf.libro_diario(con, "2026-01-01", "2026-12-31")
     assert len(d["asientos"]) == 6   # capital + venta + cobro + compra + pago + alquiler
     assert d["total_debe"] == d["total_haber"]
+
+
+def test_cerrar_bloquea_si_falta_depreciar_diciembre(con):
+    from contabilidad import activos
+    _operacion_base(con)
+    activos.alta_activo(con, "Notebook", "2026-01-01", 3_600_000, 36,
+                        cuenta_activo="2170", contrapartida="1000", generar_asiento=True)
+    activos.depreciar_periodo(con, 2026, 1)   # solo enero: falta hasta diciembre
+    cierre.regularizar(con, 2026)
+    with pytest.raises(ErrorCierre, match="sin depreciar"):
+        cierre.cerrar_ejercicio(con, 2026)
+    assert cierre.estado_cierre(con, 2026)["prerequisitos_pendientes"]
+    # forzar=True lo deja pasar igual, a propósito
+    r = cierre.cerrar_ejercicio(con, 2026, forzar=True)
+    assert r["cerrado"]
+
+
+def test_cerrar_no_bloquea_si_la_depreciacion_esta_al_dia(con):
+    from contabilidad import activos
+    _operacion_base(con)
+    activos.alta_activo(con, "Notebook", "2026-01-01", 3_600_000, 12,
+                        cuenta_activo="2170", contrapartida="1000", generar_asiento=True)
+    for mes in range(1, 13):
+        activos.depreciar_periodo(con, 2026, mes)
+    cierre.regularizar(con, 2026)
+    assert cierre.estado_cierre(con, 2026)["prerequisitos_pendientes"] == []
+    r = cierre.cerrar_ejercicio(con, 2026)
+    assert r["cerrado"]
+
+
+def test_reabrir_bloquea_si_el_siguiente_ya_esta_regularizado(con):
+    _operacion_base(con)
+    cierre.regularizar(con, 2026)
+    cierre.cerrar_ejercicio(con, 2026)
+    asientos.registrar(con, "2027-01-10", "Venta 2027", [
+        Linea("5720", debe=1_000_000), Linea("7000", haber=1_000_000)], abrir_ejercicio=True)
+    cierre.regularizar(con, 2027)
+    with pytest.raises(ErrorCierre, match="2027"):
+        cierre.reabrir_ejercicio(con, 2026)
+    cierre.reabrir_ejercicio(con, 2026, forzar=True)   # override explícito, sí funciona
+    assert not cierre.estado_cierre(con, 2026)["cerrado"]

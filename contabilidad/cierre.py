@@ -35,6 +35,29 @@ def _tiene_asiento(con, referencia) -> bool:
                        (referencia,)).fetchone() is not None
 
 
+def _prerequisitos_cierre(con, anio: int) -> list[str]:
+    """Chequeos que un cierre mecánico (traspasar saldos) no puede detectar por
+    sí solo: activos fijos sin depreciar hasta diciembre del año que se quiere
+    cerrar. Cerrar sin esto deja el resultado del ejercicio sistemáticamente
+    inflado (falta el gasto de depreciación de esos meses)."""
+    problemas = []
+    fin = f"{anio}-12-31"
+    for a in con.execute(
+            "SELECT id, nombre, vida_util_meses FROM activo_fijo "
+            "WHERE estado = 'ALTA' AND fecha_alta <= ?", (fin,)).fetchall():
+        meses_dep = con.execute(
+            "SELECT COUNT(*) AS n FROM depreciacion WHERE activo_fijo_id = ?",
+            (a["id"],)).fetchone()["n"]
+        if meses_dep >= a["vida_util_meses"]:
+            continue   # ya depreciado por completo, no queda nada pendiente
+        if not con.execute(
+                "SELECT 1 FROM depreciacion WHERE activo_fijo_id = ? AND periodo = ?",
+                (a["id"], f"{anio}-12")).fetchone():
+            problemas.append(
+                f"El activo '{a['nombre']}' no tiene corrida la depreciación de diciembre de {anio}")
+    return problemas
+
+
 def estado_cierre(con: sqlite3.Connection, anio: int) -> dict:
     e = _ejercicio(con, anio)
     ini, fin = f"{anio}-01-01", f"{anio}-12-31"
@@ -47,6 +70,7 @@ def estado_cierre(con: sqlite3.Connection, anio: int) -> dict:
         "resultado": er["resultado"],
         "total_ingresos": er["total_ingresos"],
         "total_gastos": er["total_gastos"],
+        "prerequisitos_pendientes": _prerequisitos_cierre(con, anio),
     }
 
 
@@ -97,13 +121,21 @@ def regularizar(con: sqlite3.Connection, anio: int, fecha: str | None = None,
     return aid
 
 
-def cerrar_ejercicio(con: sqlite3.Connection, anio: int, fecha: str | None = None,
-                     usuario: str = "sistema") -> dict:
+def cerrar_ejercicio(con: sqlite3.Connection, anio: int, fecha: str | None = None, *,
+                     forzar: bool = False, usuario: str = "sistema") -> dict:
     e = _ejercicio(con, anio)
     if e["cerrado"]:
         raise ErrorCierre("El ejercicio ya está cerrado")
     if not _tiene_asiento(con, f"REGULARIZACION-{anio}"):
         raise ErrorCierre("Primero hay que regularizar el ejercicio")
+    if not forzar:
+        pendientes = _prerequisitos_cierre(con, anio)
+        if pendientes:
+            raise ErrorCierre(
+                "Hay activos fijos sin depreciar del año " + str(anio) + ": " +
+                "; ".join(pendientes) +
+                ". Corré la depreciación de los meses que falten, o pasá forzar=True "
+                "si es intencional.")
     fecha = fecha or f"{anio}-12-31"
 
     saldo = con.execute(
@@ -137,8 +169,17 @@ def cerrar_ejercicio(con: sqlite3.Connection, anio: int, fecha: str | None = Non
     return {"anio": anio, "resultado": round(-saldo, 2), "asiento_traspaso": aid, "cerrado": True}
 
 
-def reabrir_ejercicio(con: sqlite3.Connection, anio: int, usuario: str = "sistema") -> None:
+def reabrir_ejercicio(con: sqlite3.Connection, anio: int, *, forzar: bool = False,
+                      usuario: str = "sistema") -> None:
     _ejercicio(con, anio)
+    if not forzar:
+        siguiente = con.execute("SELECT cerrado FROM ejercicio WHERE anio = ?", (anio + 1,)).fetchone()
+        depende = (siguiente is not None and siguiente["cerrado"]) or _tiene_asiento(
+            con, f"REGULARIZACION-{anio + 1}")
+        if depende:
+            raise ErrorCierre(
+                f"El ejercicio {anio + 1} ya fue regularizado o cerrado y sus saldos parten de "
+                f"los de {anio}: reabrí primero {anio + 1} (o pasá forzar=True si sabés lo que hacés).")
     con.execute("UPDATE ejercicio SET cerrado = 0 WHERE anio = ?", (anio,))
     auditar(con, "reabrir", "ejercicio", anio, None, usuario)
     con.commit()
