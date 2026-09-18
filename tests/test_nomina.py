@@ -163,3 +163,49 @@ def test_planilla_ips_y_libro_sueldos(con):
     ls = nomina.libro_sueldos(con, "2026-01")
     assert len(ls["empleados"]) == 2
     assert ls["totales"]["total_devengado"] == 7_000_000
+
+
+def test_salario_bajo_minimo_rechaza_salvo_override(con):
+    with pytest.raises(ErrorNomina, match="mínimo"):
+        nomina.crear_empleado(con, "Medio Turno", 1_000_000)
+    eid = nomina.crear_empleado(con, "Medio Turno", 1_000_000, permitir_bajo_minimo=True)
+    assert nomina.obtener_empleado(con, eid)["salario_base"] == 1_000_000
+
+
+def test_liquidacion_masiva_calcula_contabiliza_y_paga(con):
+    e1 = nomina.crear_empleado(con, "Ana", 3_000_000)
+    e2 = nomina.crear_empleado(con, "Beto", 4_000_000)
+    pre = nomina.resumen_mes(con, "2026-03")
+    assert pre["pendientes"] == 2
+
+    r = nomina.calcular_mes(con, "2026-03", "2026-03-05")
+    assert r["creados"] == 2 and not r["errores"]
+    # es idempotente: correr de nuevo no duplica, solo omite a los ya calculados
+    r2 = nomina.calcular_mes(con, "2026-03", "2026-03-05")
+    assert r2["creados"] == 0 and r2["omitidos"] == 2
+
+    rc = nomina.contabilizar_mes(con, "2026-03")
+    assert rc["contabilizadas"] == 2 and not rc["errores"]
+
+    rp = nomina.pagar_mes(con, "2026-03", "2026-03-10")
+    assert rp["pagadas"] == 2 and not rp["errores"]
+
+    for eid in (e1, e2):
+        nid = con.execute("SELECT id FROM nomina WHERE empleado_id=? AND periodo='2026-03'",
+                          (eid,)).fetchone()["id"]
+        assert nomina._nomina(con, nid)["estado"] == "PAGADA"
+
+
+def test_saldo_vacaciones_devengadas_menos_tomadas(con):
+    from contabilidad import liquidaciones
+    emp = nomina.crear_empleado(con, "Con Antigüedad", 3_000_000, fecha_ingreso="2020-01-01")
+    saldo = liquidaciones.saldo_vacaciones(con, emp, a_fecha="2026-01-01")
+    assert saldo["antiguedad_meses"] > 60   # más de 5 años -> 18 días/año
+    assert saldo["dias_tomados"] == 0
+    assert saldo["dias_pendientes"] == saldo["dias_devengados"]
+
+    liquidaciones.registrar_vacaciones(con, emp, "2025-01-10", "2025-01-22", "2025-01-05",
+                                       dias=12, generar_asiento=False)
+    saldo2 = liquidaciones.saldo_vacaciones(con, emp, a_fecha="2026-01-01")
+    assert saldo2["dias_tomados"] == 12
+    assert saldo2["dias_pendientes"] == round(saldo["dias_devengados"] - 12, 2)

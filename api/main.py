@@ -1601,6 +1601,7 @@ class EmpleadoIn(BaseModel):
     aporta_ips: bool = True
     regimen_irp: bool = False
     forma_pago: str = "transferencia"
+    permitir_bajo_minimo: bool = False
 
 
 class NovedadesIn(BaseModel):
@@ -1638,7 +1639,8 @@ def crear_empleado(e: EmpleadoIn):
         eid = nomina.crear_empleado(con, e.nombre, e.salario_base, ci=e.ci,
                                     fecha_ingreso=e.fecha_ingreso, cargo=e.cargo, hijos=e.hijos,
                                     aporta_ips=e.aporta_ips, regimen_irp=e.regimen_irp,
-                                    forma_pago=e.forma_pago)
+                                    forma_pago=e.forma_pago,
+                                    permitir_bajo_minimo=e.permitir_bajo_minimo)
         return dict(nomina.obtener_empleado(con, eid))
     except ErrorNomina as ex:
         raise HTTPException(400, str(ex))
@@ -1699,6 +1701,54 @@ def anular_nomina_ep(nomina_id: int):
         nomina.anular(con, nomina_id)
         return {"ok": True}
     except ErrorNomina as ex:
+        raise HTTPException(400, str(ex))
+    finally:
+        con.close()
+
+
+@app.get("/nominas/mes/{periodo}", dependencies=[Perm("lectura")])
+def nominas_mes_resumen(periodo: str):
+    con = db()
+    try:
+        return nomina.resumen_mes(con, periodo)
+    finally:
+        con.close()
+
+
+@app.post("/nominas/mes/{periodo}/calcular", dependencies=[Perm("nomina.calcular")])
+def nominas_mes_calcular(periodo: str, fecha_pago: str):
+    con = db()
+    try:
+        return nomina.calcular_mes(con, periodo, fecha_pago)
+    finally:
+        con.close()
+
+
+@app.post("/nominas/mes/{periodo}/contabilizar", dependencies=[Perm("nomina.contabilizar")])
+def nominas_mes_contabilizar(periodo: str, fecha: Optional[str] = None):
+    con = db()
+    try:
+        return nomina.contabilizar_mes(con, periodo, fecha)
+    finally:
+        con.close()
+
+
+@app.post("/nominas/mes/{periodo}/pagar", dependencies=[Perm("nomina.pagar")])
+def nominas_mes_pagar(periodo: str, fecha: str, cuenta_tesoreria: str = "5720"):
+    con = db()
+    try:
+        return nomina.pagar_mes(con, periodo, fecha, cuenta_tesoreria=cuenta_tesoreria)
+    finally:
+        con.close()
+
+
+@app.get("/empleados/{empleado_id}/vacaciones-saldo", dependencies=[Perm("lectura")])
+def empleado_saldo_vacaciones(empleado_id: int, a_fecha: Optional[str] = None):
+    from contabilidad import liquidaciones
+    con = db()
+    try:
+        return liquidaciones.saldo_vacaciones(con, empleado_id, a_fecha)
+    except liquidaciones.ErrorLiquidacion as ex:
         raise HTTPException(400, str(ex))
     finally:
         con.close()

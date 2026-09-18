@@ -92,6 +92,33 @@ def registrar_vacaciones(con: sqlite3.Connection, empleado_id: int, fecha_desde:
     return cur.lastrowid
 
 
+def saldo_vacaciones(con: sqlite3.Connection, empleado_id: int, a_fecha: str | None = None) -> dict:
+    """Días de vacaciones devengados según antigüedad (art. 218 CT) menos los
+    ya tomados (tabla `vacaciones`) = saldo pendiente. Aproximación, igual que
+    el resto de los cálculos de este módulo: el devengo real es discreto (un
+    peldaño de días por cada aniversario cumplido, y la escala 12/18/30 sube
+    en los aniversarios 5 y 10); acá se suma peldaño por peldaño y se prorratea
+    solo el tramo del aniversario en curso."""
+    e = obtener_empleado(con, empleado_id)
+    if not e["fecha_ingreso"]:
+        raise ErrorLiquidacion("El empleado no tiene fecha de ingreso registrada")
+    a_fecha = a_fecha or date.today().isoformat()
+    antig = _meses_entre(e["fecha_ingreso"], a_fecha)
+    if antig < 12:
+        return {"empleado_id": empleado_id, "antiguedad_meses": round(antig, 1),
+                "dias_devengados": 0.0, "dias_tomados": 0.0, "dias_pendientes": 0.0}
+    anios_completos = int(antig // 12)
+    devengado = sum(dias_vacaciones(n * 12) for n in range(1, anios_completos + 1))
+    meses_tramo_actual = antig - anios_completos * 12
+    devengado += dias_vacaciones(antig) * meses_tramo_actual / 12
+    tomados = con.execute(
+        "SELECT COALESCE(SUM(dias), 0) AS s FROM vacaciones WHERE empleado_id = ?",
+        (empleado_id,)).fetchone()["s"]
+    return {"empleado_id": empleado_id, "antiguedad_meses": round(antig, 1),
+            "dias_devengados": round(devengado, 2), "dias_tomados": round(tomados, 2),
+            "dias_pendientes": round(devengado - tomados, 2)}
+
+
 # ------------------------------------------------------------ liquidación final
 def calcular_liquidacion(con: sqlite3.Connection, empleado_id: int, fecha_egreso: str,
                          motivo: str, *, con_justa_causa: bool = False,

@@ -34,9 +34,15 @@ def crear_empleado(con: sqlite3.Connection, nombre: str, salario_base: float, *,
                    ci: str | None = None, fecha_ingreso: str | None = None,
                    cargo: str | None = None, hijos: int = 0, aporta_ips: bool = True,
                    regimen_irp: bool = False, forma_pago: str = "transferencia",
-                   usuario: str = "sistema") -> int:
+                   permitir_bajo_minimo: bool = False, usuario: str = "sistema") -> int:
     if salario_base <= 0:
         raise ErrorNomina("El salario base debe ser positivo")
+    minimo = config.get_float(con, "py_salario_minimo", 2_798_309)
+    if salario_base < minimo and not permitir_bajo_minimo:
+        raise ErrorNomina(
+            f"El salario base ({salario_base:,.0f}) está por debajo del mínimo legal "
+            f"({minimo:,.0f}). Si corresponde igual (jornada reducida, aprendizaje, etc.), "
+            "pasá permitir_bajo_minimo=True.")
     try:
         cur = con.execute(
             "INSERT INTO empleado (ci, nombre, fecha_ingreso, cargo, salario_base, hijos, "
@@ -68,6 +74,12 @@ def listar_empleados(con: sqlite3.Connection, solo_activos: bool = True) -> list
 # ------------------------------------------------------------- cálculo
 def calcular(con: sqlite3.Connection, empleado_id: int, periodo: str, fecha_pago: str,
             novedades: Novedades | dict | None = None, usuario: str = "sistema") -> int:
+    # NOTA: solo MENSUAL por ahora -- soportar QUINCENAL además exige ampliar
+    # el CHECK(tipo IN (...)) de la tabla `nomina`, que ya existe desde la
+    # creación de la base en instalaciones reales (a diferencia de un CHECK
+    # agregado después, esto requeriría reconstruir la tabla en SQLite y
+    # tocar el constraint en PostgreSQL) -- se deja pendiente como una
+    # migración de esquema aparte, deliberada, no como parte de este lote.
     e = obtener_empleado(con, empleado_id)
     if con.execute("SELECT 1 FROM nomina WHERE empleado_id = ? AND periodo = ?",
                    (empleado_id, periodo)).fetchone():
@@ -199,6 +211,75 @@ def anular(con: sqlite3.Connection, nomina_id: int, fecha: str | None = None,
     except Exception:
         con.rollback()
         raise
+
+
+# ------------------------------------------------------------- liquidación masiva
+def resumen_mes(con: sqlite3.Connection, periodo: str) -> dict:
+    """Vista previa de la liquidación del mes: quién ya tiene nómina calculada
+    para `periodo` y quién falta, sin crear nada."""
+    filas = []
+    for e in listar_empleados(con, solo_activos=True):
+        n = con.execute("SELECT id, estado FROM nomina WHERE empleado_id = ? AND periodo = ?",
+                        (e["id"], periodo)).fetchone()
+        filas.append({"empleado_id": e["id"], "nombre": e["nombre"],
+                      "calculada": n is not None,
+                      "nomina_id": n["id"] if n else None,
+                      "estado": n["estado"] if n else None})
+    return {"periodo": periodo, "empleados": filas,
+            "pendientes": sum(1 for f in filas if not f["calculada"])}
+
+
+def calcular_mes(con: sqlite3.Connection, periodo: str, fecha_pago: str, *,
+                 novedades_por_empleado: dict[int, dict] | None = None,
+                 usuario: str = "sistema") -> dict:
+    """Calcula la nómina de `periodo` para todos los empleados activos que
+    todavía no la tienen. `novedades_por_empleado` (opcional) mapea
+    empleado_id -> novedades específicas de ese empleado (horas extra,
+    anticipos, etc.); el resto usa novedades por defecto (30 días, sin extras)."""
+    novedades_por_empleado = novedades_por_empleado or {}
+    creados, omitidos, errores = 0, 0, []
+    for e in listar_empleados(con, solo_activos=True):
+        if con.execute("SELECT 1 FROM nomina WHERE empleado_id = ? AND periodo = ?",
+                       (e["id"], periodo)).fetchone():
+            omitidos += 1
+            continue
+        try:
+            calcular(con, e["id"], periodo, fecha_pago,
+                    novedades_por_empleado.get(e["id"]), usuario=usuario)
+            creados += 1
+        except ErrorNomina as ex:
+            errores.append({"empleado_id": e["id"], "nombre": e["nombre"], "error": str(ex)})
+    return {"periodo": periodo, "creados": creados, "omitidos": omitidos, "errores": errores}
+
+
+def contabilizar_mes(con: sqlite3.Connection, periodo: str, fecha: str | None = None,
+                     usuario: str = "sistema") -> dict:
+    """Contabiliza todas las nóminas CALCULADAS de `periodo`."""
+    ids = [r["id"] for r in con.execute(
+        "SELECT id FROM nomina WHERE periodo = ? AND estado = 'CALCULADA'", (periodo,))]
+    contabilizadas, errores = 0, []
+    for nid in ids:
+        try:
+            contabilizar(con, nid, fecha, usuario=usuario)
+            contabilizadas += 1
+        except (ErrorNomina, asientos.ErrorAsiento) as ex:
+            errores.append({"nomina_id": nid, "error": str(ex)})
+    return {"periodo": periodo, "contabilizadas": contabilizadas, "errores": errores}
+
+
+def pagar_mes(con: sqlite3.Connection, periodo: str, fecha: str, *,
+             cuenta_tesoreria: str = "5720", usuario: str = "sistema") -> dict:
+    """Paga todas las nóminas CONTABILIZADAS de `periodo`."""
+    ids = [r["id"] for r in con.execute(
+        "SELECT id FROM nomina WHERE periodo = ? AND estado = 'CONTABILIZADA'", (periodo,))]
+    pagadas, errores = 0, []
+    for nid in ids:
+        try:
+            pagar(con, nid, fecha, cuenta_tesoreria=cuenta_tesoreria, usuario=usuario)
+            pagadas += 1
+        except (ErrorNomina, asientos.ErrorAsiento) as ex:
+            errores.append({"nomina_id": nid, "error": str(ex)})
+    return {"periodo": periodo, "pagadas": pagadas, "errores": errores}
 
 
 # ------------------------------------------------------------- aguinaldo
