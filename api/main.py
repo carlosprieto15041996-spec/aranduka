@@ -2978,6 +2978,8 @@ def ire_contribuyente(anio: int,
                       ingresos_no_gravados: float = 0.0,
                       anticipos: Optional[float] = None,
                       retenciones_sufridas: Optional[float] = None,
+                      percepciones: float = 0.0,
+                      saldo_favor_anterior: float = 0.0,
                       regimen: str = "ire_general"):
     """Liquidación anual de IRE del cliente persona jurídica (formulario 500)."""
     con = db()
@@ -2985,7 +2987,42 @@ def ire_contribuyente(anio: int,
         return liquidaciones.liquidacion_ire(
             con, anio, ajustes_no_deducibles=ajustes_no_deducibles,
             ingresos_no_gravados=ingresos_no_gravados, anticipos=anticipos,
-            retenciones_sufridas=retenciones_sufridas, regimen=regimen)
+            retenciones_sufridas=retenciones_sufridas, percepciones=percepciones,
+            saldo_favor_anterior=saldo_favor_anterior, regimen=regimen)
+    finally:
+        con.close()
+
+
+@app.post("/ire/{anio}/confirmar", dependencies=[Perm("asiento.crear")])
+def ire_confirmar(anio: int,
+                  ajustes_no_deducibles: float = 0.0,
+                  ingresos_no_gravados: float = 0.0,
+                  anticipos: Optional[float] = None,
+                  retenciones_sufridas: Optional[float] = None,
+                  percepciones: float = 0.0,
+                  saldo_favor_anterior: float = 0.0,
+                  regimen: str = "ire_general"):
+    con = db()
+    try:
+        return liquidaciones.confirmar_ire(
+            con, anio, ajustes_no_deducibles=ajustes_no_deducibles,
+            ingresos_no_gravados=ingresos_no_gravados, anticipos=anticipos,
+            retenciones_sufridas=retenciones_sufridas, percepciones=percepciones,
+            saldo_favor_anterior=saldo_favor_anterior, regimen=regimen)
+    except ErrorLiquidacion as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/ire/{anio}/reabrir", dependencies=[Perm("asiento.crear")])
+def ire_reabrir(anio: int, forzar: bool = False):
+    con = db()
+    try:
+        liquidaciones.reabrir_ire(con, anio, forzar=forzar)
+        return {"ok": True}
+    except ErrorLiquidacion as e:
+        raise HTTPException(400, str(e))
     finally:
         con.close()
 

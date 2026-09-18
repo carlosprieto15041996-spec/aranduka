@@ -218,6 +218,72 @@ def test_anticipos_mora_sobre_cuota_vencida_sin_pagar(con):
     assert all(c["id"] != p[0]["id"] for c in r2["cuotas_vencidas"])
 
 
+def _resultado_neto(con, anio, ingreso, gasto):
+    if ingreso:
+        asientos.registrar(con, f"{anio}-05-01", f"venta {anio}",
+                           [asientos.Linea("1000", debe=ingreso), asientos.Linea("7000", haber=ingreso)],
+                           abrir_ejercicio=True)
+    if gasto:
+        asientos.registrar(con, f"{anio}-05-02", f"gasto {anio}",
+                           [asientos.Linea("6290", debe=gasto), asientos.Linea("1000", haber=gasto)],
+                           abrir_ejercicio=True)
+
+
+def test_ire_compensa_perdida_de_ejercicios_anteriores(con):
+    """art. 18 Ley 6380/2019 (casillas 96/100/101 del F.500): la pérdida
+    fiscal se compensa hasta el 20% de la utilidad fiscal del ejercicio,
+    y lo no compensado se traslada -- consumiendo primero la pérdida más
+    vieja, porque es la que antes vence de la ventana de 5 años."""
+    _resultado_neto(con, 2024, 0, 100_000_000)     # pérdida 2024 = 100M
+    r24 = liquidaciones.confirmar_ire(con, 2024)
+    assert r24["perdida_fiscal_ejercicio"] == 100_000_000
+    assert r24["impuesto_liquidado"] == 0
+
+    _resultado_neto(con, 2025, 200_000_000, 0)     # utilidad 2025 = 200M
+    r25 = liquidaciones.liquidacion_ire(con, 2025)
+    assert r25["perdida_arrastrable_anterior"] == 100_000_000
+    assert r25["perdida_compensada"] == 40_000_000   # tope: 20% de 200M
+    assert r25["perdida_trasladable"] == 60_000_000
+    assert r25["renta_neta_imponible"] == 160_000_000
+    assert r25["impuesto_liquidado"] == 16_000_000
+    liquidaciones.confirmar_ire(con, 2025)
+    # el remanente de 2024 quedó en 60M después de que 2025 consumiera 40M
+    saldo_2024 = con.execute(
+        "SELECT perdida_trasladable FROM ire_liquidacion WHERE anio=2024").fetchone()[0]
+    assert saldo_2024 == 60_000_000
+
+    _resultado_neto(con, 2026, 1_000_000_000, 0)   # utilidad grande: compensa el resto
+    r26 = liquidaciones.liquidacion_ire(con, 2026)
+    assert r26["perdida_arrastrable_anterior"] == 60_000_000   # no se duplica el remanente de 2024
+    assert r26["perdida_compensada"] == 60_000_000
+    assert r26["renta_neta_imponible"] == 940_000_000
+    liquidaciones.confirmar_ire(con, 2026)
+    for anio in (2024, 2025, 2026):
+        saldo = con.execute(
+            "SELECT perdida_trasladable FROM ire_liquidacion WHERE anio=?", (anio,)).fetchone()[0]
+        assert saldo == 0
+
+
+def test_ire_perdida_fuera_de_la_ventana_de_5_anios_no_se_arrastra(con):
+    _resultado_neto(con, 2018, 0, 50_000_000)
+    liquidaciones.confirmar_ire(con, 2018)
+    _resultado_neto(con, 2024, 300_000_000, 0)   # 2024 - 2018 = 6 años: ya venció
+    r = liquidaciones.liquidacion_ire(con, 2024)
+    assert r["perdida_arrastrable_anterior"] == 0
+    assert r["impuesto_liquidado"] == 30_000_000   # 10% de 300M, sin nada que compensar
+
+
+def test_reabrir_ire_bloquea_si_un_ejercicio_posterior_ya_arrastro(con):
+    _resultado_neto(con, 2024, 0, 100_000_000)
+    liquidaciones.confirmar_ire(con, 2024)
+    _resultado_neto(con, 2025, 200_000_000, 0)
+    liquidaciones.confirmar_ire(con, 2025)
+    with pytest.raises(ErrorLiquidacion, match="2025"):
+        liquidaciones.reabrir_ire(con, 2024)
+    liquidaciones.reabrir_ire(con, 2025)          # se reabre el más reciente primero
+    liquidaciones.reabrir_ire(con, 2024)          # ahora sí
+
+
 def test_ire_simple(con):
     asientos.registrar(con, "2026-04-01", "ventas",
                        [asientos.Linea("1000", debe=200_000_000), asientos.Linea("7000", haber=200_000_000)])

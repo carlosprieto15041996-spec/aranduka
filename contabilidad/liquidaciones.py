@@ -351,18 +351,45 @@ def liquidacion_irp_contribuyente(
 
 
 # ------------------------------------------------------------ IRE anual (empresas)
+_IRE_ANIOS_ARRASTRE = 5   # art. 18 Ley 6380/2019: pérdidas compensables hasta 5 años
+
+
+def _perdidas_disponibles(con, anio: int) -> list[dict]:
+    """Filas confirmadas con saldo de pérdida propia sin consumir, dentro de
+    la ventana de 5 años (art. 18 Ley 6380/2019), de la más vieja a la más
+    nueva -- se consumen en ese orden porque son las que antes vencen."""
+    return [dict(r) for r in con.execute(
+        "SELECT anio, perdida_trasladable FROM ire_liquidacion "
+        "WHERE anio BETWEEN ? AND ? AND perdida_trasladable > 0.005 ORDER BY anio",
+        (anio - _IRE_ANIOS_ARRASTRE, anio - 1))]
+
+
+def _perdidas_arrastrables(con, anio: int) -> float:
+    """Pérdidas fiscales trasladables de ejercicios anteriores todavía dentro
+    de la ventana de 5 años (casilla 96 del F.500). La porción que "superó
+    los 5 años" (casilla 98) no hace falta calcularla aparte: un ejercicio
+    fuera de este rango simplemente no entra en la suma."""
+    return round(sum(f["perdida_trasladable"] for f in _perdidas_disponibles(con, anio)), 2)
+
+
 def liquidacion_ire(con: sqlite3.Connection, anio: int, *,
                     ajustes_no_deducibles: float = 0.0, ingresos_no_gravados: float = 0.0,
                     anticipos: float | None = None, retenciones_sufridas: float | None = None,
+                    percepciones: float = 0.0, saldo_favor_anterior: float = 0.0,
                     regimen: str = "ire_general") -> dict:
-    """Liquidación anual del IRE para un cliente **persona jurídica** (formulario 500).
+    """Liquidación anual del IRE para un cliente **persona jurídica**, con
+    referencia a las casillas del Formulario N° 500 (Instructivo IRE General
+    versión 3, DNIT) para el caso GENERAL de una PyME — quedan fuera de
+    alcance (no se calculan) los regímenes especiales que ese mismo
+    formulario contempla aparte: usuarios de Zona Franca, Maquila, renta
+    presunta por forestación/inmuebles (art. 19), precios de transferencia y
+    beneficios fiscales especiales (Rubros 2, 3, 6 y 7 del formulario).
 
-    renta neta imponible = resultado contable antes de impuesto
-                           + gastos no deducibles  − ingresos no gravados
-    impuesto = renta neta imponible × tasa (10 % general)
-
-    Es una **estimación**. Los ajustes fiscales (no deducibles, límites, provisiones)
-    los define el contador; acá se cargan como un total.
+    Los "gastos/ingresos no deducibles" del régimen general (casillas 40-74)
+    son docenas de categorías legales específicas que este sistema no
+    desglosa una por una; `ajustes_no_deducibles` sigue siendo un ajuste
+    agregado que carga el contador (equivalente a la sumatoria de esas
+    casillas), no una estimación automática.
     """
     from . import config, reportes
     d, h = f"{anio}-01-01", f"{anio}-12-31"
@@ -386,47 +413,138 @@ def liquidacion_ire(con: sqlite3.Connection, anio: int, *,
             retenciones_sufridas = 0.0
 
     tasa = config.get_float(con, "py_ire_tasa", 0.10)
+    umbral_simple = config.get_float(con, "py_ire_simple_umbral", 2_000_000_000)
     if regimen == "ire_simple":
         # IRE SIMPLE: renta neta = la MENOR entre (ingresos − egresos) y el 30 % de los ingresos
+        # -- régimen sin compensación de pérdidas de ejercicios anteriores.
         por_diferencia = er["total_ingresos"] - er["total_gastos"]
         por_presuncion = er["total_ingresos"] * 0.30
-        renta_imponible = round(min(por_diferencia, por_presuncion), 2)
+        renta_neta = round(min(por_diferencia, por_presuncion), 2)
+        utilidad_fiscal = max(0.0, renta_neta)
+        perdida_fiscal = max(0.0, -renta_neta)
+        perdida_arrastrable_anterior = perdida_compensada = perdida_trasladable = 0.0
         formulario = "501"
     else:
-        renta_imponible = round(resultado_contable + (ajustes_no_deducibles or 0)
-                                - (ingresos_no_gravados or 0), 2)
+        # casilla 92/94: Resultado Fiscal del Ejercicio (Pérdida/Utilidad)
+        resultado_fiscal = round(resultado_contable + (ajustes_no_deducibles or 0)
+                                 - (ingresos_no_gravados or 0), 2)
+        utilidad_fiscal = max(0.0, resultado_fiscal)          # casilla 94
+        perdida_fiscal = max(0.0, -resultado_fiscal)          # casilla 92 (=casilla 95 en Rubro 5)
+        perdida_arrastrable_anterior = _perdidas_arrastrables(con, anio)   # casilla 96
+        perdida_total = round(perdida_fiscal + perdida_arrastrable_anterior, 2)   # casilla 97/99
+        # casilla 100: lo compensable no puede superar el 20% de la utilidad fiscal
+        perdida_compensada = round(min(perdida_total, utilidad_fiscal * 0.20), 2)
+        perdida_trasladable = round(max(0.0, perdida_total - perdida_compensada), 2)  # casilla 101
+        renta_neta = round(utilidad_fiscal - perdida_compensada, 2)    # casilla 103
         formulario = "500"
-    base = max(0.0, renta_imponible)
-    impuesto = _g(con, base * tasa)
 
-    creditos = round((anticipos or 0) + (retenciones_sufridas or 0), 2)
-    saldo = round(impuesto - creditos)
-    umbral_simple = config.get_float(con, "py_ire_simple_umbral", 2_000_000_000)
+    impuesto = _g(con, renta_neta * tasa) if renta_neta > 0 else 0   # casilla 116/120
+
+    creditos = round((anticipos or 0) + (retenciones_sufridas or 0)
+                     + (percepciones or 0) + (saldo_favor_anterior or 0), 2)  # casilla 114
+    saldo = round(impuesto - creditos)   # casilla 115 (a favor) / 123 (a pagar)
 
     return {
         "anio": anio,
         "contribuyente": config.get(con, "fe_razon_social", ""),
         "ruc": config.get(con, "fe_ruc", ""),
         "regimen": regimen,
+        "formulario": formulario,
         "tasa": tasa,
         "ingresos": _g(con, er["total_ingresos"]),
         "gastos": _g(con, er["total_gastos"]),
         "resultado_contable": _g(con, resultado_contable),
         "ajustes_no_deducibles": _g(con, ajustes_no_deducibles or 0),
         "ingresos_no_gravados": _g(con, ingresos_no_gravados or 0),
-        "renta_neta_imponible": _g(con, renta_imponible),
-        "impuesto_liquidado": impuesto,
+        "utilidad_fiscal": _g(con, utilidad_fiscal),               # casilla 94
+        "perdida_fiscal_ejercicio": _g(con, perdida_fiscal),       # casilla 92
+        "perdida_arrastrable_anterior": _g(con, perdida_arrastrable_anterior),  # casilla 96
+        "perdida_compensada": _g(con, perdida_compensada),         # casilla 100
+        "perdida_trasladable": _g(con, perdida_trasladable),       # casilla 101
+        "renta_neta_imponible": _g(con, renta_neta),               # casilla 103
+        "impuesto_liquidado": impuesto,                            # casilla 120
         "creditos": {
             "anticipos": _g(con, anticipos or 0),
             "retenciones_sufridas": _g(con, retenciones_sufridas or 0),
+            "percepciones": _g(con, percepciones or 0),
+            "saldo_favor_anterior": _g(con, saldo_favor_anterior or 0),
             "total": _g(con, creditos),
         },
         "saldo": abs(saldo),
         "resultado": "A PAGAR" if saldo > 0 else ("A FAVOR" if saldo < 0 else "SIN IMPUESTO"),
         "supera_umbral_simple": er["total_ingresos"] > umbral_simple,
         "umbral_simple": _g(con, umbral_simple),
-        "formulario": formulario,
+        "confirmado": con.execute("SELECT 1 FROM ire_liquidacion WHERE anio = ?",
+                                  (anio,)).fetchone() is not None,
     }
+
+
+def confirmar_ire(con: sqlite3.Connection, anio: int, *, usuario: str = "sistema", **kwargs) -> dict:
+    """Persiste la liquidación del año (recalculada con los mismos criterios
+    que liquidacion_ire(), pasados en `kwargs`) para que su pérdida propia (si
+    la hay) esté disponible al liquidar los próximos ejercicios (hasta 5 años,
+    art. 18 Ley 6380/2019). Sin esto, la compensación de pérdidas no tiene de
+    dónde arrastrar.
+
+    La fila de CADA año guarda solo la pérdida que ESE año generó por cuenta
+    propia (perdida_fiscal_ejercicio); lo que un año compensa lo consume de
+    las filas de ORIGEN (las más viejas primero, porque son las que antes
+    vencen), no arma un pool agregado en la fila del año que compensa -- así
+    no se cuenta dos veces el mismo remanente cuando un tercer año mira hacia
+    atrás y sumaría ambas filas.
+    """
+    r = liquidacion_ire(con, anio, **kwargs)
+    if r["regimen"] != "ire_general":
+        raise ErrorLiquidacion("Solo se confirma/arrastra pérdida en el régimen IRE general")
+    try:
+        restante = r["perdida_compensada"]
+        for fila in _perdidas_disponibles(con, anio):
+            if restante <= 0.005:
+                break
+            usar = min(restante, fila["perdida_trasladable"])
+            con.execute("UPDATE ire_liquidacion SET perdida_trasladable = ? WHERE anio = ?",
+                       (round(fila["perdida_trasladable"] - usar, 2), fila["anio"]))
+            restante = round(restante - usar, 2)
+        con.execute(
+            "INSERT INTO ire_liquidacion (anio, utilidad_fiscal, perdida_fiscal, "
+            "perdida_compensada, perdida_trasladable, renta_neta, impuesto_liquidado) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(anio) DO UPDATE SET utilidad_fiscal=excluded.utilidad_fiscal, "
+            "perdida_fiscal=excluded.perdida_fiscal, perdida_compensada=excluded.perdida_compensada, "
+            "perdida_trasladable=excluded.perdida_trasladable, renta_neta=excluded.renta_neta, "
+            "impuesto_liquidado=excluded.impuesto_liquidado, confirmado_en=datetime('now')",
+            (anio, r["utilidad_fiscal"], r["perdida_fiscal_ejercicio"], r["perdida_compensada"],
+             r["perdida_fiscal_ejercicio"], r["renta_neta_imponible"], r["impuesto_liquidado"]),
+        )
+        auditar(con, "confirmar", "ire_liquidacion", anio,
+               f"renta_neta={r['renta_neta_imponible']} impuesto={r['impuesto_liquidado']}", usuario)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    return {**r, "confirmado": True}
+
+
+def reabrir_ire(con: sqlite3.Connection, anio: int, *, forzar: bool = False,
+                usuario: str = "sistema") -> None:
+    if not con.execute("SELECT 1 FROM ire_liquidacion WHERE anio = ?", (anio,)).fetchone():
+        raise ErrorLiquidacion(f"El IRE {anio} no está confirmado")
+    if not forzar:
+        # un ejercicio posterior ya confirmado pudo haber arrastrado la
+        # perdida_trasladable de este año (art. 18, ventana de 5 años); si se
+        # reabre y se recalcula distinto, ese arrastre queda desactualizado
+        posteriores = con.execute(
+            "SELECT anio FROM ire_liquidacion WHERE anio BETWEEN ? AND ? ORDER BY anio",
+            (anio + 1, anio + _IRE_ANIOS_ARRASTRE)).fetchall()
+        if posteriores:
+            anios = ", ".join(str(p["anio"]) for p in posteriores)
+            raise ErrorLiquidacion(
+                f"Los ejercicios {anios} ya están confirmados y pueden haber arrastrado la "
+                f"pérdida de {anio}; reabrilos primero (del más reciente al más viejo), o "
+                "pasá forzar=True si sabés lo que hacés.")
+    con.execute("DELETE FROM ire_liquidacion WHERE anio = ?", (anio,))
+    auditar(con, "reabrir", "ire_liquidacion", anio, None, usuario)
+    con.commit()
 
 
 # ------------------------------------------------------------ DDJJ informativa IRP (form. 515)

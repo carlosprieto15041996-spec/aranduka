@@ -149,6 +149,23 @@ CREATE TABLE IF NOT EXISTS familiar_cargo (
     hasta       TEXT
 );
 
+-- Liquidación anual del IRE confirmada, un registro por ejercicio: hace
+-- falta persistirla (no alcanza con recalcular) porque la pérdida fiscal es
+-- arrastrable hasta 5 años (art. 18 Ley 6380/2019, casillas 96/98/101 del
+-- Formulario 500) y los ajustes que cargó el contador ese año no se guardan
+-- en ningún otro lado.
+CREATE TABLE IF NOT EXISTS ire_liquidacion (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    anio                INTEGER NOT NULL UNIQUE,
+    utilidad_fiscal     REAL NOT NULL DEFAULT 0,   -- casilla 94 (0 si el ejercicio dio pérdida)
+    perdida_fiscal      REAL NOT NULL DEFAULT 0,   -- casilla 92 (0 si el ejercicio dio utilidad)
+    perdida_compensada  REAL NOT NULL DEFAULT 0,   -- casilla 100
+    perdida_trasladable REAL NOT NULL DEFAULT 0,   -- casilla 101, a favor de los próximos ejercicios
+    renta_neta          REAL NOT NULL DEFAULT 0,   -- casilla 103
+    impuesto_liquidado  REAL NOT NULL DEFAULT 0,   -- casilla 120
+    confirmado_en       TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Anticipos del impuesto a la renta (IRE / IRP) a cuenta del ejercicio.
 CREATE TABLE IF NOT EXISTS anticipo (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
