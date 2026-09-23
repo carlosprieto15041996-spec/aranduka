@@ -94,7 +94,8 @@ def test_periodos_en_mes():
 def test_marcar_y_estado(control):
     e = empresas.crear(control, "Aurora SA", "80017726-6")
     celda = v.marcar(control, e["slug"], "iva_f120", "2026-08",
-                     {"presentado": True, "acuse": "AC-123", "monto_declarado": 4_500_000})
+                     {"presentado": True, "acuse": "AC-123", "monto_declarado": 4_500_000},
+                     hoy="2026-09-15")                       # antes del vto. (21-sep)
     assert celda["estado"] == "azul" and celda["acuse"] == "AC-123"   # presentado, falta el pago
     assert celda["presentado_en"]                            # sello automático
 

@@ -394,8 +394,9 @@ def estado_cliente_periodo(con_control, slug: str, ficha: FichaFiscal, aaaa_mm: 
 
 
 def marcar(con_control, slug: str, obligacion: str, periodo: str, cambios: dict,
-           *, usuario: str = "sistema") -> dict:
+           *, usuario: str = "sistema", hoy: str | None = None) -> dict:
     """Upsert del estado de una obligación (presentado / pagado / no aplica / nota)."""
+    hoy = hoy or date.today().isoformat()
     from . import empresas as _emp
     from .db import auditar
     if obligacion not in POR_SLUG:
@@ -409,14 +410,14 @@ def marcar(con_control, slug: str, obligacion: str, periodo: str, cambios: dict,
     campos = {k: cambios[k] for k in _CELDA_COLS if k in cambios}
     for flag, sello in (("presentado", "presentado_en"), ("pagado", "pagado_en")):
         if campos.get(flag) and sello not in campos:
-            campos[sello] = date.today().isoformat()
+            campos[sello] = hoy
     for flag in ("presentado", "pagado", "no_aplica"):
         if flag in campos:
             campos[flag] = int(bool(campos[flag]))
 
     cols = ["empresa_slug", "obligacion", "periodo", "vence", "actualizado_en",
             "actualizado_por", *campos]
-    vals = [slug, obligacion, periodo, vence, date.today().isoformat(), usuario,
+    vals = [slug, obligacion, periodo, vence, hoy, usuario,
             *campos.values()]
     sets = ", ".join(f"{c}=excluded.{c}" for c in ("vence", "actualizado_en",
                      "actualizado_por", *campos))
@@ -434,7 +435,7 @@ def marcar(con_control, slug: str, obligacion: str, periodo: str, cambios: dict,
         (slug, obligacion, periodo)).fetchone()
     da = _dias_aviso(con_control, None)
     return _celda(POR_SLUG[obligacion], periodo, ficha, dict(fila) if fila else None,
-                  date.today().isoformat(), da, con_control)
+                  hoy, da, con_control)
 
 
 def calendario(con_control, periodo: str | None = None, *, usuario: str | None = None,
