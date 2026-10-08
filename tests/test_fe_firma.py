@@ -112,7 +112,7 @@ RESP_RECHAZO = RESP_OK.replace("Aprobado", "Rechazado").replace("0260", "1000") 
 def _transmisor(certificado, respuesta, enviados):
     t = fe.TransmisorSIFEN("test", certificado=certificado)
 
-    def _post(sobre):
+    def _post(sobre, url=None):
         enviados.append(sobre)
         return respuesta
     t._post = _post
@@ -153,3 +153,73 @@ def test_respuesta_inesperada_no_cambia_estado(con, certificado):
 
 def test_sin_certificado_sigue_simulado(con):
     assert isinstance(fe.transmisor_por_defecto(con), fe.TransmisorSimulado)
+
+
+# ---------------- eventos (cancelación / inutilización) ----------------
+RESP_EVENTO_OK = """<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope"><env:Body>
+<ns2:rRetEnviEventoDe xmlns:ns2="http://ekuatia.set.gov.py/sifen/xsd"><ns2:gResProcEVe>
+<ns2:dEstRes>Aprobado</ns2:dEstRes><ns2:dProtAut>987654</ns2:dProtAut><ns2:id>1</ns2:id>
+<ns2:gResProc><ns2:dCodRes>0600</ns2:dCodRes><ns2:dMsgRes>Evento registrado correctamente</ns2:dMsgRes></ns2:gResProc>
+</ns2:gResProcEVe></ns2:rRetEnviEventoDe></env:Body></env:Envelope>"""
+RESP_EVENTO_RECHAZO = RESP_EVENTO_OK.replace("Aprobado", "Rechazado") \
+    .replace("Evento registrado correctamente", "Plazo de cancelación vencido")
+
+
+def test_firmar_evento_verificable(certificado):
+    from signxml import XMLVerifier
+    xml = fe.firmar_evento(fe.evento_cancelacion("0" * 44, "error de carga"), *certificado)
+    assert xml.index("</rEve>") < xml.index("<Signature") < xml.index("</rGesEve>")
+    assert 'URI="#1"' in xml
+    XMLVerifier().verify(xml.encode(), x509_cert=certificado[0])
+
+
+def test_motivo_de_evento_corto():
+    with pytest.raises(fe.ErrorFE, match="entre 5 y 500"):
+        fe.evento_cancelacion("0" * 44, "no")
+
+
+def test_cancelar_en_la_set(con, certificado):
+    de_id = _emitir(con)
+    fe.transmitir(con, de_id, _transmisor(certificado, RESP_OK, []))
+    enviados = []
+    t = _transmisor(certificado, RESP_EVENTO_OK, enviados)
+    r = fe.cancelar(con, de_id, "error en el monto", transmisor=t)
+    assert r["estado"] == "CANCELADO" and r["respuesta"]["protocolo"] == "987654"
+    sobre = enviados[0]
+    assert "<rEnviEventoDe" in sobre and "<rGeVeCan>" in sobre and "<Signature" in sobre
+
+
+def test_cancelacion_rechazada_no_cambia_estado(con, certificado):
+    de_id = _emitir(con)
+    fe.transmitir(con, de_id, _transmisor(certificado, RESP_OK, []))
+    with pytest.raises(fe.ErrorFE, match="Plazo de cancelación vencido"):
+        fe.cancelar(con, de_id, "error en el monto",
+                    transmisor=_transmisor(certificado, RESP_EVENTO_RECHAZO, []))
+    estado = con.execute("SELECT estado FROM documento_electronico WHERE id = ?",
+                         (de_id,)).fetchone()["estado"]
+    assert estado == "APROBADO"
+
+
+def test_cancelar_sin_certificado_es_local(con):
+    de_id = _emitir(con)
+    fe.transmitir(con, de_id)
+    assert fe.cancelar(con, de_id, "prueba local")["estado"] == "CANCELADO"
+
+
+def test_inutilizar_rango(con, certificado):
+    rechazado = _emitir(con)
+    fe.transmitir(con, rechazado, _transmisor(certificado, RESP_RECHAZO, []))
+    aprobado = _emitir(con)
+    fe.transmitir(con, aprobado, _transmisor(certificado, RESP_OK, []))
+    num = lambda i: int(con.execute("SELECT numero FROM documento_electronico WHERE id = ?",
+                                    (i,)).fetchone()["numero"])
+    t = _transmisor(certificado, RESP_EVENTO_OK, [])
+    with pytest.raises(fe.ErrorFE, match="ya tienen un DE"):
+        fe.inutilizar(con, "01", num(rechazado), num(aprobado), "salto de numeración", transmisor=t)
+    enviados = []
+    r = fe.inutilizar(con, "01", num(rechazado), num(rechazado), "rechazado por la SET",
+                      transmisor=_transmisor(certificado, RESP_EVENTO_OK, enviados))
+    assert r["inutilizados"] == [rechazado] and "<rGeVeInu>" in enviados[0]
+    estado = con.execute("SELECT estado FROM documento_electronico WHERE id = ?",
+                         (rechazado,)).fetchone()["estado"]
+    assert estado == "INUTILIZADO"

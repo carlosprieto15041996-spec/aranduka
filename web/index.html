@@ -2578,8 +2578,25 @@ async function viewFE(view){
      {t:"Fecha",k:"fecha_emision"},{t:"Estado",f:r=>`<span class="${r.estado==='APROBADO'?'ok':r.estado==='RECHAZADO'?'bad':'muted'}">${r.estado}</span>`},
      {t:"Total",num:1,f:r=>num(r.total)},{t:"CDC",f:r=>`<code style="font-size:11px">${r.cdc}</code>`},
      {t:"",f:r=>`<a href="#" onclick="abrirConToken('/facturacion-electronica/${r.id}/kude');return false">KuDE</a> ·
-        <a href="#" onclick="abrirConToken('/facturacion-electronica/${r.id}/xml','application/xml');return false">XML</a>`}], des)
+        <a href="#" onclick="abrirConToken('/facturacion-electronica/${r.id}/xml','application/xml');return false">XML</a>${
+        r.estado==='APROBADO'?` · <a href="#" data-cancelar="${r.id}">Cancelar</a>`:""}`}], des)
     : '<p class="muted">Sin documentos electrónicos. Se generan al facturar una venta o desde una integración.</p>') + "</div>";
+
+  view.querySelectorAll("[data-cancelar]").forEach(a=>a.onclick = async (e)=>{
+    e.preventDefault();
+    const motivo = prompt("Motivo de la cancelación (se envía a la SET, 5 a 500 caracteres):");
+    if(!motivo) return;
+    try{
+      await api(`/facturacion-electronica/${a.dataset.cancelar}/cancelar?motivo=${encodeURIComponent(motivo)}`, {method:"POST"});
+      viewFE(view);
+    }catch(err){ showErr(err); }
+  });
+  view.appendChild(miniForm("Inutilizar numeración", [
+    {k:"tipo_de",label:"Tipo",type:"select",options:[{v:"01",t:"Factura"},{v:"05",t:"Nota de crédito"},{v:"06",t:"Nota de débito"}]},
+    {k:"desde",label:"Desde el número",type:"number"},
+    {k:"hasta",label:"Hasta el número",type:"number"},
+    {k:"motivo",label:"Motivo"},
+  ], d=>api(`/facturacion-electronica/inutilizar?tipo_de=${d.tipo_de}&desde=${d.desde}&hasta=${d.hasta}&motivo=${encodeURIComponent(d.motivo||"")}`, {method:"POST"})));
 
   document.getElementById("fe-guardar").onclick = async ()=>{
     const claves = ["fe_razon_social","fe_ruc","fe_dv","fe_timbrado","fe_timbrado_vence",

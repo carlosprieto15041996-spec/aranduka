@@ -2552,12 +2552,22 @@ def transmitir_de(de_id: int):
         con.close()
 
 
+@app.post("/facturacion-electronica/inutilizar", dependencies=[Perm("de.cancelar")])
+def inutilizar_de(tipo_de: str, desde: int, hasta: int, motivo: str):
+    con = db()
+    try:
+        return fe.inutilizar(con, tipo_de, desde, hasta, motivo)
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
 @app.post("/facturacion-electronica/{de_id}/cancelar", dependencies=[Perm("de.cancelar")])
 def cancelar_de(de_id: int, motivo: str):
     con = db()
     try:
-        fe.cancelar(con, de_id, motivo)
-        return {"ok": True}
+        return {"ok": True, **fe.cancelar(con, de_id, motivo)}
     except ErrorFE as e:
         raise HTTPException(400, str(e))
     finally:

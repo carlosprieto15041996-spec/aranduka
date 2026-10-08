@@ -453,11 +453,19 @@ class TransmisorSimulado(Transmisor):
                 "protocolo": f"SIM-{de['cdc'][-10:]}",
                 "mensaje": "Aprobado por transmisor simulado (sin envío real a la SET)"}
 
+    def enviar_evento(self, xml_evento: str) -> dict:
+        return {"estado": "APROBADO", "protocolo": None,
+                "mensaje": "Evento registrado localmente (sin envío real a la SET)"}
+
 
 # WSDL de los web services de SIFEN (síncronos).
 SIFEN_WS = {
     "test": "https://sifen-test.set.gov.py/de/ws/sync/recibe.wsdl",
     "produccion": "https://sifen.set.gov.py/de/ws/sync/recibe.wsdl",
+}
+SIFEN_WS_EVENTOS = {
+    "test": "https://sifen-test.set.gov.py/de/ws/eventos/evento.wsdl",
+    "produccion": "https://sifen.set.gov.py/de/ws/eventos/evento.wsdl",
 }
 
 
@@ -612,7 +620,7 @@ class TransmisorSIFEN(Transmisor):
             f'<xDE>{rde}</xDE></rEnviDe>'
             '</soap:Body></soap:Envelope>')
 
-    def _post(self, sobre: str) -> str:
+    def _post(self, sobre: str, url: str | None = None) -> str:
         import ssl
         import tempfile
         import urllib.error
@@ -628,8 +636,8 @@ class TransmisorSIFEN(Transmisor):
             ctx = ssl.create_default_context()
             ctx.load_cert_chain(archivos[0], archivos[1])
             req = urllib.request.Request(
-                self.wsdl, data=sobre.encode("utf-8"), method="POST",
-                headers={"Content-Type": "application/soap+xml; charset=utf-8"})
+                url or self.wsdl, data=sobre.encode("utf-8"), method="POST",
+                headers={"Content-Type": "application/xml; charset=utf-8"})
             with urllib.request.urlopen(req, context=ctx, timeout=self.timeout) as r:
                 return r.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as ex:
@@ -638,7 +646,7 @@ class TransmisorSIFEN(Transmisor):
                 return cuerpo
             raise ErrorFE(f"SIFEN respondió HTTP {ex.code}: {cuerpo[:300]}") from ex
         except (urllib.error.URLError, OSError) as ex:
-            raise ErrorFE(f"No se pudo conectar con SIFEN ({self.wsdl}): {ex}") from ex
+            raise ErrorFE(f"No se pudo conectar con SIFEN ({url or self.wsdl}): {ex}") from ex
         finally:
             for a in archivos:
                 os.unlink(a)
@@ -663,6 +671,19 @@ class TransmisorSIFEN(Transmisor):
         if not digest_de(de["xml"]):
             raise ErrorFE("El DE no está firmado: firmalo antes de transmitir")
         return self.interpretar(self._post(self._sobre(de["xml"], de["id"])))
+
+    def enviar_evento(self, xml_evento: str) -> dict:
+        """Firma el evento (cancelación, inutilización) y lo envía a `siRecepEvento`."""
+        if not self.certificado:
+            raise ErrorFE("Para enviar el evento a SIFEN falta el certificado digital del emisor.")
+        firmado = firmar_evento(xml_evento, *self.certificado)
+        cuerpo = re.sub(r"^\s*<\?xml[^>]*\?>\s*", "", firmado)
+        sobre = ('<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope">'
+                 '<soap:Header/><soap:Body>'
+                 f'<rEnviEventoDe xmlns="{SIFEN_NS}"><dId>1</dId>'
+                 f'<dEvReg>{cuerpo}</dEvReg></rEnviEventoDe>'
+                 '</soap:Body></soap:Envelope>')
+        return self.interpretar(self._post(sobre, SIFEN_WS_EVENTOS[self.ambiente]))
 
 
 def transmisor_por_defecto(con: sqlite3.Connection) -> Transmisor:
@@ -703,16 +724,70 @@ def transmitir(con: sqlite3.Connection, de_id: int, transmisor: Transmisor | Non
     return {"de_id": de_id, "estado": estado, "respuesta": resp}
 
 
-def cancelar(con: sqlite3.Connection, de_id: int, motivo: str, usuario: str = "sistema") -> None:
-    de = con.execute("SELECT estado FROM documento_electronico WHERE id = ?", (de_id,)).fetchone()
+def _registrar_evento(con, tabla_id, accion, detalle, resp, usuario):
+    import json
+    auditar(con, accion, "documento_electronico", tabla_id,
+            f"{detalle} · {json.dumps(resp, ensure_ascii=False)}", usuario)
+
+
+def cancelar(con: sqlite3.Connection, de_id: int, motivo: str,
+             transmisor: Transmisor | None = None, usuario: str = "sistema") -> dict:
+    """Cancela un DE aprobado. Con certificado, el evento va a la SET y el DE solo
+    queda CANCELADO si la SET lo aprueba (la SET acepta cancelar dentro de su plazo)."""
+    de = con.execute("SELECT * FROM documento_electronico WHERE id = ?", (de_id,)).fetchone()
     if de is None:
         raise ErrorFE(f"DE {de_id} no existe")
     if de["estado"] != "APROBADO":
         raise ErrorFE("Solo se cancela un DE aprobado")
+    resp = (transmisor or transmisor_por_defecto(con)).enviar_evento(
+        evento_cancelacion(de["cdc"], motivo))
+    if resp.get("estado") != "APROBADO":
+        _registrar_evento(con, de_id, "cancelar_rechazado", motivo, resp, usuario)
+        con.commit()
+        raise ErrorFE(f"La SET rechazó la cancelación: {resp.get('mensaje') or resp}")
+    import json
     con.execute("UPDATE documento_electronico SET estado = 'CANCELADO', respuesta = ? WHERE id = ?",
-                (f"Cancelado: {motivo}", de_id))
-    auditar(con, "cancelar", "documento_electronico", de_id, motivo, usuario)
+                (json.dumps({"cancelacion": resp, "motivo": motivo}, ensure_ascii=False), de_id))
+    _registrar_evento(con, de_id, "cancelar", motivo, resp, usuario)
     con.commit()
+    return {"de_id": de_id, "estado": "CANCELADO", "respuesta": resp}
+
+
+def inutilizar(con: sqlite3.Connection, tipo_de: str, desde: int, hasta: int, motivo: str,
+               transmisor: Transmisor | None = None, usuario: str = "sistema") -> dict:
+    """Inutiliza un rango de números del timbrado vigente (saltos de numeración o DE
+    rechazados que no se van a reenviar). Los DE de ese rango que nunca se aprobaron
+    pasan a INUTILIZADO."""
+    if tipo_de not in TIPOS_DE:
+        raise ErrorFE(f"Tipo de documento electrónico inválido: {tipo_de}")
+    desde, hasta = int(desde), int(hasta)
+    if not 1 <= desde <= hasta:
+        raise ErrorFE("Rango de numeración inválido")
+    emisor = emisor_config(con)
+    est, punto = emisor["fe_establecimiento"], emisor["fe_punto"]
+    filas = con.execute(
+        "SELECT id, numero, estado FROM documento_electronico WHERE tipo_de = ? "
+        "AND establecimiento = ? AND punto = ? AND timbrado = ?",
+        (tipo_de, est, punto, emisor["fe_timbrado"])).fetchall()
+    en_rango = [f for f in filas if desde <= int(f["numero"]) <= hasta]
+    usados = [f["numero"] for f in en_rango if f["estado"] not in ("GENERADO", "RECHAZADO")]
+    if usados:
+        raise ErrorFE("No se puede inutilizar: estos números ya tienen un DE "
+                      f"aprobado, firmado o cancelado: {', '.join(usados)}")
+    resp = (transmisor or transmisor_por_defecto(con)).enviar_evento(evento_inutilizacion(
+        emisor["fe_timbrado"], est, punto, desde, hasta, tipo_de, motivo))
+    if resp.get("estado") != "APROBADO":
+        raise ErrorFE(f"La SET rechazó la inutilización: {resp.get('mensaje') or resp}")
+    for f in en_rango:
+        con.execute("UPDATE documento_electronico SET estado = 'INUTILIZADO' WHERE id = ?",
+                    (f["id"],))
+        _registrar_evento(con, f["id"], "inutilizar", motivo, resp, usuario)
+    if not en_rango:
+        auditar(con, "inutilizar", "documento_electronico", None,
+                f"{tipo_de} {est}-{punto} {desde}-{hasta}: {motivo}", usuario)
+    con.commit()
+    return {"tipo_de": tipo_de, "desde": desde, "hasta": hasta,
+            "inutilizados": [f["id"] for f in en_rango], "respuesta": resp}
 
 
 # --------------------------------------------------------------- QR (Manual Técnico SIFEN)
@@ -773,30 +848,61 @@ def qr_svg(datos_url: str, escala: int = 4) -> str:
 
 
 # --------------------------------------------------------------- eventos (rGesEve)
-def _evento_xml(cuerpo: str) -> str:
+def _evento_xml(grupo: str) -> str:
+    """gGroupGesEve del esquema siRecepEvento_v150 con un solo evento (rEve Id=1)."""
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<rGesEve xmlns="http://ekuatia.set.gov.py/sifen/xsd">\n'
-        f'  <rEve><dFecFirma>{datetime.now().isoformat(timespec="seconds")}</dFecFirma>\n'
-        f'{cuerpo}\n  </rEve>\n</rGesEve>\n'
+        f'<gGroupGesEve xmlns="{SIFEN_NS}" '
+        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+        f'xsi:schemaLocation="{SIFEN_NS} siRecepEvento_v150.xsd">'
+        '<rGesEve><rEve Id="1">'
+        + _tag("dFecFirma", datetime.now().strftime("%Y-%m-%dT%H:%M:%S"))
+        + _tag("dVerFor", 150)
+        + _grupo("gGroupTiEvt", grupo)
+        + '</rEve></rGesEve></gGroupGesEve>\n'
     )
 
 
+def _motivo_evento(motivo: str) -> str:
+    motivo = (motivo or "").strip()
+    if not 5 <= len(motivo) <= 500:
+        raise ErrorFE("El motivo del evento tiene que tener entre 5 y 500 caracteres")
+    return motivo
+
+
 def evento_cancelacion(cdc: str, motivo: str) -> str:
-    m = html.escape(motivo, quote=True)[:500]
-    return _evento_xml(
-        f'    <gGroupTiEvt><rGeVeCan><Id>{cdc}</Id><mOtEve>{m}</mOtEve></rGeVeCan></gGroupTiEvt>')
+    return _evento_xml(_grupo("rGeVeCan", _tag("Id", cdc), _tag("mOtEve", _motivo_evento(motivo))))
 
 
 def evento_inutilizacion(timbrado: str, establecimiento: str, punto: str,
                          desde: int, hasta: int, tipo_de: str, motivo: str) -> str:
-    m = html.escape(motivo, quote=True)[:500]
-    return _evento_xml(
-        '    <gGroupTiEvt><rGeVeInu>'
-        f'<dNumTim>{timbrado}</dNumTim><dEst>{int(establecimiento):03d}</dEst>'
-        f'<dPunExp>{int(punto):03d}</dPunExp>'
-        f'<dNumIn>{int(desde):07d}</dNumIn><dNumFin>{int(hasta):07d}</dNumFin>'
-        f'<iTiDE>{tipo_de}</iTiDE><mOtEve>{m}</mOtEve></rGeVeInu></gGroupTiEvt>')
+    return _evento_xml(_grupo(
+        "rGeVeInu", _tag("dNumTim", f"{int(timbrado):08d}"),
+        _tag("dEst", f"{int(establecimiento):03d}"), _tag("dPunExp", f"{int(punto):03d}"),
+        _tag("dNumIn", f"{int(desde):07d}"), _tag("dNumFin", f"{int(hasta):07d}"),
+        _tag("iTiDE", int(tipo_de)), _tag("mOtEve", _motivo_evento(motivo))))
+
+
+def firmar_evento(xml: str, cert_pem: str, key_pem: str, key_pass: str | None = None) -> str:
+    """Firma <rEve> (mismos algoritmos que el DE); la firma queda dentro de <rGesEve>."""
+    from lxml import etree
+    from signxml import XMLSigner, methods
+    m = re.search(r"<rGesEve>.*</rGesEve>", xml, re.S)
+    if m is None or '<rEve Id="' not in m.group(0):
+        raise ErrorFE("El XML del evento no tiene <rGesEve><rEve>")
+    # rGesEve se firma como documento propio (exc-c14n no depende de los ancestros)
+    # y se vuelve a poner dentro de gGroupGesEve tal cual quedó
+    ges = etree.fromstring(m.group(0).replace("<rGesEve>", f'<rGesEve xmlns="{SIFEN_NS}">', 1)
+                           .encode("utf-8"))
+    eve = ges.find(f"{{{SIFEN_NS}}}rEve")
+    signer = XMLSigner(method=methods.enveloped, signature_algorithm="rsa-sha256",
+                       digest_algorithm="sha256",
+                       c14n_algorithm="http://www.w3.org/2001/10/xml-exc-c14n#")
+    signer.namespaces = {None: DS_NS}
+    firmado = signer.sign(ges, key=key_pem.encode(), cert=cert_pem,
+                          passphrase=key_pass.encode() if key_pass else None,
+                          reference_uri="#" + eve.get("Id"), id_attribute="Id")
+    return xml[:m.start()] + etree.tostring(firmado).decode("utf-8") + xml[m.end():]
 
 
 # --------------------------------------------------------------- KuDE imprimible
