@@ -132,24 +132,135 @@ def calcular_totales(items: list[Item], dec: int = 0, *, iva_incluido: bool = Tr
 
 def sugerir_cuenta(con, tipo: str, tercero_id: int | None,
                    items: list | None = None, texto: str = "", rubro: str | None = None) -> str:
-    """Devuelve el código de cuenta de ingreso/gasto sugerido para la factura.
+    """Devuelve el código de cuenta de ingreso/gasto sugerido para la factura
+    (ver `sugerir_cuenta_detalle`)."""
+    return sugerir_cuenta_detalle(con, tipo, tercero_id, items, texto, rubro)[0]
 
-    Cascada: cuenta habitual del tercero → rubro que clasificó la IA →
-    regla por palabra clave → default por tipo.
+
+# palabras que aparecen en cualquier factura y no dicen nada del gasto
+_PALABRAS_VACIAS = {
+    "factura", "total", "contado", "credito", "gravado", "gravada", "gravadas", "exenta",
+    "exentas", "exento", "segun", "unidad", "unid", "cantidad", "precio", "importe",
+    "varios", "otros", "para", "con", "del", "los", "las", "por", "sociedad", "anonima",
+    "item", "items", "detalle", "venta", "compra", "pago", "servicio", "servicios",
+    # nombres de empresa genéricos: "Comercial X" y "Comercial Y" no venden lo mismo
+    "comercial", "comercializadora", "distribuidora", "importadora", "exportadora",
+    "empresa", "grupo", "paraguay", "asuncion", "central", "casa", "estacion",
+}
+
+
+def _palabras(texto: str) -> set[str]:
+    import unicodedata
+    t = unicodedata.normalize("NFKD", (texto or "").lower())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    out = set()
+    for w in re.findall(r"[a-z]{4,}", t):
+        if w in _PALABRAS_VACIAS:
+            continue
+        out.add(w[:-1] if len(w) > 5 and w.endswith("s") else w)   # tornillos -> tornillo
+    return out
+
+
+def _cuenta_por_historial(con, tipo: str, palabras: set[str]) -> tuple[str, list[str]] | None:
+    """La cuenta que el estudio ya usó en facturas parecidas de esta empresa.
+
+    Compara las palabras del detalle (y del nombre del tercero) con las de las
+    últimas facturas registradas; cada coincidencia vota por la cuenta de esa
+    factura, pesando más las palabras raras ("gasoil") que las comunes. Solo
+    sugiere si hay una ganadora clara: al menos dos facturas, o una con dos
+    palabras en común, y el doble de votos que la segunda.
+    """
+    import math
+    if not palabras:
+        return None
+    filas = con.execute(
+        "SELECT f.id, f.cuenta, t.nombre, i.descripcion FROM factura f "
+        "JOIN tercero t ON t.id = f.tercero_id "
+        "LEFT JOIN factura_item i ON i.factura_id = f.id "
+        "WHERE f.tipo = ? AND f.estado = 'REGISTRADA' AND f.cuenta IS NOT NULL "
+        "ORDER BY f.id DESC LIMIT 3000", (tipo,)).fetchall()
+    facturas: dict[int, dict] = {}
+    for r in filas:
+        f = facturas.setdefault(r["id"], {"cuenta": r["cuenta"], "palabras": _palabras(r["nombre"])})
+        f["palabras"] |= _palabras(r["descripcion"])
+    if not facturas:
+        return None
+    df: dict[str, int] = {}
+    for f in facturas.values():
+        for w in f["palabras"] & palabras:
+            df[w] = df.get(w, 0) + 1
+    n = len(facturas)
+    votos: dict[str, float] = {}
+    apoyo: dict[str, list[int]] = {}
+    comunes: dict[str, set[str]] = {}
+    for f in facturas.values():
+        comun = f["palabras"] & palabras
+        if not comun:
+            continue
+        c = f["cuenta"]
+        votos[c] = votos.get(c, 0) + sum(math.log(1 + n / df[w]) for w in comun)
+        apoyo.setdefault(c, []).append(len(comun))
+        comunes.setdefault(c, set()).update(comun)
+    if not votos:
+        return None
+    orden = sorted(votos, key=votos.get, reverse=True)
+    mejor = orden[0]
+    segundo = votos[orden[1]] if len(orden) > 1 else 0
+    firme = len(apoyo[mejor]) >= 2 or max(apoyo[mejor]) >= 2
+    if not firme or votos[mejor] < 2 * segundo:
+        return None
+    return mejor, sorted(comunes[mejor])[:3]
+
+
+def sugerir_cuenta_detalle(con, tipo: str, tercero_id: int | None,
+                           items: list | None = None, texto: str = "", rubro: str | None = None,
+                           cuenta_ia: str | None = None) -> tuple[str, str]:
+    """Cuenta de ingreso/gasto sugerida para la factura y por qué se eligió.
+
+    Cascada (gana la primera que da una cuenta válida):
+      1. la cuenta que se usó la última vez con este tercero;
+      2. la que el estudio usó en facturas parecidas de esta empresa (historial);
+      3. la que eligió la IA del plan de cuentas (`cuenta_ia`);
+      4. el rubro que clasificó la IA;
+      5. una regla por palabra clave;
+      6. la cuenta por defecto del tipo.
     """
     tipo = tipo.upper()
+    tercero_txt = "cliente" if tipo == "VENTA" else "proveedor"
+
+    def _valida(codigo):
+        """Activa, imputable, no reservada y de la naturaleza que corresponde."""
+        if not codigo or codigo in CUENTAS_RESERVADAS:
+            return False
+        r = con.execute("SELECT naturaleza, imputable FROM cuenta WHERE codigo = ? AND activa = 1",
+                        (codigo,)).fetchone()
+        if not r or not r["imputable"]:
+            return False
+        return r["naturaleza"] == "INGRESO" if tipo == "VENTA" else \
+            r["naturaleza"] in ("GASTO", "ACTIVO", "PASIVO")
 
     def _activa(codigo):
         return codigo and con.execute(
             "SELECT 1 FROM cuenta WHERE codigo = ? AND activa = 1", (codigo,)).fetchone()
 
     if tercero_id:
-        t = con.execute("SELECT cuenta_resultado FROM tercero WHERE id = ?", (tercero_id,)).fetchone()
+        t = con.execute("SELECT cuenta_resultado, nombre FROM tercero WHERE id = ?",
+                        (tercero_id,)).fetchone()
         if t and t["cuenta_resultado"] and _activa(t["cuenta_resultado"]):
-            return t["cuenta_resultado"]
-        nombre = con.execute("SELECT nombre FROM tercero WHERE id = ?", (tercero_id,)).fetchone()
-        if nombre:
-            texto = f"{nombre['nombre']} {texto}"
+            return t["cuenta_resultado"], f"la que usaste la última vez con este {tercero_txt}"
+        if t:
+            texto = f"{t['nombre']} {texto}"
+
+    detalle = " ".join(
+        str((it.get("descripcion") if isinstance(it, dict) else getattr(it, "descripcion", "")) or "")
+        for it in (items or []))
+
+    hist = _cuenta_por_historial(con, tipo, _palabras(f"{texto} {detalle}"))
+    if hist and _valida(hist[0]):
+        return hist[0], "la que usaste en facturas parecidas (" + ", ".join(hist[1]) + ")"
+
+    if cuenta_ia and _valida(cuenta_ia):
+        return cuenta_ia, "la eligió la IA según el detalle de la factura"
 
     # el rubro que da la IA es desde la óptica del EMISOR; si contradice el tipo
     # de esta factura (venta_* en una compra, o al revés) se ignora
@@ -159,18 +270,15 @@ def sugerir_cuenta(con, tipo: str, tercero_id: int | None,
     cod_rubro = None if contradice else RUBRO_CUENTA.get(rubro)
     if cod_rubro and _activa(cod_rubro):
         _n = con.execute("SELECT naturaleza FROM cuenta WHERE codigo = ?", (cod_rubro,)).fetchone()
-        ok = _n and ((tipo == "VENTA") == (_n["naturaleza"] == "INGRESO"))
-        if ok:
-            return cod_rubro
+        if _n and ((tipo == "VENTA") == (_n["naturaleza"] == "INGRESO")):
+            return cod_rubro, f"rubro detectado por la IA ({rubro.replace('_', ' ')})"
 
-    for it in (items or []):
-        d = it.get("descripcion") if isinstance(it, dict) else getattr(it, "descripcion", "")
-        texto = f"{texto} {d or ''}"
-    blob = texto.lower()
+    blob = f"{texto} {detalle}".lower()
     for rtipo, patron, codigo in REGLAS_CUENTA:
         if rtipo == tipo and re.search(patron, blob) and _activa(codigo):
-            return codigo
-    return CUENTA_VENTA_DEF if tipo == "VENTA" else CUENTA_COMPRA_DEF
+            return codigo, "por una palabra del detalle"
+    return (CUENTA_VENTA_DEF if tipo == "VENTA" else CUENTA_COMPRA_DEF), \
+        "cuenta por defecto: revisala"
 
 
 def _tercero(con, tercero_id, tipo):
