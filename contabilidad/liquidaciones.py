@@ -282,7 +282,7 @@ def liquidacion_irp_contribuyente(
     """
     from . import reportes
     d, h = f"{anio}-01-01", f"{anio}-12-31"
-    er = reportes.estado_resultados(con, d, h)
+    er = reportes.estado_resultados(con, d, h, sin_regularizacion=True)
     if ingresos_trabajo is None:
         ingresos_trabajo = er["total_ingresos"]
     if gastos_deducibles is None:
@@ -393,7 +393,7 @@ def liquidacion_ire(con: sqlite3.Connection, anio: int, *,
     """
     from . import config, reportes
     d, h = f"{anio}-01-01", f"{anio}-12-31"
-    er = reportes.estado_resultados(con, d, h)
+    er = reportes.estado_resultados(con, d, h, sin_regularizacion=True)
     resultado_contable = er["resultado"]
 
     if anticipos is None:
@@ -578,7 +578,7 @@ def ddjj_irp(con: sqlite3.Connection, anio: int, **over) -> dict:
     liq = liquidacion_irp_contribuyente(con, anio, **over)
     d, h = f"{anio}-01-01", f"{anio}-12-31"
     ingresos, egresos = [], []
-    for r in reportes._saldos_por_naturaleza(con, ("INGRESO", "GASTO"), d, h):
+    for r in reportes._saldos_por_naturaleza(con, ("INGRESO", "GASTO"), d, h, True):
         item = {"cuenta": r["cuenta"], "nombre": r["nombre"],
                 "importe": _g(con, abs(r["neto"]))}
         (ingresos if r["naturaleza"] == "INGRESO" else egresos).append(item)

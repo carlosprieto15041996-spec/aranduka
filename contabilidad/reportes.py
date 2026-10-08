@@ -93,7 +93,13 @@ def balance_comprobacion(con: sqlite3.Connection, desde: str | None = None,
     }
 
 
-def _saldos_por_naturaleza(con, naturalezas, desde, hasta):
+# Asiento de regularización del cierre (cierre.regularizar): salda ingresos y
+# gastos contra el resultado del ejercicio. Las liquidaciones de impuestos y el
+# estado de resultados del año lo excluyen; si no, un año ya regularizado da 0.
+REF_REGULARIZACION = "REGULARIZACION-%"
+
+
+def _saldos_por_naturaleza(con, naturalezas, desde, hasta, sin_regularizacion=False):
     params: list = list(naturalezas)
     marc = ",".join("?" * len(naturalezas))
     sql = (
@@ -104,6 +110,9 @@ def _saldos_por_naturaleza(con, naturalezas, desde, hasta):
         f"JOIN cuenta c ON c.codigo = m.cuenta "
         f"WHERE a.anulado = 0 AND c.naturaleza IN ({marc})"
     )
+    if sin_regularizacion:
+        sql += " AND (a.referencia IS NULL OR a.referencia NOT LIKE ?)"
+        params.append(REF_REGULARIZACION)
     sql += _filtro_fecha(desde, hasta, params)
     sql += (" GROUP BY m.cuenta, c.nombre, c.naturaleza "
             "HAVING ABS(SUM(m.debe) - SUM(m.haber)) > 0.005 ORDER BY m.cuenta")
@@ -115,12 +124,18 @@ def _es(prefijos, codigo):
 
 
 def estado_resultados(con: sqlite3.Connection, desde: str | None = None,
-                      hasta: str | None = None) -> dict:
+                      hasta: str | None = None, *, sin_regularizacion: bool = False) -> dict:
+    """Ingresos y gastos del período.
+
+    `sin_regularizacion=True` muestra la actividad del año aunque ya se haya
+    regularizado (lo que quieren ver el reporte y las liquidaciones de IRE/IRP).
+    El balance general lo llama sin eso: después de regularizar, el resultado ya
+    está en la cuenta de resultado del ejercicio y no hay que sumarlo dos veces."""
     ingresos, gastos = [], []
     total_ing = total_gas = 0.0
     ventas = costo_ventas = gastos_operativos = otros_gastos = otros_ingresos = 0.0
     fin_gastos = fin_ingresos = 0.0
-    for r in _saldos_por_naturaleza(con, ("INGRESO", "GASTO"), desde, hasta):
+    for r in _saldos_por_naturaleza(con, ("INGRESO", "GASTO"), desde, hasta, sin_regularizacion):
         cod = r["cuenta"]
         if r["naturaleza"] == "INGRESO":
             val = round(-r["neto"], 2)  # ingresos: saldo acreedor

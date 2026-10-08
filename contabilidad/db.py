@@ -123,6 +123,7 @@ def _a_postgres(esquema: str) -> str:
     sql = re.sub(r"\bAUTOINCREMENT\b", "", sql, flags=re.I)
     sql = re.sub(r"datetime\('now'\)", _PG_AHORA, sql, flags=re.I)
     sql = re.sub(r"\bREAL\b", "DOUBLE PRECISION", sql)
+    sql = re.sub(r"\bBLOB\b", "BYTEA", sql)
     return sql + "\n\n-- claves foráneas (diferidas para permitir referencias adelantadas)\n" + "\n".join(fks)
 
 

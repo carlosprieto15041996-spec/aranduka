@@ -89,3 +89,14 @@ def test_perm_rechaza_permiso_inexistente():
     from api.main import Perm
     with pytest.raises(RuntimeError):
         Perm("permiso.que.no.existe")
+
+
+def test_csc_no_es_publico(cliente):
+    """Regresión: el CSC (con el que la SET valida el QR de las facturas
+    electrónicas) salía en /config/publico, que responde sin login."""
+    assert cliente.put("/parametros/fe_csc?valor=ABCD1234EFGH5678",
+                       headers=cliente.h("admin")).status_code == 200
+    assert "fe_csc" not in cliente.get("/config/publico").json()
+    # quien puede editarlo lo ve (pantalla de factura electrónica); el resto no
+    assert cliente.get("/parametros", headers=cliente.h("cont")).json()["fe_csc"] == "ABCD1234EFGH5678"
+    assert "fe_csc" not in cliente.get("/parametros", headers=cliente.h("teso")).json()

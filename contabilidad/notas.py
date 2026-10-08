@@ -62,6 +62,10 @@ def registrar(con: sqlite3.Connection, clase: str, tipo: str, tercero_id: int,
         date.fromisoformat(fecha)
     except ValueError as e:
         raise ErrorNota(f"Fecha inválida: {fecha}") from e
+    try:
+        asientos.verificar_iva_abierto(con, fecha, "cargar")
+    except asientos.ErrorAsiento as e:
+        raise ErrorNota(str(e)) from e
 
     t = _tercero(con, tercero_id, tipo)
     dec = config.get_int(con, "moneda_decimales", 2)
@@ -238,6 +242,11 @@ def anular(con: sqlite3.Connection, nota_id: int, fecha: str | None = None,
         raise ErrorNota(f"Nota {nota_id} no existe")
     if n["estado"] == "ANULADA":
         raise ErrorNota("La nota ya está anulada")
+    try:
+        asientos.verificar_ejercicio_abierto(con, n["fecha"], "anular")
+        asientos.verificar_iva_abierto(con, n["fecha"], "anular")
+    except asientos.ErrorAsiento as e:
+        raise ErrorNota(str(e)) from e
     try:
         if n["asiento_id"]:
             asientos.anular(con, n["asiento_id"], fecha, usuario=usuario, commit=False)

@@ -774,3 +774,12 @@ CREATE TABLE IF NOT EXISTS feriado (
     fuente     TEXT NOT NULL DEFAULT 'manual',  -- 'ley' | 'decreto' | 'manual'
     creado_en  TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- Fotos y PDF de facturas subidos por OCR. Van en la base de la empresa (no en
+-- disco): el disco del contenedor se borra en cada deploy y no entra al backup.
+CREATE TABLE IF NOT EXISTS adjunto (
+    nombre     TEXT PRIMARY KEY,             -- aleatorio, p. ej. 'f-3k9...e.jpg'
+    tipo       TEXT NOT NULL,                -- image/jpeg | image/png | application/pdf
+    datos      BLOB NOT NULL,
+    creado_en  TEXT NOT NULL DEFAULT (datetime('now'))
+);

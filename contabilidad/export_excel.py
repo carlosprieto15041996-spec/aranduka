@@ -398,7 +398,7 @@ def estados_financieros(con, desde=None, hasta=None) -> bytes:
     per = f"{desde or 'inicio'} a {hasta or date.today().isoformat()}"
     wb = Workbook()
 
-    er = reportes.estado_resultados(con, desde, hasta)
+    er = reportes.estado_resultados(con, desde, hasta, sin_regularizacion=True)
     ws = _hoja(wb, con, "Estado de Resultados", f"Período {per}", primero=True)
     ventas = [{"c": i["cuenta"], "n": i["nombre"], "v": i["importe"]}
               for i in er["ingresos"] if i["cuenta"].startswith("70")]
@@ -552,7 +552,7 @@ def cierre_mensual(con, desde=None, hasta=None) -> bytes:
          "rowf": lambda L, r, r1: f'=IF({L["haber"]}{r}-{L["debe"]}{r}>0,{L["haber"]}{r}-{L["debe"]}{r},0)'},
     ], r["filas"], dec)
 
-    er = reportes.estado_resultados(con, desde, hasta)
+    er = reportes.estado_resultados(con, desde, hasta, sin_regularizacion=True)
     ws = _hoja(wb, con, "Resultados", f"Período {per}")
     ingr = [{"c": i["cuenta"], "n": i["nombre"], "v": i["importe"]} for i in er["ingresos"]]
     gast = [{"c": g["cuenta"], "n": g["nombre"], "v": -g["importe"]} for g in er["gastos"]]

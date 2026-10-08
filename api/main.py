@@ -12,7 +12,7 @@ from typing import Optional
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.responses import (HTMLResponse, JSONResponse, PlainTextResponse,
-                               RedirectResponse)
+                               RedirectResponse, Response)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -152,6 +152,10 @@ async def guardia_seguridad(request: Request, call_next):
     try:
         # empresa activa del request (validada contra el directorio)
         slug = request.headers.get("x-empresa", "").strip()
+        if not slug and request.method == "GET" and path.startswith("/facturas-imagen/"):
+            # un <img src> tampoco puede mandar X-Empresa: la imagen vive en la
+            # base del cliente, así que la empresa viaja en la URL (mismo control de acceso)
+            slug = request.query_params.get("empresa", "").strip()
         if slug and _slug_valido(con, slug):
             tok_e = EMPRESA_ACTUAL.set(slug)
 
@@ -202,16 +206,39 @@ async def guardia_seguridad(request: Request, call_next):
 
 
 # Content-Security-Policy de la interfaz: propio + Google Fonts, sin marcos.
-# (el HTML usa estilos y scripts inline, de ahí 'unsafe-inline'.)
-_CSP = (
+# JS inline: SOLO el <script> de index.html, autorizado por su hash. Sin
+# 'unsafe-inline', un texto inyectado en la página (nombre de proveedor,
+# concepto...) no puede ejecutar código ni robar el token de la sesión.
+_CSP_BASE = (
     "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline'; "
+    "script-src 'self' {hashes}; "
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
     "font-src 'self' https://fonts.gstatic.com; "
     "img-src 'self' data: blob:; "
     "connect-src 'self'; "
-    "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
 )
+_CSP_CACHE: dict = {"mtime": None, "csp": ""}
+
+
+def _csp() -> str:
+    """CSP con el hash de cada <script> inline de index.html (se recalcula si el archivo cambia)."""
+    import base64
+    import hashlib
+    p = WEB_DIR / "index.html"
+    try:
+        mtime = p.stat().st_mtime
+    except OSError:
+        mtime = None
+    if _CSP_CACHE["mtime"] != mtime or not _CSP_CACHE["csp"]:
+        hashes = []
+        if mtime is not None:
+            html = p.read_text(encoding="utf-8")
+            for js in re.findall(r"<script>(.*?)</script>", html, flags=re.S):
+                h = base64.b64encode(hashlib.sha256(js.encode("utf-8")).digest()).decode()
+                hashes.append(f"'sha256-{h}'")
+        _CSP_CACHE.update(mtime=mtime, csp=_CSP_BASE.format(hashes=" ".join(hashes)))
+    return _CSP_CACHE["csp"]
 
 
 # Registrado DESPUÉS de guardia_seguridad para que envuelva también sus respuestas
@@ -229,7 +256,7 @@ async def cabeceras_seguridad(request: Request, call_next):
     # /docs y /redoc cargan Swagger/ReDoc desde un CDN: sin la CSP estricta
     p = request.url.path
     if not (p.startswith("/docs") or p.startswith("/redoc")):
-        resp.headers.setdefault("Content-Security-Policy", _CSP)
+        resp.headers.setdefault("Content-Security-Policy", _csp())
     return resp
 
 
@@ -1009,7 +1036,12 @@ def inventario_cuadre(cuenta_existencias: str = "3000", a_fecha: Optional[str] =
 _PARAMS_PUBLICOS = ("pais", "moneda", "moneda_simbolo", "moneda_decimales",
                     "moneda_sep_miles", "seguridad_activa", "fe_ambiente",
                     "fe_razon_social", "es_agente_retencion", "py_ret_iva_tasa",
-                    "py_ret_renta_tasa", "fe_ruc", "fe_timbrado", "fe_csc")
+                    "py_ret_renta_tasa", "fe_ruc", "fe_timbrado")
+# fe_csc NO va acá: /config/publico responde sin login, y el CSC es el código
+# con el que la SET valida el QR de las facturas electrónicas del cliente.
+# Claves que /parametros no devuelve nunca, y las que solo ve quien puede editarlas.
+_PARAMS_SECRETOS = ("smtp_pass",)
+_PARAMS_SOLO_EDITOR = ("fe_csc",)
 
 
 @app.get("/version")
@@ -1601,10 +1633,14 @@ def empresas_eliminar(slug: str, confirmar: str = ""):
 
 
 @app.get("/parametros", dependencies=[Perm("lectura")])
-def listar_parametros():
+def listar_parametros(request: Request):
+    usr = getattr(request.state, "usuario", None)
+    editor = usr is None or seguridad.tiene_permiso(usr["rol"], "parametro.editar")
     con = db()
     try:
-        return {r["clave"]: r["valor"] for r in con.execute("SELECT clave, valor FROM parametro")}
+        return {r["clave"]: r["valor"] for r in con.execute("SELECT clave, valor FROM parametro")
+                if r["clave"] not in _PARAMS_SECRETOS
+                and (editor or r["clave"] not in _PARAMS_SOLO_EDITOR)}
     finally:
         con.close()
 
@@ -1863,7 +1899,7 @@ def r_balance_general(hasta: Optional[str] = None):
 def r_estado_resultados(desde: Optional[str] = None, hasta: Optional[str] = None):
     con = db()
     try:
-        return reportes.estado_resultados(con, desde, hasta)
+        return reportes.estado_resultados(con, desde, hasta, sin_regularizacion=True)
     finally:
         con.close()
 
@@ -2128,13 +2164,22 @@ def eliminar_factura(factura_id: int):
 @app.post("/facturas/ocr", dependencies=[Perm("cartera.documento"), LimiteIP("ocr", 20, 300)])
 async def factura_ocr(archivo: UploadFile = File(...)):
     """Sube la foto de una factura y devuelve un borrador con los datos leídos."""
-    FACTURAS_DIR.mkdir(parents=True, exist_ok=True)
-    ext = os.path.splitext(archivo.filename or "factura.jpg")[1] or ".jpg"
-    import time
-    destino = FACTURAS_DIR / f"ocr-{int(time.time()*1000)}{ext}"
-    destino.write_bytes(await archivo.read())
-    con = db()
+    from contabilidad import adjuntos as adjuntos_mod
+    import tempfile
+    crudo = await archivo.read(adjuntos_mod.MAX_BYTES + 1)
     try:
+        guardado, ext = adjuntos_mod.preparar(crudo)
+    except adjuntos_mod.ErrorAdjunto as e:
+        raise HTTPException(400, str(e))
+    con = db()
+    # el OCR lee el original (más resolución) desde un temporal que se borra al final
+    fd, tmp = tempfile.mkstemp(suffix=ext if ext == ".pdf" else os.path.splitext(
+        archivo.filename or "")[1].lower() or ".jpg")
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(crudo)
+    destino = Path(tmp)
+    try:
+        nombre_adjunto = adjuntos_mod.guardar(con, guardado, ext)
         _ia = config.get(con, "ocr_ia_activo", "1") == "1"
         _ocr_key = (os.environ.get("ARANDUKA_OCR_API_KEY") or os.environ.get("ANTHROPIC_API_KEY") or "")
         _gem_key = (os.environ.get("ARANDUKA_GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY") or "")
@@ -2219,20 +2264,40 @@ async def factura_ocr(archivo: UploadFile = File(...)):
             cuenta_sugerida = facturas_mod.sugerir_cuenta(
                 con, campos["tipo"], tercero["id"] if tercero else None,
                 campos.get("items"), texto_ocr, campos.get("rubro"))
-        return {"imagen": destino.name, "campos": campos, "motor": motor,
+        return {"imagen": nombre_adjunto, "campos": campos, "motor": motor,
                 "tipo": campos["tipo"], "rol": rol, "ruc_tercero": ruc_tercero,
                 "tercero": tercero, "aviso": aviso, "cuenta_sugerida": cuenta_sugerida}
     finally:
         con.close()
+        try:
+            destino.unlink()
+        except OSError:
+            pass
 
 
 @app.get("/facturas-imagen/{nombre}", dependencies=[Perm("lectura")])
 def factura_imagen(nombre: str):
-    from fastapi.responses import FileResponse
-    p = FACTURAS_DIR / os.path.basename(nombre)
-    if not p.exists():
-        raise HTTPException(404, "Imagen no encontrada")
-    return FileResponse(p)
+    from contabilidad import adjuntos as adjuntos_mod
+    nombre = os.path.basename(nombre)
+    con = db()
+    try:
+        r = adjuntos_mod.leer(con, nombre)
+    finally:
+        con.close()
+    if r is None:
+        # instalaciones viejas: archivos que quedaron en data/facturas/ antes de
+        # guardarse en la base. Solo imágenes/PDF, nunca algo que el navegador ejecute.
+        tipo = adjuntos_mod.TIPOS.get(".jpg" if nombre.lower().endswith(".jpeg")
+                                      else os.path.splitext(nombre)[1].lower())
+        p = FACTURAS_DIR / nombre
+        if not tipo or not p.is_file():
+            raise HTTPException(404, "Imagen no encontrada")
+        r = (p.read_bytes(), tipo)
+    datos, tipo = r
+    cab = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"}
+    if tipo != "application/pdf":       # el visor de PDF de Chrome no anda en sandbox
+        cab["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    return Response(datos, media_type=tipo, headers=cab)
 
 
 # ---------- notas de crédito / débito ----------

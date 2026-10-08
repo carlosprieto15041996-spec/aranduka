@@ -240,6 +240,7 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
         date.fromisoformat(fecha)
     except ValueError as e:
         raise ErrorFactura(f"Fecha inválida: {fecha}") from e
+    _verificar_periodo(con, fecha, "cargar", iva=True)
 
     t = _tercero(con, tercero_id, tipo)
     if subtipo == "SERVICIO_EXTERIOR" and not t["es_exterior"]:
@@ -455,6 +456,16 @@ def listar(con: sqlite3.Connection, tipo: str | None = None, desde: str | None =
     return [dict(r) for r in con.execute(sql, params)]
 
 
+def _verificar_periodo(con, fecha: str, que: str, iva: bool = True) -> None:
+    """Ejercicio cerrado o IVA del mes confirmado -> no se modifica (ErrorFactura)."""
+    try:
+        asientos.verificar_ejercicio_abierto(con, fecha, que)
+        if iva:
+            asientos.verificar_iva_abierto(con, fecha, que)
+    except asientos.ErrorAsiento as e:
+        raise ErrorFactura(str(e)) from e
+
+
 def anular(con: sqlite3.Connection, factura_id: int, fecha: str | None = None,
            usuario: str = "sistema") -> None:
     f = con.execute("SELECT * FROM factura WHERE id = ?", (factura_id,)).fetchone()
@@ -462,6 +473,7 @@ def anular(con: sqlite3.Connection, factura_id: int, fecha: str | None = None,
         raise ErrorFactura(f"Factura {factura_id} no existe")
     if f["estado"] == "ANULADA":
         raise ErrorFactura("La factura ya está anulada")
+    _verificar_periodo(con, f["fecha"], "anular")
     if _aplicaciones_manuales(con, f["documento_id"]):
         raise ErrorFactura("No se puede anular: la factura tiene cobros/pagos cargados a mano")
     if con.execute("SELECT 1 FROM movimiento_stock WHERE referencia = ?", (f["numero"],)).fetchone():
@@ -560,6 +572,7 @@ def reimputar(con: sqlite3.Connection, factura_id: int, cuenta: str,
         raise ErrorFactura(f"Factura {factura_id} no existe")
     if f["estado"] == "ANULADA":
         raise ErrorFactura("La factura está anulada")
+    _verificar_periodo(con, f["fecha"], "reimputar", iva=False)   # no toca el IVA
     if cuenta in CUENTAS_RESERVADAS:
         raise ErrorFactura(f"La cuenta {cuenta} es una pata fija del asiento; elegí otra")
     cta = con.execute("SELECT imputable FROM cuenta WHERE codigo = ? AND activa = 1", (cuenta,)).fetchone()
@@ -585,6 +598,7 @@ def eliminar(con: sqlite3.Connection, factura_id: int, usuario: str = "sistema",
     f = con.execute("SELECT * FROM factura WHERE id = ?", (factura_id,)).fetchone()
     if f is None:
         raise ErrorFactura(f"Factura {factura_id} no existe")
+    _verificar_periodo(con, f["fecha"], "borrar o editar")
     _sin_movimientos(con, f)
     # el asiento puede estar referenciado desde la factura, desde el documento y
     # desde el pago automático de CONTADO; juntamos todos los ids para no dejar
@@ -616,6 +630,8 @@ def editar(con: sqlite3.Connection, factura_id: int, *, tercero_id: int, numero:
     f = con.execute("SELECT * FROM factura WHERE id = ?", (factura_id,)).fetchone()
     if f is None:
         raise ErrorFactura(f"Factura {factura_id} no existe")
+    _verificar_periodo(con, f["fecha"], "editar")
+    _verificar_periodo(con, fecha, "editar")
     _sin_movimientos(con, f)
     tipo, origen, imagen, subtipo = f["tipo"], f["origen"], f["imagen"], f["subtipo"]
     cuenta = cuenta or f["cuenta"]

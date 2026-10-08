@@ -110,7 +110,7 @@
       INGRESO: "Ingresos", GASTO: "Gastos",
       ACTIVO: "Activo (bienes / anticipos)", PASIVO: "Pasivo (documentos a pagar)",
     };
-    const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+    const esc = escapeHTML;
     return grupos.map(function (nat) {
       const cs = (cuentas || []).filter(c => c.naturaleza === nat && c.imputable);
       if (!cs.length) return "";
@@ -144,11 +144,18 @@
     return formatNumber(n, dec);
   }
 
-  /** <table> a partir de columnas y filas. cols: [{t:"Título", k:"campo", num?, f?:(fila)=>html}]. */
+  /** Texto -> HTML seguro (para interpolar datos en plantillas `...${}...`). */
+  function escapeHTML(s) {
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  /** <table> a partir de columnas y filas. cols: [{t:"Título", k:"campo", num?, f?:(fila)=>html}].
+   *  Las columnas `k` son datos y se escapan; las `f` devuelven HTML armado por quien llama. */
   function tableHTML(cols, rows) {
     const th = cols.map(c => '<th class="' + (c.num ? "num" : "") + '">' + c.t + "</th>").join("");
     const tr = (rows || []).map(r => "<tr>" + cols.map(c =>
-      '<td class="' + (c.num ? "num" : "") + '">' + (c.f ? c.f(r) : (r[c.k] != null ? r[c.k] : "")) + "</td>"
+      '<td class="' + (c.num ? "num" : "") + '">' + (c.f ? c.f(r) : escapeHTML(r[c.k])) + "</td>"
     ).join("") + "</tr>").join("");
     return "<table><thead><tr>" + th + "</tr></thead><tbody>" + tr + "</tbody></table>";
   }
@@ -195,6 +202,7 @@
     cuentaLabel,
     formatAccounting,
     tableHTML,
+    escapeHTML,
     filaCtaHTML,
     barChartHTML,
     saludo,

@@ -463,6 +463,21 @@ async function abrirConToken(path, tipo){
   }catch(e){ showErr(e); }
 }
 function el(html){ const t=document.createElement("template"); t.innerHTML=html.trim(); return t.content.firstChild; }
+// Botones de descarga/acciones: data-* + un solo listener, sin onclick="" en el HTML
+// (la CSP no permite JS inline: así un texto inyectado no puede ejecutar código).
+const _ACCIONES = {panelSeguridad: ()=>panelSeguridad(), cerrarSesion: ()=>cerrarSesion(),
+                   recargar: ()=>location.reload()};
+document.addEventListener("click", e=>{
+  const b = e.target.closest("[data-xlsx],[data-tok],[data-dl],[data-fn]");
+  if(!b) return;
+  const d = b.dataset;
+  if(d.xlsx!==undefined) descargarXlsx(d.xlsx);
+  else if(d.tok!==undefined) abrirConToken(d.tok, d.tokTipo);
+  else if(d.dl!==undefined) descargarUrl(d.dl, d.dlNombre);
+  else if(_ACCIONES[d.fn]) _ACCIONES[d.fn]();
+  else return;
+  e.preventDefault();
+});
 
 /* ---------- visor de imagen (factura escaneada) con zoom ---------- */
 function verImagen(src){
@@ -532,13 +547,13 @@ async function verComprobante(id){
     <div class="hdr"><h2 style="margin:0">Comprobante Nº ${a.id}${a.anulado?' <span class="bad">(ANULADO)</span>':''}</h2>
       <span class="tools"><button class="gh" data-print>Imprimir</button><button class="cierra">×</button></span></div>
     <div class="kv"><b>Fecha</b><span>${a.fecha}</span>
-      <b>Concepto</b><span>${a.concepto}</span>
-      <b>Referencia</b><span>${a.referencia||"—"}</span>
-      <b>Registrado por</b><span>${a.creado_por||"—"} · ${a.creado_en||""}</span></div>
+      <b>Concepto</b><span>${escH(a.concepto)}</span>
+      <b>Referencia</b><span>${escH(a.referencia||"—")}</span>
+      <b>Registrado por</b><span>${escH(a.creado_por||"—")} · ${escH(a.creado_en||"")}</span></div>
     <table><thead><tr><th>Código</th><th>Cuenta</th><th>Centro</th><th class="num">Debe</th><th class="num">Haber</th></tr></thead>
       <tbody>${a.movimientos.map(m=>`<tr><td>${m.cuenta}</td>
-        <td>${m.cuenta_nombre||m.cuenta}${m.detalle?`<span class="muted"> · ${m.detalle}</span>`:""}</td>
-        <td>${m.centro_costo||""}</td><td class="num">${fmtc(m.debe)}</td><td class="num">${fmtc(m.haber)}</td></tr>`).join("")}
+        <td>${escH(m.cuenta_nombre||m.cuenta)}${m.detalle?`<span class="muted"> · ${escH(m.detalle)}</span>`:""}</td>
+        <td>${escH(m.centro_costo||"")}</td><td class="num">${fmtc(m.debe)}</td><td class="num">${fmtc(m.haber)}</td></tr>`).join("")}
       <tr class="total"><td colspan="3">TOTALES</td><td class="num">${num(td)}</td><td class="num">${num(th)}</td></tr>
       </tbody></table></div></div>`);
   bg.querySelector(".cierra").onclick = ()=>bg.remove();
@@ -547,6 +562,7 @@ async function verComprobante(id){
   document.body.appendChild(bg);
 }
 function tbl(cols, rows){ return A.tableHTML(cols, rows); }
+const escH = A.escapeHTML;   // datos -> HTML seguro en las plantillas
 
 /* ---------- confirmación (modal propio; window.confirm no siempre funciona embebido) ---------- */
 function confirmar(msg, textoSi, onSi){
@@ -1635,7 +1651,7 @@ function renderNav(){
   const rol = USR ? USR.rol : (CFG.pais||"") + " · " + (CFG.moneda||"");
   su.innerHTML = `<div class="who"><span class="av">${(nombre[0]||"?").toUpperCase()}</span>
     <div><div style="font-weight:600;color:#fff">${nombre}</div><div style="color:var(--side-muted)">${rol}</div></div></div>
-    ${USR?'<button onclick="panelSeguridad()">Seguridad</button><button onclick="cerrarSesion()">Cerrar sesión</button>':''}`;
+    ${USR?'<button data-fn="panelSeguridad">Seguridad</button><button data-fn="cerrarSesion">Cerrar sesión</button>':''}`;
 }
 async function route(){
   clrErr();
@@ -1762,15 +1778,15 @@ async function viewFacturas(view){
       :`<select class="fac-cta" data-id="${r.id}" data-actual="${r.cuenta||''}" style="max-width:150px;font-size:12px;padding:3px 4px">${cuentaOptions(r.cuenta, r.tipo)}</select>`},
     {t:"Estado",f:r=>r.estado==='ANULADA'?'<span class="badge bad">ANULADA</span>':(r.de_id?'<span class="badge ok">e-Factura</span>':'')},
     {t:"",f:r=>`<span class="tools">
-      ${r.imagen?`<button class="gh" data-verimg="${r.imagen}" title="Ver la foto/PDF de la factura">🖼️</button>`:''}
+      ${r.imagen?`<button class="gh" data-verimg="${escH(r.imagen)}" title="Ver la foto/PDF de la factura">🖼️</button>`:''}
       ${r.estado==='ANULADA'?'':`<button class="gh" data-edit="${r.id}">Editar</button>
       <button class="gh" data-del="${r.id}">Borrar</button>`}</span>`},
   ], lista) : '<p class="muted">Sin facturas en el período.</p>';
 
   document.querySelectorAll("#fb-lista [data-verimg]").forEach(b=>b.onclick=()=>{
     const n = b.dataset.verimg;
-    if(/\.pdf$/i.test(n)) window.open(`${API}/facturas-imagen/${n}?token=${encodeURIComponent(TOKEN||'')}`, "_blank");
-    else verImagen(`${API}/facturas-imagen/${n}?token=${encodeURIComponent(TOKEN||'')}`);
+    if(/\.pdf$/i.test(n)) window.open(`${API}/facturas-imagen/${n}?token=${encodeURIComponent(TOKEN||'')}&empresa=${encodeURIComponent(EMPRESA||'')}`, "_blank");
+    else verImagen(`${API}/facturas-imagen/${n}?token=${encodeURIComponent(TOKEN||'')}&empresa=${encodeURIComponent(EMPRESA||'')}`);
   });
 
   document.querySelectorAll("#fb-lista .fac-cta").forEach(s=>s.onchange = async ()=>{
@@ -1825,7 +1841,7 @@ async function viewFacturas(view){
     box.innerHTML = `
       <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:14px">
         <h3>${edit?`Editar factura ${edit.numero}`:(tipo==="VENTA"?"Factura de venta (emitida)":"Factura de compra (recibida)")}</h3>
-        ${ocr&&ocr.imagen?`<div class="row"><img id="ff-img" src="${API}/facturas-imagen/${ocr.imagen}?token=${encodeURIComponent(TOKEN||'')}" title="Clic para ver la factura en grande" style="max-height:160px;border-radius:8px;border:1px solid var(--line);cursor:zoom-in">
+        ${ocr&&ocr.imagen?`<div class="row"><img id="ff-img" src="${API}/facturas-imagen/${encodeURIComponent(ocr.imagen)}?token=${encodeURIComponent(TOKEN||'')}&empresa=${encodeURIComponent(EMPRESA||'')}" title="Clic para ver la factura en grande" style="max-height:160px;border-radius:8px;border:1px solid var(--line);cursor:zoom-in">
           <span class="badge ${ocr.aviso?'warn':'ok'}" title="${(ocr.aviso||'').replace(/"/g,'')}">${ocr.aviso?'No se pudo leer — completá a mano':((ocr.motor==='ExtractorVision'||ocr.motor==='Gemini')?'Leída con IA':'Datos leídos')+' · confianza '+Math.round((ocr.campos.confianza||0)*100)+'%'}</span>
           <span class="badge mut">Detectado: ${tipo}</span>
           ${ocr.tercero?`<span class="badge ok">${tipo==='VENTA'?'Cliente':'Proveedor'}: ${ocr.tercero.nombre}</span>`:
@@ -1938,7 +1954,7 @@ async function viewFacturas(view){
     if(reanal) reanal.onclick = async ()=>{
       reanal.textContent = "↻ Analizando…"; reanal.disabled = true;
       try{
-        const blob = await fetch(`${API}/facturas-imagen/${ocr.imagen}?token=${encodeURIComponent(TOKEN||'')}`).then(r=>r.blob());
+        const blob = await fetch(`${API}/facturas-imagen/${encodeURIComponent(ocr.imagen)}?token=${encodeURIComponent(TOKEN||'')}&empresa=${encodeURIComponent(EMPRESA||'')}`).then(r=>r.blob());
         const fd = new FormData(); fd.append("archivo", blob, ocr.imagen);
         const r = await api("/facturas/ocr", {method:"POST", body:fd});
         form(r.tipo || tipo, r);
@@ -2309,7 +2325,7 @@ async function viewCartera(view){
   view.innerHTML = `<div class="row">
     <button class="gh" data-s="COBRAR">Por cobrar</button>
     <button class="gh" data-s="PAGAR">Por pagar</button>
-    <button class="act" style="margin-left:auto" onclick="descargarXlsx('cartera-aging')">⬇ Excel · Antigüedad de saldos</button>
+    <button class="act" style="margin-left:auto" data-xlsx="cartera-aging">⬇ Excel · Antigüedad de saldos</button>
     </div><div id="cx"></div>`;
   const load = async (s)=>{
     const [pend, aging] = await Promise.all([
@@ -2373,8 +2389,8 @@ async function viewCartera(view){
   const per = (PER.hasta||A.todayISO()).slice(0,7);
   const p = el(`<div class="panel"><h2><span>Retenciones de IVA / renta (${rets.length})</span>
     <span class="tools">
-      <button class="gh" onclick="abrirConToken('/retenciones/${per}/archivo?sentido=PRACTICADA','text/plain')">⬇ Archivo Marangatú (practicadas)</button>
-      <button class="act" onclick="descargarXlsx('libro-retenciones')">⬇ Libro de retenciones</button></span></h2>
+      <button class="gh" data-tok="/retenciones/${per}/archivo?sentido=PRACTICADA" data-tok-tipo="text/plain">⬇ Archivo Marangatú (practicadas)</button>
+      <button class="act" data-xlsx="libro-retenciones">⬇ Libro de retenciones</button></span></h2>
     <p class="muted" style="margin:0 0 10px">${cf.es_agente_retencion==='1'?'La empresa es <b>agente de retención</b> (tasa IVA '+Math.round((+cf.py_ret_iva_tasa||0)*100)+'%). Las retenciones practicadas se numeran y se les emite comprobante.':'La empresa no está designada agente de retención — se registran solo las retenciones que <i>sufre</i>.'}</p>`);
   p.innerHTML += rets.length ? tbl([
     {t:"Fecha",k:"fecha"},
@@ -2385,7 +2401,7 @@ async function viewCartera(view){
     {t:"",f:r=>r.estado==='ANULADA'?'<span class="badge bad">ANULADA</span>':
       (r.sentido==='PRACTICADA'
         ? (r.numero
-            ? `<a href="#" onclick="abrirConToken('/retenciones/${r.numero}/comprobante');return false">comprobante</a>`
+            ? `<a href="#" data-tok="/retenciones/${r.numero}/comprobante">comprobante</a>`
             : `<button class="gh" data-num="${r.id}">numerar</button>`)
         : '')},
   ], rets) : '<p class="muted">Sin retenciones en el período. Se generan al registrar un cobro/pago con retención.</p>';
@@ -2406,7 +2422,7 @@ async function viewInventario(view){
       <div class="card"><div class="label">Bajo mínimo</div><div class="value ${bajo.length?'warn':''}">${bajo.length}</div></div>
     </div>
     <div class="panel"><h2><span>Existencias</span>
-      <span class="tools"><button class="act" onclick="descargarXlsx('inventario-valoracion')">⬇ Excel · Valoración</button></span></h2>` + tbl(
+      <span class="tools"><button class="act" data-xlsx="inventario-valoracion">⬇ Excel · Valoración</button></span></h2>` + tbl(
       [{t:"ID",k:"producto_id"},{t:"SKU",k:"sku"},{t:"Producto",k:"nombre"},{t:"Método",k:"metodo"},
        {t:"Cantidad",num:1,f:r=>num(r.cantidad,2)},{t:"Coste medio",num:1,f:r=>num(r.coste_medio,2)},
        {t:"Valor",num:1,f:r=>num(r.valor)}], val.productos) + "</div>";
@@ -2549,8 +2565,8 @@ async function viewFE(view){
     [{t:"Nº",f:r=>r.establecimiento+"-"+r.punto+"-"+r.numero},{t:"Tipo",k:"tipo_de"},
      {t:"Fecha",k:"fecha_emision"},{t:"Estado",f:r=>`<span class="${r.estado==='APROBADO'?'ok':r.estado==='RECHAZADO'?'bad':'muted'}">${r.estado}</span>`},
      {t:"Total",num:1,f:r=>num(r.total)},{t:"CDC",f:r=>`<code style="font-size:11px">${r.cdc}</code>`},
-     {t:"",f:r=>`<a href="#" onclick="abrirConToken('/facturacion-electronica/${r.id}/kude');return false">KuDE</a> ·
-        <a href="#" onclick="abrirConToken('/facturacion-electronica/${r.id}/xml','application/xml');return false">XML</a>`}], des)
+     {t:"",f:r=>`<a href="#" data-tok="/facturacion-electronica/${r.id}/kude">KuDE</a> ·
+        <a href="#" data-tok="/facturacion-electronica/${r.id}/xml" data-tok-tipo="application/xml">XML</a>`}], des)
     : '<p class="muted">Sin documentos electrónicos. Se generan al facturar una venta o desde una integración.</p>') + "</div>";
 
   document.getElementById("fe-guardar").onclick = async ()=>{
@@ -2598,16 +2614,16 @@ async function viewFiscal(view){
             Object.entries(flujo.salidas).map(([k,v])=>({c:k,v:-v})));
   view.innerHTML = `
     <div class="cta"><h2><span>Cierre e impuestos</span>
-      <span class="tools"><button class="gh" onclick="descargarXlsx('declaracion-iva')">⬇ Declaración IVA · Marangatú</button>
-        <button class="gh" onclick="descargarXlsx('libro-iva')">⬇ Libro IVA</button>
-        <button class="gh" onclick="descargarXlsx('flujo-caja')">⬇ Flujo de caja</button>
-        <button class="gh" onclick="descargarXlsx('cierre-mensual')">⬇ Cierre mensual</button></span></h2></div>
+      <span class="tools"><button class="gh" data-xlsx="declaracion-iva">⬇ Declaración IVA · Marangatú</button>
+        <button class="gh" data-xlsx="libro-iva">⬇ Libro IVA</button>
+        <button class="gh" data-xlsx="flujo-caja">⬇ Flujo de caja</button>
+        <button class="gh" data-xlsx="cierre-mensual">⬇ Cierre mensual</button></span></h2></div>
     ${decl&&decl.formulario_120?(()=>{const f=decl.formulario_120;const val=decl.validacion||{ok:true,errores:[]};return `
     <div class="panel"><h2><span>Declaración de IVA para Marangatú · ${periodo}</span>
       <span class="tools">
-        <button class="gh" onclick="descargarUrl('/marangatu/${periodo}/paquete.zip','marangatu_${periodo}.zip')">⬇ Paquete SET (ZIP)</button>
-        <button class="gh" onclick="descargarUrl('/marangatu/${periodo}/archivo/ventas','ventas_${periodo}.txt')">Ventas .txt</button>
-        <button class="gh" onclick="descargarUrl('/marangatu/${periodo}/archivo/compras','compras_${periodo}.txt')">Compras .txt</button>
+        <button class="gh" data-dl="/marangatu/${periodo}/paquete.zip" data-dl-nombre="marangatu_${periodo}.zip">⬇ Paquete SET (ZIP)</button>
+        <button class="gh" data-dl="/marangatu/${periodo}/archivo/ventas" data-dl-nombre="ventas_${periodo}.txt">Ventas .txt</button>
+        <button class="gh" data-dl="/marangatu/${periodo}/archivo/compras" data-dl-nombre="compras_${periodo}.txt">Compras .txt</button>
       </span></h2>
       <p class="muted">${decl.empresa.razon_social} · RUC ${decl.empresa.ruc} · ${decl.comprobantes.ventas} ventas · ${decl.comprobantes.compras} compras</p>
       <p>${val.ok?'<span class="badge ok">✓ Sin observaciones — listo para presentar</span>':
@@ -2909,13 +2925,13 @@ async function viewAnalitica(view){
   const [rc, lib] = await Promise.all([api("/centros/resultado"+qsPer()), api("/activos"+qsPer("a_fecha="+(PER.hasta||"")))]);
   view.innerHTML = `
     <div class="panel"><h2><span>Resultado por centro de costo (${rc.desde} a ${rc.hasta})</span>
-      <span class="tools"><button class="act" onclick="descargarXlsx('resultado-centros')">⬇ Excel</button></span></h2>` + tbl(
+      <span class="tools"><button class="act" data-xlsx="resultado-centros">⬇ Excel</button></span></h2>` + tbl(
       [{t:"Centro",k:"centro"},{t:"Nombre",k:"nombre"},
        {t:"Ingresos",num:1,f:r=>num(r.ingresos)},{t:"Gastos",num:1,f:r=>num(r.gastos)},
        {t:"Resultado",num:1,f:r=>`<span class="${r.resultado>=0?'ok':'bad'}">${num(r.resultado)}</span>`}],
       rc.centros) + `<p class="num">Total resultado: <b>${fmt(rc.total.resultado)}</b></p></div>
     <div class="panel"><h2><span>Activos fijos · valor neto ${fmt(lib.total_neto)}</span>
-      <span class="tools"><button class="act" onclick="descargarXlsx('libro-activos')">⬇ Excel · Libro de bienes de uso</button></span></h2>` + tbl(
+      <span class="tools"><button class="act" data-xlsx="libro-activos">⬇ Excel · Libro de bienes de uso</button></span></h2>` + tbl(
       [{t:"ID",k:"id"},{t:"Nombre",k:"nombre"},{t:"Categoría",k:"categoria"},{t:"Alta",k:"fecha_alta"},
        {t:"Estado",k:"estado"},{t:"Origen",num:1,f:r=>num(r.valor_origen)},
        {t:"Dep. acum.",num:1,f:r=>num(r.depreciacion_acumulada)},{t:"Neto",num:1,f:r=>num(r.valor_neto)}],
@@ -3364,7 +3380,7 @@ async function chequearVersion(){
       if(!el){
         el = document.createElement("div"); el.id = "upd";
         el.innerHTML = `<span>🔄 Hay una versión nueva del sistema (${v.version}).</span>
-          <button onclick="location.reload(true)">Actualizar ahora</button>`;
+          <button data-fn="recargar">Actualizar ahora</button>`;
         document.body.appendChild(el);
       }
       el.classList.add("show");
