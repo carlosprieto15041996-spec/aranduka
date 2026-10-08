@@ -192,9 +192,13 @@ def _registrar_cuerpo(con, aid, clase, tipo, tercero_id, numero, timbrado, fecha
     if emitir_de and tipo == "VENTA" and fac and fac["de_id"]:
         de_items = [{"descripcion": it.descripcion, "cantidad": it.cantidad,
                      "precio_unitario": it.precio_unitario, "iva": it.iva_tasa} for it in items]
+        cdc_fac = con.execute("SELECT cdc FROM documento_electronico WHERE id = ?",
+                              (fac["de_id"],)).fetchone()
         de_id = fe.emitir(con, items=de_items, tipo_de=TIPO_DE[clase], fecha_emision=fecha,
                           ruc_receptor=t["nif"], nombre_receptor=t["nombre"],
-                          cartera_documento_id=doc_id, usuario=usuario, commit=False)
+                          cartera_documento_id=doc_id, motivo=motivo,
+                          cdc_asociado=cdc_fac["cdc"] if cdc_fac else None,
+                          usuario=usuario, commit=False)
         fe.transmitir(con, de_id, usuario=usuario, commit=False)
         con.execute("UPDATE nota SET de_id = ? WHERE id = ?", (de_id, nota_id))
 

@@ -2484,7 +2484,16 @@ def emitir_de(data: EmitirDEIn):
 
 @app.get("/facturacion-electronica/certificado", dependencies=[Perm("lectura")])
 def certificado_fe():
-    return fe.estado_certificado()
+    con = db()
+    try:
+        r = fe.estado_certificado()
+        try:
+            r["faltan_emisor"] = fe.faltantes_sifen(fe.emisor_config(con))
+        except ErrorFE as e:
+            r["faltan_emisor"] = [str(e)]
+        return r
+    finally:
+        con.close()
 
 
 @app.get("/facturacion-electronica/{de_id}", dependencies=[Perm("lectura")])

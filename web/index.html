@@ -2512,6 +2512,11 @@ async function viewFE(view){
   const [des, par, cert] = await Promise.all([api("/facturacion-electronica"), api("/parametros"),
     api("/facturacion-electronica/certificado").catch(()=>({cargado:false}))]);
   const esc = s=>String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;");
+  const DEPARTAMENTOS_SIFEN = [["1","Capital"],["2","Concepción"],["3","San Pedro"],["4","Cordillera"],
+    ["5","Guairá"],["6","Caaguazú"],["7","Caazapá"],["8","Itapúa"],["9","Misiones"],["10","Paraguarí"],
+    ["11","Alto Paraná"],["12","Central"],["13","Ñeembucú"],["14","Amambay"],["15","Presidente Hayes"],
+    ["16","Boquerón"],["17","Alto Paraguay"],["18","Canindeyú"]];
+  const faltanSet = cert.faltan_emisor || [];
   const emisorOk = par.fe_ruc && par.fe_ruc!=="80000000" && par.fe_timbrado && par.fe_timbrado!=="12345678";
   const cscOk = !!par.fe_csc;
   const inp = (k,label,hint)=>`<div class="fe-field"><label for="fe-${k}">${label}${hint?` <span class="mut">${hint}</span>`:""}</label>`+
@@ -2544,6 +2549,25 @@ async function viewFE(view){
         ${inp("fe_csc","CSC","(Código de Seguridad del Contribuyente)")}
         ${inp("fe_id_csc","ID del CSC")}
       </div>
+      <h3 style="margin:16px 0 4px;font-size:14px">Datos para enviar a la SET</h3>
+      <p class="muted" style="font-size:12px;margin:0 0 8px">Los pide SIFEN en cada documento. Están en la constancia de RUC y en la autorización del timbrado.${faltanSet.length?` <span class="warn">Faltan: ${esc(faltanSet.join(", "))}.</span>`:""}</p>
+      <div class="fe-form">
+        <div class="fe-field"><label for="fe-fe_timbrado_inicio">Inicio de vigencia del timbrado</label>
+          <input id="fe-fe_timbrado_inicio" type="date" value="${par.fe_timbrado_inicio||''}"></div>
+        ${inp("fe_nombre_fantasia","Nombre de fantasía","(opcional)")}
+        ${inp("fe_direccion","Dirección")}
+        ${inp("fe_num_casa","N° de casa")}
+        ${sel("fe_departamento","Departamento",[["","— elegir —"],...DEPARTAMENTOS_SIFEN])}
+        ${inp("fe_distrito","Código de distrito")}
+        ${inp("fe_distrito_desc","Distrito")}
+        ${inp("fe_ciudad","Código de ciudad")}
+        ${inp("fe_ciudad_desc","Ciudad")}
+        ${inp("fe_telefono","Teléfono")}
+        ${inp("fe_email","Email")}
+        ${inp("fe_actividad_codigo","Código de actividad económica")}
+        ${inp("fe_actividad_desc","Actividad económica")}
+        ${sel("fe_tipo_transaccion","Tipo de operación",[["1","Venta de mercadería"],["2","Prestación de servicios"],["3","Mixto"]])}
+      </div>
       <div style="margin-top:12px;display:flex;align-items:center;gap:10px">
         <button class="act" id="fe-guardar" style="padding:7px 14px">Guardar datos del emisor</button>
         <span id="fe-guardado" class="ok"></span>
@@ -2559,7 +2583,10 @@ async function viewFE(view){
 
   document.getElementById("fe-guardar").onclick = async ()=>{
     const claves = ["fe_razon_social","fe_ruc","fe_dv","fe_timbrado","fe_timbrado_vence",
-      "fe_establecimiento","fe_punto","fe_tipo_contribuyente","fe_ambiente","fe_csc","fe_id_csc"];
+      "fe_establecimiento","fe_punto","fe_tipo_contribuyente","fe_ambiente","fe_csc","fe_id_csc",
+      "fe_timbrado_inicio","fe_nombre_fantasia","fe_direccion","fe_num_casa","fe_departamento",
+      "fe_distrito","fe_distrito_desc","fe_ciudad","fe_ciudad_desc","fe_telefono","fe_email",
+      "fe_actividad_codigo","fe_actividad_desc","fe_tipo_transaccion"];
     try{
       for(const k of claves){
         const v = document.getElementById("fe-"+k).value.trim();

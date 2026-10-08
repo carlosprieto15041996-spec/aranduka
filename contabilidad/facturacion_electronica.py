@@ -25,6 +25,7 @@ from .db import auditar
 from .ruc import digito_verificador
 
 QR_BASE = "https://ekuatia.set.gov.py/consultas/qr"
+QR_BASE_TEST = "https://ekuatia.set.gov.py/consultas-test/qr"
 
 TIPOS_DE = {
     "01": "Factura electrónica",
@@ -40,6 +41,51 @@ class ErrorFE(Exception):
 
 
 # --------------------------------------------------------------- emisor
+# Datos del emisor que pide el esquema de SIFEN además de los básicos. Se cargan
+# en la pantalla Factura electrónica; sin ellos se puede generar el DE de
+# siempre, pero no firmarlo ni enviarlo a la SET.
+FE_EMISOR_SIFEN = {
+    "fe_timbrado_inicio": "Fecha de inicio de vigencia del timbrado",
+    "fe_direccion": "Dirección del establecimiento",
+    "fe_departamento": "Código del departamento",
+    "fe_distrito": "Código del distrito",
+    "fe_distrito_desc": "Nombre del distrito",
+    "fe_ciudad": "Código de la ciudad",
+    "fe_ciudad_desc": "Nombre de la ciudad",
+    "fe_telefono": "Teléfono",
+    "fe_email": "Email",
+    "fe_actividad_codigo": "Código de la actividad económica",
+    "fe_actividad_desc": "Descripción de la actividad económica",
+    "fe_csc": "Código de Seguridad del Contribuyente (CSC)",
+}
+FE_EMISOR_OPCIONAL = ("fe_nombre_fantasia", "fe_num_casa", "fe_denominacion_suc",
+                      "fe_tipo_regimen", "fe_tipo_transaccion", "fe_presencia")
+
+# Catálogos del Manual Técnico SIFEN v150 (solo los que usa Aranduka).
+DEPARTAMENTOS = {
+    "1": "CAPITAL", "2": "CONCEPCION", "3": "SAN PEDRO", "4": "CORDILLERA", "5": "GUAIRA",
+    "6": "CAAGUAZU", "7": "CAAZAPA", "8": "ITAPUA", "9": "MISIONES", "10": "PARAGUARI",
+    "11": "ALTO PARANA", "12": "CENTRAL", "13": "NEEMBUCU", "14": "AMAMBAY",
+    "15": "PTE. HAYES", "16": "BOQUERON", "17": "ALTO PARAGUAY", "18": "CANINDEYU",
+}
+TIPOS_TRANSACCION = {
+    "1": "Venta de mercadería", "2": "Prestación de servicios",
+    "3": "Mixto (Venta de mercadería y servicios)", "4": "Venta de activo fijo",
+}
+PRESENCIAS = {"1": "Operación presencial", "2": "Operación electrónica",
+              "3": "Operación telemarketing", "4": "Venta a domicilio", "9": "Otro"}
+TIPOS_EMISION = {"1": "Normal", "2": "Contingencia"}
+# motivos de Aranduka (notas.MOTIVOS) -> iMotEmi de SIFEN
+MOTIVOS_NCDE = {
+    "ANULACION": ("2", "Devolución"),
+    "DEVOLUCION": ("2", "Devolución"),
+    "DESCUENTO": ("3", "Descuento"),
+    "BONIFICACION": ("4", "Bonificación"),
+    "AJUSTE": ("8", "Ajuste de precio"),
+    "INTERESES": ("8", "Ajuste de precio"),
+}
+
+
 def emisor_config(con: sqlite3.Connection) -> dict:
     c = {k: config.get(con, k) for k in (
         "fe_ruc", "fe_dv", "fe_razon_social", "fe_timbrado", "fe_establecimiento",
@@ -47,7 +93,28 @@ def emisor_config(con: sqlite3.Connection) -> dict:
     faltan = [k for k, v in c.items() if not v]
     if faltan:
         raise ErrorFE(f"Faltan parámetros del emisor: {', '.join(faltan)}")
+    for k in (*FE_EMISOR_SIFEN, *FE_EMISOR_OPCIONAL):
+        c[k] = (config.get(con, k, "") or "").strip()
     return c
+
+
+def validar_para_sifen(emisor: dict, tipo_de: str, cdc_asociado: str | None = None) -> None:
+    faltan = faltantes_sifen(emisor)
+    if faltan:
+        raise ErrorFE("Para enviar a la SET faltan datos del emisor: " + "; ".join(faltan))
+    if tipo_de in ("04", "07"):
+        raise ErrorFE(f"{TIPOS_DE[tipo_de]}: todavía no se puede enviar a SIFEN desde Aranduka")
+    if tipo_de in ("05", "06") and not cdc_asociado:
+        raise ErrorFE("La nota de crédito/débito tiene que referirse a una factura electrónica "
+                      "(CDC de la factura asociada)")
+
+
+def faltantes_sifen(emisor: dict) -> list[str]:
+    """Datos del emisor que faltan para que la SET acepte el DE."""
+    faltan = [txt for k, txt in FE_EMISOR_SIFEN.items() if not emisor.get(k)]
+    if emisor.get("fe_departamento") and emisor["fe_departamento"] not in DEPARTAMENTOS:
+        faltan.append("Código de departamento válido (1 a 18)")
+    return faltan
 
 
 # --------------------------------------------------------------- CDC
@@ -89,56 +156,195 @@ def proximo_numero(con: sqlite3.Connection, tipo_de: str, establecimiento: str,
 
 
 # --------------------------------------------------------------- XML
-def _xml(emisor, de: dict, items: list[dict]) -> str:
-    def e(x):
-        return html.escape(str(x), quote=True)
+def _num(x: float, dec: int = 8) -> str:
+    """Número para el XML: sin exponente ni ceros de más (1100000, 0.5, 90909.09090909)."""
+    s = f"{round(float(x), dec):.{dec}f}".rstrip("0").rstrip(".")
+    return "0" if s in ("-0", "") else s
 
-    tasas = {}
-    for it in items:
-        tasas.setdefault(it["iva"], {"gravado": 0.0, "iva": 0.0})
-    total_general = 0.0
-    total_iva = 0.0
-    filas_items = []
-    for it in items:
-        bruto = round(it["cantidad"] * it["precio_unitario"], 2)
-        tasa = it["iva"]
-        # IVA incluido en el precio (criterio habitual en PY)
-        iva_monto = round(bruto - bruto / (1 + tasa), 2) if tasa else 0.0
-        total_general += bruto
-        total_iva += iva_monto
-        filas_items.append(
-            f"    <gCamItem><dCodInt>{e(it.get('codigo','') )}</dCodInt>"
-            f"<dDesProSer>{e(it['descripcion'])}</dDesProSer>"
-            f"<dCantProSer>{it['cantidad']:g}</dCantProSer>"
-            f"<gValorItem><dPUniProSer>{it['precio_unitario']:.2f}</dPUniProSer>"
-            f"<dTotBruOpeItem>{bruto:.2f}</dTotBruOpeItem></gValorItem>"
-            f"<gCamIVA><dTasaIVA>{int(tasa*100)}</dTasaIVA>"
-            f"<dLiqIVAItem>{iva_monto:.2f}</dLiqIVAItem></gCamIVA></gCamItem>"
-        )
+
+def _tag(nombre: str, valor) -> str:
+    return f"<{nombre}>{html.escape(str(valor), quote=False)}</{nombre}>"
+
+
+def _grupo(nombre: str, *hijos: str) -> str:
+    return f"<{nombre}>" + "".join(h for h in hijos if h) + f"</{nombre}>"
+
+
+def _receptor(de: dict) -> str:
+    ruc = "".join(ch for ch in str(de.get("ruc_receptor") or "") if ch.isdigit() or ch == "-")
+    nombre = (de.get("nombre_receptor") or "").strip()
+    if ruc:
+        base, _, dv = ruc.partition("-")
+        dv = dv or str(digito_verificador(base))
+        # RUC desde 80.000.000 = persona jurídica (criterio de la SET)
+        tipo_cont = "2" if int(base) >= 80_000_000 else "1"
+        return _grupo(
+            "gDatRec", _tag("iNatRec", 1), _tag("iTiOpe", 1),
+            _tag("cPaisRec", "PRY"), _tag("dDesPaisRe", "Paraguay"),
+            _tag("iTiContRec", tipo_cont), _tag("dRucRec", int(base)), _tag("dDVRec", dv),
+            _tag("dNomRec", nombre or "Sin Nombre"))
+    return _grupo(
+        "gDatRec", _tag("iNatRec", 2), _tag("iTiOpe", 2),
+        _tag("cPaisRec", "PRY"), _tag("dDesPaisRe", "Paraguay"),
+        _tag("iTipIDRec", 5), _tag("dDTipIDRec", "Innominado"), _tag("dNumIDRec", "0"),
+        _tag("dNomRec", nombre or "Sin Nombre"))
+
+
+def _emisor(emisor: dict) -> str:
+    dep = emisor.get("fe_departamento", "")
+    act = emisor.get("fe_actividad_codigo", "")
+    return _grupo(
+        "gEmis",
+        _tag("dRucEm", int(emisor["fe_ruc"])), _tag("dDVEmi", emisor["fe_dv"]),
+        _tag("iTipCont", emisor["fe_tipo_contribuyente"]),
+        _tag("cTipReg", emisor["fe_tipo_regimen"]) if emisor.get("fe_tipo_regimen") else "",
+        _tag("dNomEmi", emisor["fe_razon_social"]),
+        _tag("dNomFanEmi", emisor["fe_nombre_fantasia"]) if emisor.get("fe_nombre_fantasia") else "",
+        _tag("dDirEmi", emisor.get("fe_direccion", "")),
+        _tag("dNumCas", emisor.get("fe_num_casa") or "0"),
+        _tag("cDepEmi", dep), _tag("dDesDepEmi", DEPARTAMENTOS.get(dep, "")),
+        _tag("cDisEmi", emisor.get("fe_distrito", "")),
+        _tag("dDesDisEmi", emisor.get("fe_distrito_desc", "")),
+        _tag("cCiuEmi", emisor.get("fe_ciudad", "")),
+        _tag("dDesCiuEmi", emisor.get("fe_ciudad_desc", "")),
+        _tag("dTelEmi", emisor.get("fe_telefono", "")),
+        _tag("dEmailE", (emisor.get("fe_email", "") or "").split(",")[0].strip()),
+        _tag("dDenSuc", emisor["fe_denominacion_suc"]) if emisor.get("fe_denominacion_suc") else "",
+        _grupo("gActEco", _tag("cActEco", act),
+               _tag("dDesActEco", emisor.get("fe_actividad_desc", ""))) if act else "",
+    )
+
+
+def _item(it: dict) -> tuple[str, dict]:
+    """gCamItem de un ítem (precio con IVA incluido) y sus importes para los totales."""
+    cant, pu = it["cantidad"], it["precio_unitario"]
+    tasa = int(round(it["iva"] * 100))
+    total = round(cant * pu, 8)
+    if tasa:
+        base = round(total / (1 + tasa / 100), 8)
+        liq = round(base * tasa / 100, 8)
+        afec, des_afec, prop = 1, "Gravado IVA", 100
+    else:
+        base = liq = 0.0
+        afec, des_afec, prop = 3, "Exento", 0
+    xml = _grupo(
+        "gCamItem",
+        _tag("dCodInt", it["codigo"]) if it.get("codigo") else "",
+        _tag("dDesProSer", it["descripcion"]),
+        _tag("cUniMed", 77), _tag("dDesUniMed", "UNI"),
+        _tag("dCantProSer", _num(cant, 4)),
+        _grupo("gValorItem",
+               _tag("dPUniProSer", _num(pu)), _tag("dTotBruOpeItem", _num(total)),
+               _grupo("gValorRestaItem",
+                      _tag("dDescItem", 0), _tag("dDescGloItem", 0),
+                      _tag("dAntPreUniIt", 0), _tag("dAntGloPreUniIt", 0),
+                      _tag("dTotOpeItem", _num(total)))),
+        _grupo("gCamIVA",
+               _tag("iAfecIVA", afec), _tag("dDesAfecIVA", des_afec),
+               _tag("dPropIVA", prop), _tag("dTasaIVA", tasa),
+               _tag("dBasGravIVA", _num(base)), _tag("dLiqIVAItem", _num(liq)),
+               _tag("dBasExe", 0)),
+    )
+    return xml, {"tasa": tasa, "total": total, "base": base, "liq": liq}
+
+
+def _totales(importes: list[dict]) -> tuple[str, float, float]:
+    def suma(campo, tasa=None, exento=False):
+        return sum(i[campo] for i in importes
+                   if (exento and i["tasa"] == 0) or (not exento and i["tasa"] == tasa))
+    sub_exe = suma("total", exento=True)
+    sub5, sub10 = suma("total", 5), suma("total", 10)
+    iva5, iva10 = round(suma("liq", 5)), round(suma("liq", 10))
+    base5, base10 = round(suma("base", 5)), round(suma("base", 10))
+    tot_ope = round(sub_exe + sub5 + sub10)
+    tot_iva = iva5 + iva10
+    xml = _grupo(
+        "gTotSub",
+        _tag("dSubExe", _num(round(sub_exe))), _tag("dSubExo", 0),
+        _tag("dSub5", _num(round(sub5))), _tag("dSub10", _num(round(sub10))),
+        _tag("dTotOpe", tot_ope), _tag("dTotDesc", 0), _tag("dTotDescGlotem", 0),
+        _tag("dTotAntItem", 0), _tag("dTotAnt", 0), _tag("dPorcDescTotal", 0),
+        _tag("dDescTotal", 0), _tag("dAnticipo", 0), _tag("dRedon", 0),
+        _tag("dTotGralOpe", tot_ope),
+        _tag("dIVA5", iva5), _tag("dIVA10", iva10),
+        _tag("dLiqTotIVA5", 0), _tag("dLiqTotIVA10", 0),
+        _tag("dTotIVA", tot_iva),
+        _tag("dBaseGrav5", base5), _tag("dBaseGrav10", base10),
+        _tag("dTBasGraIVA", base5 + base10),
+    )
+    return xml, tot_ope, tot_iva
+
+
+def _condicion(de: dict, total: float) -> str:
+    if de.get("plazo_dias"):
+        return _grupo("gCamCond", _tag("iCondOpe", 2), _tag("dDCondOpe", "Crédito"),
+                      _grupo("gPagCred", _tag("iCondCred", 1), _tag("dDCondCred", "Plazo"),
+                             _tag("dPlazoCre", f"{int(de['plazo_dias'])} días")))
+    return _grupo("gCamCond", _tag("iCondOpe", 1), _tag("dDCondOpe", "Contado"),
+                  _grupo("gPaConEIni", _tag("iTiPago", 1), _tag("dDesTiPag", "Efectivo"),
+                         _tag("dMonTiPag", _num(total, 4)), _tag("cMoneTiPag", "PYG"),
+                         _tag("dDMoneTiPag", "Guarani")))
+
+
+def _xml(emisor, de: dict, items: list[dict]) -> str:
+    """XML del DE según el esquema siRecepDE v150 (factura y notas de crédito/débito,
+    en guaraníes, precios con IVA incluido)."""
+    tipo = int(de["tipo_de"])
+    filas, importes = zip(*(_item(it) for it in items))
+    totales, total, _ = _totales(list(importes))
+    tipo_tra = emisor.get("fe_tipo_transaccion") or "1"
+    presencia = emisor.get("fe_presencia") or "1"
+    tipo_emi = str(emisor["fe_tipo_emision"])
+
+    especificos = ""
+    if tipo in (1, 4):
+        especificos = _grupo("gCamFE", _tag("iIndPres", presencia),
+                             _tag("dDesIndPres", PRESENCIAS.get(presencia, "Otro")))
+    elif tipo in (5, 6):
+        cod, desc = MOTIVOS_NCDE.get((de.get("motivo") or "AJUSTE").upper(),
+                                     MOTIVOS_NCDE["AJUSTE"])
+        especificos = _grupo("gCamNCDE", _tag("iMotEmi", cod), _tag("dDesMotEmi", desc))
+    condicion = _condicion(de, total) if tipo in (1, 4) else ""
+
+    asociado = ""
+    if de.get("cdc_asociado"):
+        asociado = _grupo("gCamDEAsoc", _tag("iTipDocAso", 1),
+                          _tag("dDesTipDocAso", "Electrónico"),
+                          _tag("dCdCDERef", de["cdc_asociado"]))
+
+    ope_com = _grupo(
+        "gOpeCom",
+        *((_tag("iTipTra", tipo_tra),
+           _tag("dDesTipTra", TIPOS_TRANSACCION.get(tipo_tra, "Venta de mercadería")))
+          if tipo in (1, 4) else ()),
+        _tag("iTImp", 1), _tag("dDesTImp", "IVA"),
+        _tag("cMoneOpe", "PYG"), _tag("dDesMoneOpe", "Guarani"))
+
+    de_xml = (
+        f'<DE Id="{de["cdc"]}">'
+        + _tag("dDVId", de["cdc"][-1])
+        + _tag("dFecFirma", datetime.now().strftime("%Y-%m-%dT%H:%M:%S"))
+        + _tag("dSisFact", 1)
+        + _grupo("gOpeDE", _tag("iTipEmi", tipo_emi),
+                 _tag("dDesTipEmi", TIPOS_EMISION.get(tipo_emi, "Normal")),
+                 _tag("dCodSeg", de["codigo_seguridad"]))
+        + _grupo("gTimb", _tag("iTiDE", tipo), _tag("dDesTiDE", TIPOS_DE[de["tipo_de"]]),
+                 _tag("dNumTim", de["timbrado"]), _tag("dEst", de["establecimiento"]),
+                 _tag("dPunExp", de["punto"]), _tag("dNumDoc", de["numero"]),
+                 _tag("dFeIniT", emisor.get("fe_timbrado_inicio", "")))
+        + _grupo("gDatGralOpe", _tag("dFeEmiDE", de["fecha_hora"]), ope_com,
+                 _emisor(emisor), _receptor(de))
+        + _grupo("gDtipDE", especificos, condicion, *filas)
+        + totales
+        + asociado
+        + "</DE>"
+    )
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<rDE xmlns="http://ekuatia.set.gov.py/sifen/xsd">\n'
-        f'  <DE Id="{de["cdc"]}">\n'
-        f'    <dDVId>{de["cdc"][-1]}</dDVId>\n'
-        f'    <dFecFirma>{datetime.now().isoformat(timespec="seconds")}</dFecFirma>\n'
-        '    <gOpeDE><iTipEmi>' + e(emisor["fe_tipo_emision"]) + '</iTipEmi>'
-        f'<dCodSeg>{de["codigo_seguridad"]}</dCodSeg></gOpeDE>\n'
-        f'    <gTimb><iTiDE>{e(de["tipo_de"])}</iTiDE>'
-        f'<dNumTim>{e(de["timbrado"])}</dNumTim>'
-        f'<dEst>{e(de["establecimiento"])}</dEst><dPunExp>{e(de["punto"])}</dPunExp>'
-        f'<dNumDoc>{e(de["numero"])}</dNumDoc></gTimb>\n'
-        f'    <gDatGralOpe><dFeEmiDE>{e(de["fecha_emision"])}</dFeEmiDE>\n'
-        f'      <gEmis><dRucEm>{e(emisor["fe_ruc"])}-{e(emisor["fe_dv"])}</dRucEm>'
-        f'<dNomEmi>{e(emisor["fe_razon_social"])}</dNomEmi></gEmis>\n'
-        f'      <gDatRec><dRucRec>{e(de.get("ruc_receptor") or "SIN RUC")}</dRucRec>'
-        f'<dNomRec>{e(de.get("nombre_receptor") or "Consumidor final")}</dNomRec></gDatRec>\n'
-        '    </gDatGralOpe>\n'
-        '    <gDtipDE>\n' + "\n".join(filas_items) + '\n    </gDtipDE>\n'
-        f'    <gTotSub><dTotOpe>{total_general:.2f}</dTotOpe>'
-        f'<dTotIVA>{total_iva:.2f}</dTotIVA>'
-        f'<dTotGralOpe>{total_general:.2f}</dTotGralOpe></gTotSub>\n'
-        '  </DE>\n'
-        '</rDE>\n'
+        '<rDE xmlns="http://ekuatia.set.gov.py/sifen/xsd" '
+        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+        'xsi:schemaLocation="http://ekuatia.set.gov.py/sifen/xsd siRecepDE_v150.xsd">'
+        + _tag("dVerFor", 150) + de_xml + "</rDE>\n"
     )
 
 
@@ -146,15 +352,22 @@ def _xml(emisor, de: dict, items: list[dict]) -> str:
 def emitir(con: sqlite3.Connection, *, items: list[dict], tipo_de: str = "01",
           fecha_emision: str | None = None, ruc_receptor: str | None = None,
           nombre_receptor: str | None = None, cartera_documento_id: int | None = None,
-          codigo_seguridad: str | None = None, usuario: str = "sistema",
-          commit: bool = True) -> int:
+          codigo_seguridad: str | None = None, plazo_dias: int | None = None,
+          cdc_asociado: str | None = None, motivo: str | None = None,
+          usuario: str = "sistema", commit: bool = True) -> int:
+    """Genera el DE. `plazo_dias` > 0 = venta a crédito; `cdc_asociado` y `motivo`
+    son para las notas de crédito/débito (CDC de la factura que corrigen)."""
     if tipo_de not in TIPOS_DE:
         raise ErrorFE(f"Tipo de documento electrónico inválido: {tipo_de}")
     if not items:
         raise ErrorFE("El documento electrónico necesita al menos un ítem")
     emisor = emisor_config(con)
+    if cargar_certificado() is not None:
+        # con certificado el DE va a la SET: mejor fallar acá que en el envío
+        validar_para_sifen(emisor, tipo_de, cdc_asociado)
     est, punto = emisor["fe_establecimiento"], emisor["fe_punto"]
     fecha_emision = fecha_emision or date.today().isoformat()
+    fecha_hora = f"{fecha_emision}T{datetime.now():%H:%M:%S}"
     codigo_seguridad = codigo_seguridad or f"{secrets.randbelow(10**9):09d}"
 
     for it in items:
@@ -179,7 +392,8 @@ def emitir(con: sqlite3.Connection, *, items: list[dict], tipo_de: str = "01",
         de = {"tipo_de": tipo_de, "establecimiento": est, "punto": punto, "numero": numero,
               "timbrado": emisor["fe_timbrado"], "fecha_emision": fecha_emision,
               "ruc_receptor": ruc_receptor, "nombre_receptor": nombre_receptor,
-              "cdc": cdc, "codigo_seguridad": codigo_seguridad}
+              "cdc": cdc, "codigo_seguridad": codigo_seguridad, "fecha_hora": fecha_hora,
+              "plazo_dias": plazo_dias, "cdc_asociado": cdc_asociado, "motivo": motivo}
         xml = _xml(emisor, de, items)
         try:
             cur = con.execute(
@@ -217,9 +431,12 @@ def emitir_desde_documento(con: sqlite3.Connection, cartera_documento_id: int, *
         items = [{"descripcion": f"Venta según documento {d['numero']}",
                   "cantidad": 1, "precio_unitario": float(d["importe"]),
                   "iva": config.get_float(con, "py_iva_general", 0.10)}]
+    plazo = (date.fromisoformat(str(d["vencimiento"])[:10])
+             - date.fromisoformat(str(d["fecha"])[:10])).days
     return emitir(con, items=items, tipo_de=tipo_de, fecha_emision=d["fecha"],
                   ruc_receptor=d["tercero_nif"], nombre_receptor=d["tercero_nombre"],
-                  cartera_documento_id=cartera_documento_id, usuario=usuario)
+                  cartera_documento_id=cartera_documento_id,
+                  plazo_dias=plazo if plazo > 0 else None, usuario=usuario)
 
 
 # --------------------------------------------------------------- transmisión
@@ -351,6 +568,9 @@ def firmar(con: sqlite3.Connection, de_id: int, certificado: tuple[str, str] | N
         raise ErrorFE(f"DE {de_id} no existe")
     if de["estado"] not in ("GENERADO", "FIRMADO", "RECHAZADO"):
         raise ErrorFE(f"El DE está en estado {de['estado']}, no se puede firmar")
+    if "<dVerFor>" not in de["xml"]:
+        raise ErrorFE("Este DE se generó con el formato anterior (incompleto para la SET): "
+                      "emití uno nuevo para poder firmarlo")
     certificado = certificado or cargar_certificado()
     if certificado is None:
         raise ErrorFE("Para firmar falta el certificado digital del emisor: cargá el .p12 en "
@@ -510,38 +730,32 @@ def qr_data(con: sqlite3.Connection, de: sqlite3.Row, *, digest_value: str = "")
         digest_value = digest_de(de["xml"])
     id_csc = config.get(con, "fe_id_csc", "0001") or "0001"
     csc = config.get(con, "fe_csc", "") or ""
-    total = f"{de['total']:.2f}"
-    # dTotIVA: IVA total del documento
-    iva = con.execute(
-        "SELECT xml FROM documento_electronico WHERE id = ?", (de["id"],)).fetchone()
-    tot_iva = "0"
-    try:
-        import re
-        m = re.search(r"<dTotIVA>([\d.]+)</dTotIVA>", iva["xml"]) if iva else None
-        tot_iva = m.group(1) if m else "0"
-    except Exception:
-        pass
-    n_items = de["xml"].count("<gCamItem>") if "xml" in de.keys() else 1
+    xml = de["xml"] if "xml" in de.keys() else ""
 
+    def campo(nombre, defecto=""):
+        m = re.search(rf"<{nombre}>([^<]*)</{nombre}>", xml)
+        return m.group(1) if m else defecto
+
+    # los valores van tal cual están en el XML (Manual Técnico, sección del QR)
     pares = [
         ("nVersion", "150"),
         ("Id", de["cdc"]),
-        ("dFeEmiDE", _hex(de["fecha_emision"])),
+        ("dFeEmiDE", _hex(campo("dFeEmiDE", de["fecha_emision"]))),
     ]
-    if de["ruc_receptor"]:
-        pares.append(("dRucRec", str(de["ruc_receptor"]).split("-")[0]))
-    else:
-        pares.append(("dNumIDRec", "0"))
+    ruc_rec = campo("dRucRec") or (str(de["ruc_receptor"]).split("-")[0]
+                                   if de["ruc_receptor"] else "")
+    pares.append(("dRucRec", ruc_rec) if ruc_rec else ("dNumIDRec", campo("dNumIDRec", "0")))
     pares += [
-        ("dTotGralOpe", _hex(total)),
-        ("dTotIVA", _hex(tot_iva)),
-        ("cItems", str(n_items or 1)),
+        ("dTotGralOpe", campo("dTotGralOpe", _num(de["total"]))),
+        ("dTotIVA", campo("dTotIVA", "0")),
+        ("cItems", str(xml.count("<gCamItem>") or 1)),
         ("DigestValue", _hex(digest_value) if digest_value else ""),
         ("IdCSC", id_csc),
     ]
     query = "&".join(f"{k}={v}" for k, v in pares)
     hash_qr = hashlib.sha256((query + csc).encode("utf-8")).hexdigest()
-    url = f"{QR_BASE}?{query}&cHashQR={hash_qr}"
+    base = QR_BASE_TEST if config.get(con, "fe_ambiente", "test") != "produccion" else QR_BASE
+    url = f"{base}?{query}&cHashQR={hash_qr}"
     return {"url": url, "hash_qr": hash_qr, "firmado": bool(digest_value),
             "csc_configurado": bool(csc)}
 

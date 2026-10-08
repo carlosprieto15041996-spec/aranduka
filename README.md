@@ -25,7 +25,7 @@ Este README explica **qué hace** cada módulo, con ejemplos de uso. Para **cóm
 
 **Fases 1–11 completas.** Además: cierre de ejercicio y libros fiscales, vacaciones / liquidación final / IRP anual, centros de costo y activos fijos, interfaz web con login y formularios de alta, empaquetado (`pyproject.toml`, Docker) y copias programadas.
 
-Pendientes conocidos (ver `docs/requisitos.md` y `docs/despliegue.md`): XML del DE completo según el esquema oficial de SIFEN v150 (la firma, el QR definitivo y el envío al web service ya están, falta probarlos contra el ambiente de pruebas de la SET con un certificado real); deducciones de IRP y formularios oficiales; deducciones de IRP y formularios oficiales; plan de cuentas con codificación paraguaya propia.
+Pendientes conocidos (ver `docs/requisitos.md` y `docs/despliegue.md`): factura electrónica: probarla contra el ambiente de pruebas de la SET con un certificado real (XML v150, firma, QR y envío ya están; autofactura y nota de remisión todavía no se envían); deducciones de IRP y formularios oficiales; deducciones de IRP y formularios oficiales; plan de cuentas con codificación paraguaya propia.
 
 Ver [docs/requisitos.md](docs/requisitos.md) para el detalle priorizado.
 
@@ -453,7 +453,7 @@ fe.kude(con, de_id)                   # datos para la representación gráfica +
 
 - El **CDC** (Código de Control, 44 dígitos) se calcula según el manual técnico de SIFEN: tipo DE + RUC + DV + establecimiento + punto + número + tipo contribuyente + fecha + tipo emisión + código de seguridad + DV del CDC.
 - El **XML** generado sigue la estructura de SIFEN (subconjunto representativo).
-- `TransmisorSimulado` aprueba localmente y es el que se usa mientras no haya certificado. Con el certificado del emisor en `ARANDUKA_FE_CERT_P12` (ruta al .p12 o base64) y `ARANDUKA_FE_CERT_PASS`, `transmitir` usa `TransmisorSIFEN`: firma el DE (XMLDSig RSA-SHA256 sobre `<DE>`, `firmar`), agrega el QR definitivo (`gCamFuFD`, con el `DigestValue` real) y lo envía a `siRecepDE` con TLS mutuo. `POST /facturacion-electronica/{id}/firmar` firma sin enviar. Pendiente: el XML del DE es un subconjunto del esquema v150 y hay que validarlo contra el ambiente de pruebas de la SET.
+- `TransmisorSimulado` aprueba localmente y es el que se usa mientras no haya certificado. Con el certificado del emisor en `ARANDUKA_FE_CERT_P12` (ruta al .p12 o base64) y `ARANDUKA_FE_CERT_PASS`, `transmitir` usa `TransmisorSIFEN`: firma el DE (XMLDSig RSA-SHA256 sobre `<DE>`, `firmar`), agrega el QR definitivo (`gCamFuFD`, con el `DigestValue` real) y lo envía a `siRecepDE` con TLS mutuo. `POST /facturacion-electronica/{id}/firmar` firma sin enviar. El XML sigue el esquema `siRecepDE_v150` (factura y notas de crédito/débito, con la factura asociada); los datos del emisor que pide la SET (dirección, departamento/distrito/ciudad, actividad económica, inicio del timbrado) se cargan en la pantalla Factura electrónica y, con certificado cargado, no se emite un DE si falta alguno. Pendiente: probar contra el ambiente de test de la SET; autofactura (04) y nota de remisión (07) todavía no se envían.
 
 ### Integraciones (e-commerce, TPV, CRM)
 
