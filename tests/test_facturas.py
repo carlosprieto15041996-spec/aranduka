@@ -456,14 +456,14 @@ def test_ocr_num_formatos():
 
 
 def test_parser_ocr_fe_pdf_moderna():
-    texto = ("FERRETERIA SAN JOSE S.A.\nRUC: 80055555-1  Timbrado: 16739521\n"
+    texto = ("FERRETERIA SAN JOSE S.A.\nRUC: 80055555-4  Timbrado: 16739521\n"
              "Factura Electronica 001-002-0000345\nFecha de emision: 2026-08-15\n"
              "Condicion: CREDITO\n"
              "CDC: 01800555551001002000003452202608151234567891\n"
              "Gravado 10%: 4.000.000   IVA (10%): 400.000\nExentas: 500.000\n"
              "Total del documento: 4.900.000\nRUC receptor: 80017726-6\n")
     c = ocr.parsear_texto(texto)
-    assert c["ruc_emisor"] == "80055555-1" and c["ruc_receptor"] == "80017726-6"
+    assert c["ruc_emisor"] == "80055555-4" and c["ruc_receptor"] == "80017726-6"
     assert c["fecha"] == "2026-08-15"
     assert c["gravado_10"] == 4_000_000 and c["iva_10"] == 400_000
     assert c["exento"] == 500_000 and c["total"] == 4_900_000
@@ -779,3 +779,56 @@ def test_venta_con_sku_sin_stock_rechaza_toda_la_factura(con):
                            condicion="CONTADO", cuenta="7000")
     # no queda ni la factura ni el documento de cartera (todo o nada)
     assert facturas.listar(con) == []
+
+
+# ---- controles que no dependen del modelo (avisos "revisar") ----
+_BASE_OCR = {"ruc_emisor": "80012345-0", "timbrado": "12345678",
+             "numero": "001-001-0000123", "fecha": "2026-09-05", "confianza": 0.9}
+
+
+def test_ocr_solo_total_sin_tasas_avisa_que_supuso_10():
+    c = ocr._normalizar_vision({**_BASE_OCR, "total": "1.050.000"})
+    assert c["gravado_10"] == 954_545.45
+    assert any("se supuso todo al 10%" in a for a in c["revisar"])
+    assert c["confianza"] <= 0.8
+
+
+def test_ocr_solo_total_usa_la_tasa_de_los_renglones():
+    c = ocr._normalizar_vision({**_BASE_OCR, "total": "1.050.000", "items": [
+        {"descripcion": "arroz", "cantidad": "1", "importe": "1.050.000", "iva_tasa": 0.05}]})
+    assert c["gravado_5"] == 1_000_000 and c["iva_5"] == 50_000 and c["iva_10"] == 0
+    assert c["revisar"] == [] and c["confianza"] == 1.0
+
+
+def test_ocr_desglose_que_no_cuadra_mantiene_la_tasa():
+    c = ocr._normalizar_vision({**_BASE_OCR, "gravado_5": "1.000.000", "iva_5": "50.000",
+                                "total": "1.092.000", "items": [
+        {"descripcion": "arroz", "cantidad": "1", "importe": "1.092.000", "iva_tasa": 0.05}]})
+    assert c["iva_10"] == 0 and c["gravado_5"] == 1_040_000 and c["iva_5"] == 52_000
+    assert any("respetando las tasas" in a for a in c["revisar"])
+
+
+def test_ocr_desglose_mixto_que_no_cuadra_mantiene_proporciones():
+    c = ocr.parsear_texto("Gravado 10%: 1.000.000  IVA (10%): 100.000\nExentas: 400.000\n"
+                          "Total a pagar: 1.650.000")
+    assert c["exento"] == 440_000 and c["gravado_10"] + c["iva_10"] == 1_210_000
+
+
+def test_ocr_ruc_con_dv_invalido_avisa():
+    c = ocr._normalizar_vision({**_BASE_OCR, "ruc_emisor": "80012345-9", "total": "110.000"})
+    assert c["ruc_emisor"] == "80012345-9"            # no se corrige: puede ser el número
+    assert any("dígito verificador sería 0" in a for a in c["revisar"])
+    assert c["confianza"] <= 0.8
+
+
+def test_ocr_cdc_invalido_y_fecha_futura_avisan():
+    c = ocr._normalizar_vision({**_BASE_OCR, "fecha": "2099-01-01", "total": "110.000",
+                                "cdc": "0" * 43 + "5"})
+    textos = " ".join(c["revisar"])
+    assert "CDC no es válido" in textos and "es futura" in textos
+
+
+def test_ocr_lectura_limpia_no_avisa():
+    c = ocr._normalizar_vision({**_BASE_OCR, "gravado_10": "100.000", "iva_10": "10.000",
+                                "total": "110.000"})
+    assert c["revisar"] == [] and c["confianza"] == 1.0

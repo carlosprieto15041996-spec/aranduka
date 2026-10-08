@@ -1826,12 +1826,15 @@ async function viewFacturas(view){
       <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:14px">
         <h3>${edit?`Editar factura ${edit.numero}`:(tipo==="VENTA"?"Factura de venta (emitida)":"Factura de compra (recibida)")}</h3>
         ${ocr&&ocr.imagen?`<div class="row"><img id="ff-img" src="${API}/facturas-imagen/${ocr.imagen}?token=${encodeURIComponent(TOKEN||'')}" title="Clic para ver la factura en grande" style="max-height:160px;border-radius:8px;border:1px solid var(--line);cursor:zoom-in">
-          <span class="badge ${ocr.aviso?'warn':'ok'}" title="${(ocr.aviso||'').replace(/"/g,'')}">${ocr.aviso?'No se pudo leer — completá a mano':((ocr.motor==='ExtractorVision'||ocr.motor==='Gemini')?'Leída con IA':'Datos leídos')+' · confianza '+Math.round((ocr.campos.confianza||0)*100)+'%'}</span>
+          <span class="badge ${(ocr.aviso||ocr.campos?.monto_dudoso||(ocr.campos?.revisar||[]).length)?'warn':'ok'}" title="${(ocr.aviso||'').replace(/"/g,'')}">${ocr.aviso?'No se pudo leer — completá a mano':((ocr.motor==='ExtractorVision'||ocr.motor==='Gemini')?'Leída con IA':'Datos leídos')+' · confianza '+Math.round((ocr.campos.confianza||0)*100)+'%'}</span>
           <span class="badge mut">Detectado: ${tipo}</span>
           ${ocr.tercero?`<span class="badge ok">${tipo==='VENTA'?'Cliente':'Proveedor'}: ${ocr.tercero.nombre}</span>`:
             (ocr.ruc_tercero?`<span class="badge warn">RUC ${ocr.ruc_tercero} — ${ocr.campos.nombre_tercero_sugerido?('crear «'+ocr.campos.nombre_tercero_sugerido+'»'):'no registrado'}</span>`:"")}
           <button class="gh" id="ff-reanalizar" type="button" title="Volver a leer la misma foto">↻ Analizar de nuevo</button>
-          <button class="gh" id="ff-otrafoto" type="button">📷 Otra foto</button></div>`:""}
+          <button class="gh" id="ff-otrafoto" type="button">📷 Otra foto</button></div>
+          ${(()=>{ const av=[...(ocr.campos?.monto_dudoso?["Los importes leídos no cuadran entre sí (total, desglose y renglones): revisalos contra la factura."]:[]), ...(ocr.campos?.revisar||[])];
+            const h=t=>String(t).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+            return av.length?`<div class="row"><div class="badge warn" style="white-space:normal;text-align:left;line-height:1.5">⚠ Revisá antes de guardar:<br>${av.map(h).join("<br>")}</div></div>`:""; })()}`:""}
         <div class="row">
           <label>${tipo==="VENTA"?"Cliente":"Proveedor"}
             <select id="ff-t">${(!ocr?.tercero && ocr?.ruc_tercero && !edit)?`<option value="" selected>— Creá / elegí el ${tipo==='VENTA'?'cliente':'proveedor'} detectado (RUC ${ocr.ruc_tercero}) —</option>`:""}${opts.map(o=>`<option value="${o.id}" ${(ocr?.tercero&&ocr.tercero.id===o.id)||(edit&&edit.tercero_id===o.id)?'selected':''}>${o.nombre}${o.nif?" · "+o.nif:""}</option>`).join("")}</select></label>

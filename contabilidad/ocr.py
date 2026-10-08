@@ -512,9 +512,9 @@ def _normalizar_vision(d: dict) -> dict:
             else:
                 dudoso = True       # no cuadra y no es un problema de ceros: no se toca
     elif tot and not desg:
-        # solo tenemos el total: derivamos el desglose (todo al 10%, lo más común)
-        campos["gravado_10"] = round(tot / 1.10, 2)
-        campos["iva_10"] = round(tot - campos["gravado_10"], 2)
+        # solo tenemos el total: el desglose sale de las tasas de los renglones o,
+        # sin renglones, se supone 10% y se pide revisar (ver _desglose_desde_total)
+        _desglose_desde_total(campos, tot)
 
     if not dudoso:
         # si el total quedó firme y hay renglones, escalarlos para que cuadren exacto
@@ -525,9 +525,7 @@ def _normalizar_vision(d: dict) -> dict:
         # si el desglose no cuadra con el total firme, recalcularlo desde el total
         desg = sum(campos[k] for k in ("gravado_10", "iva_10", "gravado_5", "iva_5", "exento"))
         if tot and (not desg or abs(desg - tot) > tot * 0.02):
-            campos["gravado_10"] = round(tot / 1.10, 2)
-            campos["iva_10"] = round(tot - campos["gravado_10"], 2)
-            campos["gravado_5"] = campos["iva_5"] = campos["exento"] = 0.0
+            _desglose_desde_total(campos, tot)
 
     conf = d.get("confianza")
     try:
@@ -538,6 +536,75 @@ def _normalizar_vision(d: dict) -> dict:
     campos["confianza"] = round(min(conf, 0.4) if dudoso
                                 else (max(conf, llenos / 5) if campos["total"] else min(conf, 0.4)), 2)
     campos["monto_dudoso"] = dudoso
+    return _controles(campos)
+
+
+_TASAS = ((0.10, "gravado_10", "iva_10"), (0.05, "gravado_5", "iva_5"))
+
+
+def _desglose_desde_total(campos: dict, total: float) -> None:
+    """Rearma gravado/IVA/exento para que sumen `total` SIN cambiar de tasa.
+
+    Las proporciones salen del desglose leído (si lo hay) o de las tasas de los
+    renglones. Solo si no hay ninguna de las dos se supone 10%, y se avisa: cargar
+    al 10% una factura al 5% (supermercado, farmacia) duplica el crédito fiscal.
+    """
+    brutos = {t: campos.get(b, 0) + campos.get(i, 0) for t, b, i in _TASAS}
+    brutos[0] = campos.get("exento", 0)
+    origen = "desglose"
+    if sum(brutos.values()) <= 0:
+        origen = "items"
+        brutos = {0.10: 0.0, 0.05: 0.0, 0: 0.0}
+        for it in campos.get("items") or []:
+            brutos[it.get("iva_tasa", 0.10)] = (brutos.get(it.get("iva_tasa", 0.10), 0)
+                                                + it["cantidad"] * it["precio_unitario"])
+    suma = sum(brutos.values())
+    if suma <= 0:
+        origen, brutos, suma = "supuesto", {0.10: total, 0.05: 0.0, 0: 0.0}, total
+    elif origen == "desglose":
+        campos.setdefault("revisar", []).append(
+            "El desglose de IVA no cuadraba con el total: se ajustó respetando las tasas leídas.")
+    if origen == "supuesto":
+        campos.setdefault("revisar", []).append(
+            "No se leyó el desglose de IVA: se supuso todo al 10%. Si la factura es al 5% "
+            "o tiene exentas, corregilo.")
+    factor = total / suma
+    for t, b, i in _TASAS:
+        bruto = round(brutos.get(t, 0) * factor, 2)
+        campos[b] = round(bruto / (1 + t), 2) if bruto else 0.0
+        campos[i] = round(bruto - campos[b], 2) if bruto else 0.0
+    campos["exento"] = round(total - sum(campos[k] for _, b, i in _TASAS for k in (b, i)), 2)
+    if abs(campos["exento"]) < 1:
+        campos["exento"] = 0.0
+
+
+def _controles(campos: dict) -> dict:
+    """Chequeos que no dependen del modelo: DV del RUC, DV del CDC y fecha.
+
+    No corrigen nada (un DV mal puede ser un dígito mal leído en el número):
+    agregan un aviso en `revisar` y bajan la confianza para que no figure 100%.
+    """
+    from .ruc import digito_verificador, normalizar
+    avisos = campos.setdefault("revisar", [])
+    for k, quien in (("ruc_emisor", "del emisor"), ("ruc_receptor", "del cliente")):
+        v = campos.get(k)
+        if not v or "-" not in str(v):
+            continue
+        try:
+            num, dv = normalizar(v)
+            esperado = digito_verificador(num)
+        except Exception:  # noqa: BLE001
+            continue
+        if dv != esperado:
+            avisos.append(f"El RUC {quien} {v} no es válido (con ese número el dígito "
+                          f"verificador sería {esperado}): revisá que esté bien leído.")
+    cdc = campos.get("cdc")
+    if cdc and digito_verificador(cdc[:43]) != int(cdc[43]):
+        avisos.append("El CDC no es válido (dígito verificador): revisá que esté bien leído.")
+    if campos.get("fecha") and campos["fecha"] > date.today().isoformat():
+        avisos.append(f"La fecha {campos['fecha']} es futura: probablemente se leyó mal.")
+    if avisos:
+        campos["confianza"] = min(campos.get("confianza", 0), 0.8)
     return campos
 
 
@@ -810,10 +877,8 @@ def parsear_texto(texto: str) -> dict:
     desglose = (campos["gravado_10"] + campos["iva_10"] + campos["gravado_5"]
                 + campos["iva_5"] + campos["exento"])
     if campos["total"] and (not desglose or abs(desglose - campos["total"]) > campos["total"] * 0.03):
-        # el desglose no cierra: reconstruir asumiendo 10% incluido en el total
-        campos["gravado_10"] = round(campos["total"] / 1.10, 2)
-        campos["iva_10"] = round(campos["total"] - campos["gravado_10"], 2)
-        campos["gravado_5"] = campos["iva_5"] = campos["exento"] = 0.0
+        # el desglose no cierra: reconstruirlo desde el total respetando las tasas leídas
+        _desglose_desde_total(campos, campos["total"])
     elif desglose and not campos["total"]:
         campos["total"] = round(desglose, 2)
         hits += 1
@@ -835,4 +900,4 @@ def parsear_texto(texto: str) -> dict:
         hits += 1
 
     campos["confianza"] = round(min(1.0, hits / 5), 2)
-    return campos
+    return _controles(campos)
