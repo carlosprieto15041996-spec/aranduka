@@ -2509,7 +2509,9 @@ async function viewNomina(view){
 
 /* ---------------- Factura electrónica ---------------- */
 async function viewFE(view){
-  const [des, par] = await Promise.all([api("/facturacion-electronica"), api("/parametros")]);
+  const [des, par, cert] = await Promise.all([api("/facturacion-electronica"), api("/parametros"),
+    api("/facturacion-electronica/certificado").catch(()=>({cargado:false}))]);
+  const esc = s=>String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;");
   const emisorOk = par.fe_ruc && par.fe_ruc!=="80000000" && par.fe_timbrado && par.fe_timbrado!=="12345678";
   const cscOk = !!par.fe_csc;
   const inp = (k,label,hint)=>`<div class="fe-field"><label for="fe-${k}">${label}${hint?` <span class="mut">${hint}</span>`:""}</label>`+
@@ -2521,9 +2523,11 @@ async function viewFE(view){
       <ul style="margin:6px 0 0;padding-left:18px;line-height:1.9">
         <li>${emisorOk?'✓':'○'} Datos del emisor (RUC, timbrado, establecimiento)</li>
         <li>${cscOk?'✓':'○'} Código de Seguridad del Contribuyente (CSC) — lo entrega la SET</li>
-        <li>○ Certificado digital cualificado del emisor — necesario para <b>firmar</b> y <b>transmitir</b> a SIFEN</li>
+        <li>${cert.cargado?'✓':'○'} Certificado digital cualificado del emisor — necesario para <b>firmar</b> y <b>transmitir</b> a SIFEN${cert.cargado?` <span class="mut">(${esc(cert.titular)}, vence ${cert.vence})</span>`:""}${cert.error?` <span class="warn">${esc(cert.error)}</span>`:""}</li>
       </ul>
-      <p class="muted" style="font-size:12px;margin-top:8px">Con lo cargado ya se genera el DE (XML + CDC de 44 dígitos + QR y KuDE imprimible). Falta el certificado para la firma XAdES y el envío al web service.</p>
+      <p class="muted" style="font-size:12px;margin-top:8px">${cert.cargado
+        ? "Al transmitir, cada DE se firma con el certificado y se envía al web service de SIFEN del ambiente elegido."
+        : "Con lo cargado ya se genera el DE (XML + CDC de 44 dígitos + QR y KuDE imprimible). Para firmar y enviar a SIFEN, el administrador del servidor carga el certificado (.p12) en ARANDUKA_FE_CERT_P12 y su contraseña en ARANDUKA_FE_CERT_PASS; mientras tanto, la transmisión es simulada."}</p>
     </div>
     <div class="panel"><h2>Datos del emisor</h2>
       <div class="fe-form">

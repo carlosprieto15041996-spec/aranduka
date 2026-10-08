@@ -8,6 +8,7 @@ openpyxl>=3.1
 pillow>=10
 python-multipart>=0.0.9
 segno>=1.6              # código QR del KuDE y del MFA
+signxml>=4              # firma XMLDSig del documento electrónico (SIFEN)
 pyotp>=2.9              # TOTP para el segundo factor de autenticación
 pypdf>=4               # capa de texto de las facturas en PDF
 pytesseract>=0.3.10    # OCR de fotos/escaneos (necesita el binario 'tesseract' con idioma 'spa')

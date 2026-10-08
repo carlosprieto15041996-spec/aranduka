@@ -143,6 +143,7 @@ artefactos de GitHub Actions de 90 días). Resumen:
 | `RENDER_DEPLOY_HOOK` | Secret del repo de GitHub | Render → Settings → Deploy Hook → regenerar → actualizar el secret en GitHub (Settings → Secrets → Actions) |
 | `DATABASE_URL` (Neon) | Env var de Render + secret del repo (para `backup.yml`) | Panel de Neon → reset password → actualizar en **los dos** lugares (si se actualiza uno y no el otro, el backup diario empieza a fallar en silencio — revisar `gh run list -w "Copia de seguridad de la base"` después) |
 | `ARANDUKA_CRON_TOKEN` | Env var de Render + secret/var del repo | Regenerar un token random, actualizar en Render y en el workflow que llama `/cron/avisos` |
+| `ARANDUKA_FE_CERT_P12` + `ARANDUKA_FE_CERT_PASS` (certificado de firma de la factura electrónica) | Env vars del servicio (el .p12 en base64) | Al renovar el certificado: `base64 -w0 nuevo.p12` → pegar en `ARANDUKA_FE_CERT_P12`, actualizar la contraseña, redeploy. La pantalla Factura electrónica muestra titular y vencimiento. Sin estas variables la transmisión vuelve a ser simulada. |
 
 Ninguna contraseña de usuario del sistema (login del estudio) vive en un
 secret — esas están hasheadas (PBKDF2) en la base, se resetean con

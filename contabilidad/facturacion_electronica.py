@@ -4,16 +4,18 @@ Genera el Documento Electrónico (DE): calcula el CDC de 44 dígitos, arma un XM
 con la estructura de SIFEN (subconjunto representativo) y lo transmite mediante
 un `Transmisor`.
 
-`TransmisorSimulado` aprueba localmente (para desarrollo y pruebas). Para
-producción hay que implementar un transmisor real: firma digital XAdES con el
-certificado del emisor + envío al web service de la SET (rEnviDe / consultas) y
-generar el KuDE (representación gráfica) definitivo. Esa parte necesita
-certificado y credenciales, por lo que queda fuera de este módulo.
+`TransmisorSimulado` aprueba localmente (desarrollo y pruebas). Con el
+certificado del emisor cargado (`ARANDUKA_FE_CERT_P12` / `ARANDUKA_FE_CERT_PASS`)
+`transmitir` usa `TransmisorSIFEN`: firma el DE (XMLDSig, `firmar`), le agrega el
+QR definitivo y lo envía al web service `siRecepDE` con TLS mutuo.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import html
+import os
+import re
 import secrets
 import sqlite3
 from datetime import date, datetime
@@ -242,50 +244,214 @@ SIFEN_WS = {
 }
 
 
-def firmar_xades(xml: str, cert_pem: str, key_pem: str, key_pass: str | None = None) -> str:
-    """Firma el XML del DE con XAdES-BES (nodo <DE>).
+DS_NS = "http://www.w3.org/2000/09/xmldsig#"
+SIFEN_NS = "http://ekuatia.set.gov.py/sifen/xsd"
 
-    Requiere el certificado cualificado del emisor. La firma se hace con
-    `signxml` (o `xmlsec`); acá queda el punto de integración: cuando el emisor
-    cargue su certificado, se implementa este método y se calcula el
-    DigestValue real para el `cHashQR`.
+
+def cargar_certificado(p12: bytes | None = None, clave: str | None = None) -> tuple[str, str] | None:
+    """Certificado del emisor como (cert_pem, key_pem), o None si no hay ninguno cargado.
+
+    Sin argumentos lo toma del entorno: `ARANDUKA_FE_CERT_P12` (ruta al .p12 o
+    su contenido en base64) y `ARANDUKA_FE_CERT_PASS` (contraseña). Va en
+    variables de entorno y no en la base para que la clave privada no quede en
+    los backups.
     """
-    raise ErrorFE(
-        "La firma XAdES necesita el certificado digital del emisor. "
-        "Cargá el certificado (.p12) en la configuración para habilitarla.")
+    if p12 is None:
+        fuente = os.environ.get("ARANDUKA_FE_CERT_P12", "").strip()
+        if not fuente:
+            return None
+        if os.path.isfile(fuente):
+            with open(fuente, "rb") as f:
+                p12 = f.read()
+        else:
+            try:
+                p12 = base64.b64decode(fuente, validate=True)
+            except ValueError as ex:
+                raise ErrorFE("ARANDUKA_FE_CERT_P12 no es una ruta existente ni base64 válido") from ex
+        clave = os.environ.get("ARANDUKA_FE_CERT_PASS")
+    from cryptography.hazmat.primitives.serialization import (Encoding, NoEncryption,
+                                                              PrivateFormat, pkcs12)
+    try:
+        key, cert, _ = pkcs12.load_key_and_certificates(p12, clave.encode() if clave else None)
+    except ValueError as ex:
+        raise ErrorFE("No se pudo abrir el certificado (.p12): contraseña incorrecta "
+                      "o archivo dañado") from ex
+    if key is None or cert is None:
+        raise ErrorFE("El .p12 no trae la clave privada y el certificado del emisor")
+    return (cert.public_bytes(Encoding.PEM).decode(),
+            key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode())
+
+
+def estado_certificado() -> dict:
+    """Si hay certificado cargado, a nombre de quién y hasta cuándo vale (sin exponer la clave)."""
+    try:
+        cert = cargar_certificado()
+    except ErrorFE as ex:
+        return {"cargado": False, "error": str(ex)}
+    if cert is None:
+        return {"cargado": False}
+    from cryptography import x509
+    c = x509.load_pem_x509_certificate(cert[0].encode())
+    return {"cargado": True, "titular": c.subject.rfc4514_string(),
+            "vence": c.not_valid_after_utc.date().isoformat()}
+
+
+def firmar_xades(xml: str, cert_pem: str, key_pem: str, key_pass: str | None = None) -> str:
+    """Firma el nodo <DE> como pide el Manual Técnico de SIFEN (v150).
+
+    XMLDSig enveloped dentro de <rDE>, a continuación de <DE>: RSA-SHA256,
+    digest SHA-256, canonicalización exclusiva, referencia `#<CDC>` y el
+    certificado en <KeyInfo>. Una firma anterior se reemplaza.
+    """
+    try:
+        from lxml import etree
+        from signxml import XMLSigner, methods
+    except ImportError as ex:  # pragma: no cover
+        raise ErrorFE("Falta la librería de firma: pip install signxml") from ex
+    raiz = etree.fromstring(xml.encode("utf-8"))
+    de = raiz.find(f"{{{SIFEN_NS}}}DE")
+    if de is None or not de.get("Id"):
+        raise ErrorFE("El XML no tiene el nodo <DE Id=...> a firmar")
+    for vieja in raiz.findall(f"{{{DS_NS}}}Signature"):
+        raiz.remove(vieja)
+    signer = XMLSigner(method=methods.enveloped, signature_algorithm="rsa-sha256",
+                       digest_algorithm="sha256",
+                       c14n_algorithm="http://www.w3.org/2001/10/xml-exc-c14n#")
+    signer.namespaces = {None: DS_NS}   # SIFEN usa <Signature xmlns="..."> sin prefijo
+    firmado = signer.sign(raiz, key=key_pem.encode(), cert=cert_pem,
+                          passphrase=key_pass.encode() if key_pass else None,
+                          reference_uri="#" + de.get("Id"), id_attribute="Id")
+    return etree.tostring(firmado, xml_declaration=True, encoding="UTF-8").decode("utf-8")
+
+
+def digest_de(xml: str) -> str:
+    """DigestValue (base64) de la firma del DE, o "" si no está firmado."""
+    m = re.search(r"<(?:\w+:)?DigestValue>([^<]+)</(?:\w+:)?DigestValue>", xml or "")
+    return m.group(1).strip() if m else ""
+
+
+def _sin_qr(xml: str) -> str:
+    return re.sub(r"\s*<gCamFuFD>.*?</gCamFuFD>", "", xml, flags=re.S)
+
+
+def _con_qr(xml: str, url: str) -> str:
+    # gCamFuFD va después de la firma: queda fuera de lo firmado (como pide SIFEN)
+    nodo = f"<gCamFuFD><dCarQR>{html.escape(url, quote=False)}</dCarQR></gCamFuFD>"
+    i = xml.rfind("</rDE>")
+    if i < 0:
+        raise ErrorFE("El XML no tiene el nodo <rDE>")
+    return xml[:i] + nodo + xml[i:]
+
+
+def firmar(con: sqlite3.Connection, de_id: int, certificado: tuple[str, str] | None = None,
+           usuario: str = "sistema", commit: bool = True) -> dict:
+    """Firma el DE con el certificado del emisor y le agrega el QR definitivo."""
+    de = con.execute("SELECT * FROM documento_electronico WHERE id = ?", (de_id,)).fetchone()
+    if de is None:
+        raise ErrorFE(f"DE {de_id} no existe")
+    if de["estado"] not in ("GENERADO", "FIRMADO", "RECHAZADO"):
+        raise ErrorFE(f"El DE está en estado {de['estado']}, no se puede firmar")
+    certificado = certificado or cargar_certificado()
+    if certificado is None:
+        raise ErrorFE("Para firmar falta el certificado digital del emisor: cargá el .p12 en "
+                      "ARANDUKA_FE_CERT_P12 y su contraseña en ARANDUKA_FE_CERT_PASS.")
+    firmado = firmar_xades(_sin_qr(de["xml"]), *certificado)
+    con.execute("UPDATE documento_electronico SET xml = ?, estado = 'FIRMADO' WHERE id = ?",
+                (firmado, de_id))
+    de = con.execute("SELECT * FROM documento_electronico WHERE id = ?", (de_id,)).fetchone()
+    qr = qr_data(con, de)
+    con.execute("UPDATE documento_electronico SET xml = ? WHERE id = ?",
+                (_con_qr(firmado, qr["url"]), de_id))
+    auditar(con, "firmar", "documento_electronico", de_id, de["cdc"], usuario)
+    if commit:
+        con.commit()
+    return {"de_id": de_id, "estado": "FIRMADO", "digest": digest_de(firmado), "qr": qr["url"]}
 
 
 class TransmisorSIFEN(Transmisor):
-    """Envío real al web service `siRecepDE` de SIFEN.
+    """Envío real al web service síncrono `siRecepDE` de SIFEN.
 
-    Necesita: certificado cualificado del emisor para (1) firmar el XML y
-    (2) el TLS mutuo contra el WS. Mientras no esté cargado, `enviar` explica
-    qué falta en vez de fallar en silencio.
+    El DE tiene que estar firmado (`transmitir` lo firma solo). El POST va con
+    TLS mutuo usando el mismo certificado del emisor.
     """
 
     def __init__(self, ambiente: str = "test", cert_p12: bytes | None = None,
-                 p12_pass: str | None = None):
-        self.wsdl = SIFEN_WS.get(ambiente, SIFEN_WS["test"])
-        self.cert_p12 = cert_p12
-        self.p12_pass = p12_pass
+                 p12_pass: str | None = None, certificado: tuple[str, str] | None = None,
+                 timeout: int = 60):
+        self.ambiente = ambiente if ambiente in SIFEN_WS else "test"
+        self.wsdl = SIFEN_WS[self.ambiente]
+        self.certificado = certificado or cargar_certificado(cert_p12, p12_pass)
+        self.timeout = timeout
 
-    def _sobre(self, xml_firmado: str) -> str:
+    def _sobre(self, xml_firmado: str, d_id: int = 1) -> str:
+        rde = re.sub(r"^\s*<\?xml[^>]*\?>\s*", "", xml_firmado)
         return (
-            '<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" '
-            'xmlns:ns="http://ekuatia.set.gov.py/sifen/xsd">\n'
-            '  <soap:Body><ns:rEnviDe><ns:dId>1</ns:dId>\n'
-            f'    <ns:xDE>{xml_firmado}</ns:xDE>\n'
-            '  </ns:rEnviDe></soap:Body>\n</soap:Envelope>')
+            '<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope">'
+            '<soap:Header/><soap:Body>'
+            f'<rEnviDe xmlns="{SIFEN_NS}"><dId>{int(d_id)}</dId>'
+            f'<xDE>{rde}</xDE></rEnviDe>'
+            '</soap:Body></soap:Envelope>')
+
+    def _post(self, sobre: str) -> str:
+        import ssl
+        import tempfile
+        import urllib.error
+        import urllib.request
+        cert_pem, key_pem = self.certificado
+        archivos = []
+        try:
+            for contenido in (cert_pem, key_pem):
+                f = tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False)
+                f.write(contenido)
+                f.close()
+                archivos.append(f.name)
+            ctx = ssl.create_default_context()
+            ctx.load_cert_chain(archivos[0], archivos[1])
+            req = urllib.request.Request(
+                self.wsdl, data=sobre.encode("utf-8"), method="POST",
+                headers={"Content-Type": "application/soap+xml; charset=utf-8"})
+            with urllib.request.urlopen(req, context=ctx, timeout=self.timeout) as r:
+                return r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as ex:
+            cuerpo = ex.read().decode("utf-8", "replace")
+            if "dEstRes" in cuerpo:   # SIFEN a veces responde el rechazo con HTTP 400/500
+                return cuerpo
+            raise ErrorFE(f"SIFEN respondió HTTP {ex.code}: {cuerpo[:300]}") from ex
+        except (urllib.error.URLError, OSError) as ex:
+            raise ErrorFE(f"No se pudo conectar con SIFEN ({self.wsdl}): {ex}") from ex
+        finally:
+            for a in archivos:
+                os.unlink(a)
+
+    @staticmethod
+    def interpretar(respuesta: str) -> dict:
+        def campo(nombre):
+            m = re.search(rf"<(?:\w+:)?{nombre}>([^<]*)</(?:\w+:)?{nombre}>", respuesta)
+            return html.unescape(m.group(1).strip()) if m else None
+        est = campo("dEstRes")
+        if est is None:
+            raise ErrorFE(f"Respuesta inesperada de SIFEN: {respuesta[:300]}")
+        return {"estado": "APROBADO" if est.lower().startswith("aprobado") else "RECHAZADO",
+                "estado_sifen": est, "protocolo": campo("dProtAut"),
+                "codigo": campo("dCodRes"), "mensaje": campo("dMsgRes")}
 
     def enviar(self, de: sqlite3.Row) -> dict:
-        if not self.cert_p12:
+        if not self.certificado:
             raise ErrorFE(
-                "Para transmitir a SIFEN falta el certificado digital del emisor. "
-                "Con el certificado: se firma el XML (XAdES-BES), se arma el sobre "
-                f"SOAP siRecepDE y se envía con TLS mutuo a {self.wsdl}.")
-        # firmado = firmar_xades(de["xml"], ...); sobre = self._sobre(firmado)
-        # resp = requests.post(self.wsdl.replace('?wsdl',''), data=sobre, cert=..., verify=True)
-        raise ErrorFE("Transmisión SIFEN aún no implementada (pendiente: firma + POST TLS mutuo).")
+                "Para transmitir a SIFEN falta el certificado digital del emisor: cargá el "
+                "archivo .p12 en ARANDUKA_FE_CERT_P12 y su contraseña en ARANDUKA_FE_CERT_PASS.")
+        if not digest_de(de["xml"]):
+            raise ErrorFE("El DE no está firmado: firmalo antes de transmitir")
+        return self.interpretar(self._post(self._sobre(de["xml"], de["id"])))
+
+
+def transmisor_por_defecto(con: sqlite3.Connection) -> Transmisor:
+    """SIFEN real si hay certificado cargado; si no, el simulado de siempre."""
+    certificado = cargar_certificado()
+    if certificado is None:
+        return TransmisorSimulado()
+    return TransmisorSIFEN(config.get(con, "fe_ambiente", "test") or "test",
+                           certificado=certificado)
 
 
 def transmitir(con: sqlite3.Connection, de_id: int, transmisor: Transmisor | None = None,
@@ -295,7 +461,18 @@ def transmitir(con: sqlite3.Connection, de_id: int, transmisor: Transmisor | Non
         raise ErrorFE(f"DE {de_id} no existe")
     if de["estado"] not in ("GENERADO", "FIRMADO", "RECHAZADO"):
         raise ErrorFE(f"El DE está en estado {de['estado']}, no se puede transmitir")
-    resp = (transmisor or TransmisorSimulado()).enviar(de)
+    transmisor = transmisor or transmisor_por_defecto(con)
+    try:
+        if isinstance(transmisor, TransmisorSIFEN) and transmisor.certificado \
+                and not digest_de(de["xml"]):
+            firmar(con, de_id, transmisor.certificado, usuario=usuario, commit=False)
+            de = con.execute("SELECT * FROM documento_electronico WHERE id = ?",
+                             (de_id,)).fetchone()
+        resp = transmisor.enviar(de)
+    except Exception:
+        if commit:
+            con.rollback()
+        raise
     estado = "APROBADO" if resp.get("estado") == "APROBADO" else "RECHAZADO"
     import json
     con.execute("UPDATE documento_electronico SET estado = ?, respuesta = ? WHERE id = ?",
@@ -326,10 +503,11 @@ def _hex(s) -> str:
 def qr_data(con: sqlite3.Connection, de: sqlite3.Row, *, digest_value: str = "") -> dict:
     """Arma la URL del QR para el KuDE según el Manual Técnico de SIFEN.
 
-    Sin la firma XAdES el `DigestValue` no existe todavía: se deja vacío y el
-    `cHashQR` se recalcula cuando el DE se firma. La estructura y el orden de los
-    parámetros ya son los definitivos.
+    El `DigestValue` sale de la firma del DE (`firmar`); mientras no esté
+    firmado queda vacío y el QR es provisional.
     """
+    if not digest_value and "xml" in de.keys():
+        digest_value = digest_de(de["xml"])
     id_csc = config.get(con, "fe_id_csc", "0001") or "0001"
     csc = config.get(con, "fe_csc", "") or ""
     total = f"{de['total']:.2f}"
@@ -422,9 +600,12 @@ def kude_html(con: sqlite3.Connection, de_id: int) -> str:
         f"<tr><td>{html.escape(d)}</td><td class='n'>{c}</td>"
         f"<td class='n'>{float(p):,.0f}</td><td class='n'>{float(t):,.0f}</td></tr>"
         for d, c, p, t in items)
-    aviso = "" if qr["csc_configurado"] else (
-        "<p class='warn'>QR provisional: falta cargar el Código de Seguridad del "
-        "Contribuyente (CSC) y firmar el documento con el certificado del emisor.</p>")
+    faltan = [t for ok, t in ((qr["csc_configurado"], "cargar el Código de Seguridad del "
+                               "Contribuyente (CSC)"),
+                              (qr["firmado"], "firmar el documento con el certificado del emisor"))
+              if not ok]
+    aviso = (f"<p class='warn'>QR provisional: falta {' y '.join(faltan)}.</p>"
+             if faltan else "")
     return f"""<!doctype html><html lang="es"><meta charset="utf-8">
 <title>KuDE {k['numero']}</title>
 <style>

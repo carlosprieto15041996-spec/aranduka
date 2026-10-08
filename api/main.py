@@ -2482,6 +2482,11 @@ def emitir_de(data: EmitirDEIn):
         con.close()
 
 
+@app.get("/facturacion-electronica/certificado", dependencies=[Perm("lectura")])
+def certificado_fe():
+    return fe.estado_certificado()
+
+
 @app.get("/facturacion-electronica/{de_id}", dependencies=[Perm("lectura")])
 def ver_de(de_id: int):
     con = db()
@@ -2512,6 +2517,17 @@ def ver_de_kude(de_id: int):
         return HTMLResponse(fe.kude_html(con, de_id))
     except ErrorFE as e:
         raise HTTPException(404, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/facturacion-electronica/{de_id}/firmar", dependencies=[Perm("de.transmitir")])
+def firmar_de(de_id: int):
+    con = db()
+    try:
+        return fe.firmar(con, de_id)
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
     finally:
         con.close()
 
