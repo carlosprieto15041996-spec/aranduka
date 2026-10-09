@@ -95,7 +95,7 @@ def registrar(con: sqlite3.Connection, clase: str, tipo: str, tercero_id: int,
     concepto = f"{'Nota de crédito' if clase=='NC' else 'Nota de débito'} {tipo.lower()} {numero} - {t['nombre']}"
 
     # cuenta de contrapartida del tercero
-    cta_tercero = CUENTA_CLIENTE if tipo == "VENTA" else CUENTA_PROVEEDOR
+    cta_tercero = t["cuenta"] or (CUENTA_CLIENTE if tipo == "VENTA" else CUENTA_PROVEEDOR)
     cta_iva = CUENTA_IVA_DEBITO if tipo == "VENTA" else CUENTA_IVA_CREDITO
 
     lineas: list[Linea] = []

@@ -104,6 +104,26 @@ desplegar — no hay configuración en caliente para esto todavía.
 **Reiniciar el servicio en Render también borra los contadores** (viven en
 memoria): es una salida de emergencia válida si hace falta desbloquear ya.
 
+**Qué IP se usa:** `CF-Connecting-IP` si llega (Cloudflare delante de Render),
+si no la de `ARANDUKA_PROXY_SALTOS` (n-ésima de `X-Forwarded-For` desde la
+derecha), y si no la primera de `X-Forwarded-For` (falsificable). Para ver
+qué llega de verdad en producción: abrir `/estudio/diagnostico-ip` como ADMIN.
+Si `ip_usada` sale igual para todos los usuarios, los límites se comparten:
+ajustar `ARANDUKA_PROXY_SALTOS` en Render.
+
+## "Atención: … no corre desde hace N horas" (cartel del ADMIN)
+
+El backup diario (`backup.yml`, que además restaura la copia en una base de
+prueba y revisa que traiga datos) y los recordatorios (`avisos.yml`) avisan a
+la app al terminar bien (`POST /cron/latido/<trabajo>`). Si pasan más de 36 h
+sin aviso, el ADMIN ve el cartel y sale un correo por día a los destinatarios
+de los recordatorios. Revisar la pestaña **Actions** del repo: una corrida en
+rojo (ver el paso que falló) o directamente sin corridas (Actions frenado por
+facturación o cuenta, como el 29-30/09/2026). Requiere el secret
+`ARANDUKA_CRON_TOKEN` en el repo (el mismo valor que en Render).
+`GET /salud` (sin login) responde 503 si la base no contesta; Render sigue
+usando `/version` a propósito para no despertar a Neon cada pocos segundos.
+
 ## Se rompió el balance / la auditoría no cierra
 
 1. `GET /reportes/balance-comprobacion` (o `reportes.balance_comprobacion`

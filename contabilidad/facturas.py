@@ -274,8 +274,14 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
     iva = round(tot["iva_10"] + tot["iva_5"], dec)
     concepto = f"Factura {tipo.lower()} {numero} - {t['nombre']}"
 
+    # la cuenta de control propia del tercero (p. ej. 4310 Clientes del exterior):
+    # es la misma que usa cartera al cobrar/pagar; si la factura usara siempre
+    # 4300/4000, el cobro dejaba 4300 inflada y 4310 negativa
+    cta_tercero = t["cuenta"] or (CUENTA_CLIENTE if tipo == "VENTA" else CUENTA_PROVEEDOR)
+    if cuenta == cta_tercero:
+        raise ErrorFactura(f"La cuenta {cuenta} es la del {t['tipo'].lower()}; elegí una de ingreso/gasto")
     if tipo == "VENTA":
-        lineas = [Linea(CUENTA_CLIENTE, debe=tot["total"], detalle=t["nombre"]),
+        lineas = [Linea(cta_tercero, debe=tot["total"], detalle=t["nombre"]),
                   Linea(cuenta, haber=base)]
         if iva:
             lineas.append(Linea(CUENTA_IVA_DEBITO, haber=iva, detalle="IVA débito fiscal"))
@@ -284,7 +290,7 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
         lineas = [Linea(cuenta, debe=base)]
         if iva:
             lineas.append(Linea(CUENTA_IVA_CREDITO, debe=iva, detalle="IVA crédito fiscal"))
-        lineas.append(Linea(CUENTA_PROVEEDOR, haber=tot["total"], detalle=t["nombre"]))
+        lineas.append(Linea(cta_tercero, haber=tot["total"], detalle=t["nombre"]))
         # autofactura de servicio del exterior (opt-in): el IVA que se autoliquida
         # es un pasivo aparte con el fisco, NO reduce lo que se le debe al
         # proveedor exterior (que nunca facturó IVA). Mecanismo estándar de

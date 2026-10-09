@@ -340,6 +340,18 @@
     .burger{display:block}
     .scrim{position:fixed;inset:0;background:rgba(15,21,38,.4);z-index:55;display:none}
     .scrim.on{display:block}
+    /* celular: la barra de arriba no puede pasarse del ancho (antes "Salir"
+       quedaba ~400px fuera de la pantalla) */
+    .topbar{padding:10px 12px;gap:8px;min-width:0}
+    .topbar .pt{font-size:15px;flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .topbar .sp{display:none}
+    .topbar .pill{padding:5px 9px}
+    .topbar .lbl,#pill-pais,#pill-fecha{display:none}
+    #emp-btn{max-width:34vw;overflow:hidden;flex-shrink:1}
+    #emp-lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+    main{padding-left:12px;padding-right:12px}
+    /* tablas anchas: se desplazan dentro de su caja en vez de cortarse */
+    main table{display:block;overflow-x:auto;max-width:100%}
   }
   @media print{
     .sidebar,.topbar,.periodo,.err,.tools,.cierra,.burger{display:none!important}
@@ -694,11 +706,11 @@ function renderShell(){
           <span class="pt" id="pt">Panel</span>
           <button class="pill btn" id="emp-btn" title="Cambiar de empresa" style="display:none">🏢 <span id="emp-lbl">—</span> ▾</button>
           <span class="sp"></span>
-          <span class="pill btn" id="cmdk-btn" title="Buscar sección">🔎 Ir a… <kbd>Ctrl K</kbd></span>
+          <span class="pill btn" id="cmdk-btn" title="Buscar sección">🔎<span class="lbl"> Ir a… <kbd>Ctrl K</kbd></span></span>
           <button class="pill btn" id="avisos-btn" title="Vencimientos" style="display:none">🔔 <span id="avisos-n">0</span></button>
           <span class="pill" id="pill-pais">—</span>
           <span class="pill" id="pill-fecha">—</span>
-          <button class="pill btn danger" id="logout-btn" title="Cerrar sesión y volver al inicio">⏻ Salir</button>
+          <button class="pill btn danger" id="logout-btn" title="Cerrar sesión y volver al inicio">⏻<span class="lbl"> Salir</span></button>
         </div>
         <div class="periodo" id="periodo" style="display:none">
           <label>Ejercicio</label><select id="pe-ej"></select>
@@ -708,6 +720,7 @@ function renderShell(){
           <span id="pe-lbl"></span>
         </div>
         <main>
+          <div class="err" id="salud-alerta"></div>
           <div class="err" id="err"></div>
           <div id="view"></div>
         </main>
@@ -728,6 +741,19 @@ function renderShell(){
     document.getElementById("avisos-btn").onclick = panelAvisos;
     cargarAvisos();
   }
+  if(USR && USR.rol==="ADMIN") cargarSalud();
+}
+
+// el backup / los recordatorios dejan de correr y nadie se entera -> cartel al ADMIN
+async function cargarSalud(){
+  let r;
+  try{ r = await api("/estudio/salud"); }catch(e){ return; }
+  const box = document.getElementById("salud-alerta");
+  if(!box || !r.problemas || !r.problemas.length) return;
+  box.innerHTML = "⚠ <b>Atención:</b> " + r.problemas.map(escH).join(". ") +
+    ". Revisá la pestaña Actions del repositorio en GitHub." +
+    (r.alerta && r.alerta.enviado ? " (También te lo mandamos por correo.)" : "");
+  box.style.display = "block";
 }
 
 let AVISOS = null;
@@ -782,6 +808,8 @@ function panelSeguridad(){
       <p style="margin:0 0 10px"><span class="badge ok">Activada</span></p>
       <p style="margin:0 0 18px;color:var(--muted);font-size:13px">Tu cuenta pide un código de tu app de autenticación además de la contraseña al iniciar sesión.</p>
       <div class="err" id="ms-err"></div>
+      <label for="ms-cod" style="font-size:13px">Para desactivarla, ingresá el código de 6 dígitos de tu app</label>
+      <input id="ms-cod" inputmode="numeric" autocomplete="one-time-code" maxlength="6" style="width:100%;margin:6px 0 12px">
       <div class="row" style="justify-content:flex-end;margin:0">
         <button class="gh" data-cerrar>Cerrar</button>
         <button class="gh" id="ms-desactivar">Desactivar</button>
@@ -816,12 +844,14 @@ function panelSeguridad(){
   }
 
   function onDesactivar(){
+    const codigo = (car.querySelector("#ms-cod").value||"").trim();
+    if(!/^\d{6}$/.test(codigo)){ mostrarErr("Ingresá el código de 6 dígitos de tu app."); return; }
     confirmar(
       "Vas a desactivar la verificación en dos pasos. Tu cuenta va a quedar protegida solo con la contraseña. ¿Confirmás?",
       "Desactivar",
       async ()=>{
         try{
-          await api("/auth/mfa/desactivar", {method:"POST"});
+          await apiJson("/auth/mfa/desactivar", {codigo});
           USR = await api("/auth/me");
           activo = false;
           pintar();
@@ -2805,6 +2835,7 @@ async function renderIRE(anio, over){
         {c:"RENTA NETA IMPONIBLE", v:g(r.renta_neta_imponible)},
       ];
   el.innerHTML = `<h2><span>IRE anual — formulario ${r.formulario} · ${anio}</span></h2>
+    ${(r.avisos||[]).map(a=>`<div class="err" style="display:block;margin:6px 0">⚠ ${escH(a)}</div>`).join("")}
     <p class="muted">${r.contribuyente}${r.ruc?" · RUC "+r.ruc:""} — <span class="badge">${tag}</span>
       ${r.supera_umbral_simple && simple?`<span class="badge bad">supera el tope de IRE SIMPLE (${g(r.umbral_simple)})</span>`:""}</p>
     <p class="muted" style="font-size:12px">Estimación. ${simple?"El IRE SIMPLE toma la renta neta menor entre (ingresos − gastos) y el 30% de los ingresos.":"Los ajustes fiscales (gastos no deducibles, ingresos no gravados) los definís vos."}</p>
@@ -2840,6 +2871,7 @@ async function renderIRP(anio, over){
   catch(e){ el.innerHTML = `<h2>IRP anual</h2><p class="bad">${e.message||e}</p>`; return; }
   const g = n => "Gs " + Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
   el.innerHTML = `<h2><span>IRP anual — formulario 515 · ${anio}</span></h2>
+    ${(r.avisos||[]).map(a=>`<div class="err" style="display:block;margin:6px 0">⚠ ${escH(a)}</div>`).join("")}
     <p class="muted">${r.contribuyente}${r.ruc?" · RUC "+r.ruc:""} —
       ${r.es_contribuyente?'<span class="badge ok">contribuyente de IRP</span>':
         `<span class="badge mut">ingresos por debajo del umbral (${g(r.umbral)})</span>`}</p>

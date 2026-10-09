@@ -310,3 +310,31 @@ def test_ire_anual(con):
     assert r["impuesto_liquidado"] == 14_000_000          # 10%
     assert r["saldo"] == 9_000_000 and r["resultado"] == "A PAGAR"
     assert r["formulario"] == "500"
+
+
+def test_liquidacion_final_sin_ips_sobre_aguinaldo(con):
+    """Regresión: la liquidación final cobraba IPS sobre el aguinaldo
+    proporcional, que no lleva aporte (igual que el aguinaldo de fin de año)."""
+    e = nomina.crear_empleado(con, "Rosa", 3_000_000, fecha_ingreso="2020-01-01")
+    lid = liquidaciones.calcular_liquidacion(con, e, "2026-06-30", "RENUNCIA",
+                                             dias_trabajados_mes=30)
+    r = liquidaciones.recibo_liquidacion(con, lid)
+    c = r["conceptos"]
+    base = c["Salario proporcional"]["importe"] + c["Vacaciones proporcionales no gozadas"]["importe"]
+    assert c["Aguinaldo proporcional"]["importe"] > 0
+    assert r["liquidacion"]["aporte_obrero"] == round(base * 0.09)
+
+
+def test_credito_que_no_se_puede_leer_se_avisa(con, monkeypatch):
+    """Regresión: si fallaba la lectura de anticipos o retenciones, el IRE/IRP los
+    tomaba como 0 en silencio (saldo a pagar inflado sin explicación)."""
+    from contabilidad import anticipos
+
+    def roto(*a, **k):
+        raise RuntimeError("tabla rota")
+    monkeypatch.setattr(anticipos, "pagados_del_anio", roto)
+    for r in (liquidaciones.liquidacion_ire(con, 2026),
+              liquidaciones.liquidacion_irp_contribuyente(con, 2026)):
+        assert r["creditos"]["anticipos"] == 0
+        assert any("anticipos" in a and "tabla rota" in a for a in r["avisos"])
+    assert liquidaciones.liquidacion_ire(con, 2026, anticipos=0)["avisos"] == []

@@ -14,7 +14,9 @@ jobs:
     steps:
       - name: POST /cron/avisos
         run: |
-          curl -sS -m 90 -X POST \
+          # --fail-with-body: si la app responde error, la corrida queda en rojo
+          # (y GitHub manda el mail); antes un 401/500 pasaba como "verde"
+          curl -sS --fail-with-body -m 90 -X POST \
             -H "X-Cron-Token: ${{ secrets.ARANDUKA_CRON_TOKEN }}" \
             "${{ vars.ARANDUKA_URL || 'https://aranduka-app.onrender.com' }}/cron/avisos" \
           | tee /dev/stderr

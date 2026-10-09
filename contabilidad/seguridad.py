@@ -282,9 +282,13 @@ def mfa_generar_secreto(con: sqlite3.Connection, usuario_id: int) -> dict:
     `mfa_confirmar`, que recién ahí lo activa). Devuelve el secreto, la URI
     otpauth:// y un QR en SVG para escanear con la app de autenticación."""
     import pyotp
-    u = con.execute("SELECT usuario FROM usuario WHERE id = ?", (usuario_id,)).fetchone()
+    u = con.execute("SELECT usuario, totp_activo FROM usuario WHERE id = ?", (usuario_id,)).fetchone()
     if u is None:
         raise ErrorSeguridad(f"Usuario {usuario_id} no existe")
+    if u["totp_activo"]:
+        # generar un secreto nuevo apagaba el MFA activo sin pedir código
+        raise ErrorSeguridad("La verificación en dos pasos ya está activa. "
+                             "Para cambiar de app, desactivala primero con un código.")
     secreto = pyotp.random_base32()
     con.execute("UPDATE usuario SET totp_secret = ?, totp_activo = 0 WHERE id = ?",
                 (secreto, usuario_id))
@@ -321,12 +325,18 @@ def mfa_confirmar(con: sqlite3.Connection, usuario_id: int, codigo: str,
     con.commit()
 
 
-def mfa_desactivar(con: sqlite3.Connection, usuario_id: int, actor: str = "sistema") -> None:
-    """Desactiva el segundo factor (autoservicio, o un ADMIN recuperando una
-    cuenta con el dispositivo perdido)."""
-    u = con.execute("SELECT usuario FROM usuario WHERE id = ?", (usuario_id,)).fetchone()
+def mfa_desactivar(con: sqlite3.Connection, usuario_id: int, actor: str = "sistema", *,
+                   codigo: str | None = None, exigir_codigo: bool = False) -> None:
+    """Desactiva el segundo factor. En autoservicio (`exigir_codigo=True`) pide un
+    código válido de la app: si no, quien robe una sesión abierta lo apaga y la
+    cuenta queda solo con contraseña. Un ADMIN recuperando una cuenta con el
+    dispositivo perdido lo hace sin código."""
+    u = con.execute("SELECT usuario, totp_secret, totp_activo FROM usuario WHERE id = ?",
+                    (usuario_id,)).fetchone()
     if u is None:
         raise ErrorSeguridad(f"Usuario {usuario_id} no existe")
+    if exigir_codigo and u["totp_activo"] and not _totp_verificar(u["totp_secret"], codigo or ""):
+        raise ErrorSeguridad("Código incorrecto: ingresá el código de 6 dígitos de tu app")
     con.execute("UPDATE usuario SET totp_secret = NULL, totp_activo = 0 WHERE id = ?",
                 (usuario_id,))
     auditar(con, "mfa_desactivar", "usuario", usuario_id, u["usuario"], actor)

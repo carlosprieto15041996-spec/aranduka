@@ -7,24 +7,20 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-_PG = os.environ.get("ARANDUKA_TEST_PG") == "1" and os.environ.get("DATABASE_URL")
-pytestmark = pytest.mark.skipif(bool(_PG), reason="usa una base SQLite temporal dedicada")
+# usa el fixture `control` de conftest.py: SQLite temporal, o PostgreSQL real en
+# el leg de CI con ARANDUKA_TEST_PG=1 (antes estos tests se salteaban ahí)
 
 
 @pytest.fixture
-def cliente(tmp_path, monkeypatch):
+def cliente(control, monkeypatch):
     monkeypatch.setenv("ARANDUKA_SEGURIDAD_ACTIVA", "1")
-    monkeypatch.setenv("CONTABILIDAD_DB", str(tmp_path / "perm.db"))
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    from contabilidad import conectar, inicializar, seguridad, ratelimit
-    from contabilidad import db as _db
-    _db._INICIALIZADAS.clear()
+    from contabilidad import seguridad, ratelimit
     ratelimit.reiniciar()   # los contadores por IP son globales al proceso: no arrastrar entre tests
-    c = conectar(); inicializar(c)
+    c = control
     seguridad.crear_primer_admin(c, "admin", "Jefa", "clave-larga-123")
     seguridad.crear_usuario(c, "cont", "C", "clave-larga-123", rol="CONTADOR", actor="admin")
     seguridad.crear_usuario(c, "teso", "T", "clave-larga-123", rol="TESORERO", actor="admin")
-    c.commit(); c.close()
+    c.commit()
     from fastapi.testclient import TestClient
     from api import main
     with TestClient(main.app) as cli:

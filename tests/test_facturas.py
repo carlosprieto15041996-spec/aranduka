@@ -779,3 +779,27 @@ def test_venta_con_sku_sin_stock_rechaza_toda_la_factura(con):
                            condicion="CONTADO", cuenta="7000")
     # no queda ni la factura ni el documento de cartera (todo o nada)
     assert facturas.listar(con) == []
+
+
+def _saldo(con, cuenta):
+    return round(con.execute(
+        "SELECT COALESCE(SUM(m.debe - m.haber), 0) FROM movimiento m "
+        "JOIN asiento a ON a.id = m.asiento_id WHERE a.anulado = 0 AND m.cuenta = ?",
+        (cuenta,)).fetchone()[0], 2)
+
+
+def test_factura_usa_la_cuenta_de_control_del_tercero(con):
+    """Regresión: la factura iba siempre a 4300/4000 pero el cobro/pago (cartera)
+    usa la cuenta del tercero -> con un proveedor en 4100, 4000 quedaba inflada
+    y 4100 negativa aunque la deuda estuviera saldada."""
+    from contabilidad import cartera, notas
+    prov = terceros.crear(con, "PROVEEDOR", "Estudio Jurídico", "80012345-6", cuenta="4100")
+    fid = facturas.registrar(con, "COMPRA", prov, "001-001-0000077", "2026-03-10",
+                             [Item("Honorarios", 1_100_000, 1, 0.10)], condicion="CREDITO",
+                             timbrado="12345678", cuenta="6230")
+    assert _saldo(con, "4100") == -1_100_000 and _saldo(con, "4000") == 0
+    notas.registrar(con, "NC", "COMPRA", prov, "001-001-0000078", "2026-03-12",
+                    [Item("Descuento", 110_000, 1, 0.10)], factura_id=fid, timbrado="12345678")
+    doc = con.execute("SELECT documento_id FROM factura WHERE id = ?", (fid,)).fetchone()[0]
+    cartera.aplicar(con, doc, 990_000, "2026-03-20")      # 1.100.000 - NC 110.000
+    assert _saldo(con, "4100") == 0 and _saldo(con, "4000") == 0

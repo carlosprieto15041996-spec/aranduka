@@ -42,6 +42,42 @@ def config_smtp(con_control) -> dict:
     return c
 
 
+def destinatarios_de(c: dict) -> list[str]:
+    return [x.strip() for x in str(c.get("avisos_email_a") or "").replace(";", ",").split(",")
+            if x.strip()]
+
+
+def _smtp_enviar(c: dict, destinatarios: list[str], msg) -> None:
+    puerto = int(c.get("smtp_port") or (465 if c.get("smtp_tls") == "ssl" else 587))
+    if c.get("smtp_tls") == "ssl":
+        srv = smtplib.SMTP_SSL(c["smtp_host"], puerto, timeout=15)
+    else:
+        srv = smtplib.SMTP(c["smtp_host"], puerto, timeout=15)
+        if c.get("smtp_tls") != "no":
+            srv.starttls()
+    with srv:
+        if c.get("smtp_user"):
+            srv.login(c["smtp_user"], c.get("smtp_pass") or "")
+        srv.sendmail(c["smtp_from"], destinatarios, msg.as_string())
+
+
+def enviar_correo(con_control, asunto: str, html: str) -> dict:
+    """Manda un correo a los destinatarios de los avisos (para alertas del sistema).
+    No lanza: devuelve {"enviado": bool, "motivo"?}."""
+    c = config_smtp(con_control)
+    destinatarios = destinatarios_de(c)
+    faltan = [k for k in ("smtp_host", "smtp_from") if not c.get(k)] + ([] if destinatarios else ["avisos_email_a"])
+    if faltan:
+        return {"enviado": False, "motivo": f"Falta configurar: {', '.join(faltan)}"}
+    msg = MIMEText(html, "html", "utf-8")
+    msg["Subject"], msg["From"], msg["To"] = asunto, c["smtp_from"], ", ".join(destinatarios)
+    try:
+        _smtp_enviar(c, destinatarios, msg)
+    except Exception as e:  # noqa: BLE001
+        return {"enviado": False, "motivo": f"Error SMTP: {e}"}
+    return {"enviado": True, "a": destinatarios}
+
+
 def enviar_avisos(con_control, *, forzar: bool = False) -> dict:
     """Arma el resumen de avisos y lo manda por correo. `forzar` ignora el flag
     de activación (para el botón de prueba)."""
@@ -63,25 +99,15 @@ def enviar_avisos(con_control, *, forzar: bool = False) -> dict:
                 "avisos": av["total"]}
 
     texto, html = _cuerpo(av)
-    destinatarios = [x.strip() for x in str(c["avisos_email_a"]).replace(";", ",").split(",") if x.strip()]
+    destinatarios = destinatarios_de(c)
     msg = MIMEText(html, "html", "utf-8")
     msg["Subject"] = f"Aranduka · {av['total']} vencimiento(s)" + (
         f" — {av['criticos']} crítico(s)" if av["criticos"] else "")
     msg["From"] = c["smtp_from"]
     msg["To"] = ", ".join(destinatarios)
 
-    puerto = int(c.get("smtp_port") or (465 if c.get("smtp_tls") == "ssl" else 587))
     try:
-        if c.get("smtp_tls") == "ssl":
-            srv = smtplib.SMTP_SSL(c["smtp_host"], puerto, timeout=15)
-        else:
-            srv = smtplib.SMTP(c["smtp_host"], puerto, timeout=15)
-            if c.get("smtp_tls") != "no":
-                srv.starttls()
-        with srv:
-            if c.get("smtp_user"):
-                srv.login(c["smtp_user"], c.get("smtp_pass") or "")
-            srv.sendmail(c["smtp_from"], destinatarios, msg.as_string())
+        _smtp_enviar(c, destinatarios, msg)
     except Exception as e:  # noqa: BLE001
         return {"enviado": False, "motivo": f"Error SMTP: {e}"}
 

@@ -94,11 +94,25 @@ def Perm(permiso: str):
 
 
 def _ip_cliente(request: Request) -> str:
-    """IP real del que llama. Render (y cualquier proxy delante) manda la IP
-    original en X-Forwarded-For; sin proxy, la de la conexión TCP."""
-    xff = request.headers.get("x-forwarded-for", "")
+    """IP real del que llama, para los límites por IP.
+
+    El primer valor de X-Forwarded-For lo puede poner el propio cliente (Render
+    agrega al final, no limpia lo que llega): mandando uno distinto en cada
+    pedido se esquivaba el límite de intentos. Orden de confianza:
+    1. CF-Connecting-IP: la pone Cloudflare (delante de Render) y pisa la del cliente.
+    2. ARANDUKA_PROXY_SALTOS=n: la n-ésima de X-Forwarded-For contando desde la
+       derecha (la que agregó el último proxy propio).
+    3. La conexión TCP, y recién si no hay nada de eso, el primer X-Forwarded-For.
+    Para ver qué llega en producción: GET /estudio/diagnostico-ip (solo ADMIN)."""
+    cf = request.headers.get("cf-connecting-ip", "").strip()
+    if cf:
+        return cf
+    xff = [x.strip() for x in request.headers.get("x-forwarded-for", "").split(",") if x.strip()]
+    saltos = os.environ.get("ARANDUKA_PROXY_SALTOS", "").strip()
+    if xff and saltos.isdigit() and int(saltos) >= 1:
+        return xff[-min(int(saltos), len(xff))]
     if xff:
-        return xff.split(",")[0].strip()
+        return xff[0]
     return request.client.host if request.client else "desconocida"
 
 
@@ -115,7 +129,7 @@ def LimiteIP(bucket: str, maximo: int, ventana_seg: float):
 
 _ABIERTAS = ("/ui", "/docs", "/openapi.json", "/redoc", "/auth/login", "/",
              "/favicon.ico", "/config/publico", "/version", "/salud",
-             "/auth/necesita-setup", "/auth/setup", "/cron/avisos")
+             "/auth/necesita-setup", "/auth/setup", "/cron/avisos", "/cron/latido")
 
 
 _SIN_DB = ("/ui", "/version", "/docs", "/openapi.json", "/redoc", "/favicon.ico")
@@ -1460,15 +1474,78 @@ def estudio_avisos_enviar(forzar: bool = True):
         con.close()
 
 
+@app.get("/estudio/diagnostico-ip", dependencies=[Perm("*")])
+def diagnostico_ip(request: Request):
+    """Qué cabeceras de IP llegan detrás del proxy y cuál usan los límites por IP."""
+    h = request.headers
+    return {"ip_usada": _ip_cliente(request),
+            "cf_connecting_ip": h.get("cf-connecting-ip"),
+            "true_client_ip": h.get("true-client-ip"),
+            "x_forwarded_for": h.get("x-forwarded-for"),
+            "conexion": request.client.host if request.client else None,
+            "proxy_saltos": os.environ.get("ARANDUKA_PROXY_SALTOS") or None}
+
+
+def _token_cron_ok(x_cron_token: str) -> None:
+    import hmac
+    esperado = os.environ.get("ARANDUKA_CRON_TOKEN", "")
+    if not esperado or not hmac.compare_digest(x_cron_token.encode(), esperado.encode()):
+        raise HTTPException(401, "token de cron inválido")
+
+
 @app.post("/cron/avisos")
 def cron_avisos(x_cron_token: str = Header("")):
-    esperado = os.environ.get("ARANDUKA_CRON_TOKEN", "")
-    if not esperado or x_cron_token != esperado:
-        raise HTTPException(401, "token de cron inválido")
-    from contabilidad import notificaciones
+    _token_cron_ok(x_cron_token)
+    from contabilidad import notificaciones, salud
     con = db_control()
     try:
-        return notificaciones.enviar_avisos(con)
+        r = notificaciones.enviar_avisos(con)
+        salud.registrar_latido(con, "avisos")     # el trabajo corrió (haya o no mail que mandar)
+        return r
+    finally:
+        con.close()
+
+
+@app.post("/cron/latido/{trabajo}")
+def cron_latido(trabajo: str, x_cron_token: str = Header("")):
+    """Lo llama cada trabajo diario de GitHub Actions al terminar bien (ver contabilidad/salud.py)."""
+    _token_cron_ok(x_cron_token)
+    from contabilidad import salud
+    con = db_control()
+    try:
+        return {"trabajo": trabajo, "latido": salud.registrar_latido(con, trabajo)}
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/salud")
+def salud_general():
+    """Chequeo de salud que SÍ toca la base (a diferencia de /version, que es el
+    que usa Render: uno con base cada pocos segundos no dejaría dormir a Neon y
+    gastaría las horas de cómputo del plan gratis)."""
+    try:
+        con = db_control()
+        try:
+            con.execute("SELECT 1").fetchone()
+        finally:
+            con.close()
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"ok": False, "base": f"error: {type(e).__name__}"}, status_code=503)
+    return {"ok": True, "base": "ok", "version": VERSION}
+
+
+@app.get("/estudio/salud", dependencies=[Perm("*")])
+def estudio_salud():
+    """Estado de los trabajos diarios para el ADMIN; si alguno no corre, avisa por correo (1/día)."""
+    from contabilidad import salud
+    con = db_control()
+    try:
+        filas = salud.estado(con)
+        alerta = salud.alertar(con) if any(f["ok"] is False for f in filas) else None
+        return {"trabajos": filas, "problemas": [f["texto"] for f in filas if f["ok"] is False],
+                "alerta": alerta}
     finally:
         con.close()
 
@@ -2763,16 +2840,19 @@ def auth_mfa_confirmar(d: MFACodigoIn, request: Request):
         con.close()
 
 
-@app.post("/auth/mfa/desactivar", dependencies=[Perm("lectura")])
-def auth_mfa_desactivar(request: Request):
-    """Autoservicio: el propio usuario apaga su segundo factor."""
+@app.post("/auth/mfa/desactivar", dependencies=[Perm("lectura"), LimiteIP("mfa", 10, 300)])
+def auth_mfa_desactivar(d: MFACodigoIn, request: Request):
+    """Autoservicio: el propio usuario apaga su segundo factor, con un código de la app."""
     usr = getattr(request.state, "usuario", None)
     if usr is None:
         raise HTTPException(400, "La seguridad de acceso está desactivada")
     con = db_control()
     try:
-        seguridad.mfa_desactivar(con, usr["usuario_id"], actor=usr["usuario"])
+        seguridad.mfa_desactivar(con, usr["usuario_id"], actor=usr["usuario"],
+                                 codigo=d.codigo, exigir_codigo=True)
         return {"ok": True}
+    except seguridad.ErrorSeguridad as e:
+        raise HTTPException(400, str(e))
     finally:
         con.close()
 

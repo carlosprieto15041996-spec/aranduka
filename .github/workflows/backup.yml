@@ -22,6 +22,17 @@ concurrency:
 jobs:
   dump:
     runs-on: ubuntu-latest
+    # base descartable para PROBAR que la copia se puede restaurar (un backup
+    # que nunca se restauró es solo una esperanza)
+    services:
+      pg:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: prueba
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 20
     steps:
       - name: Instalar cliente de PostgreSQL 18
         run: |
@@ -67,3 +78,45 @@ jobs:
           name: ${{ env.ARTIFACT_NAME }}
           path: ${{ env.ARTIFACT_PATH }}
           retention-days: 90
+
+      - name: Probar la restauración de la copia
+        if: ${{ env.ARTIFACT_NAME != '' }}
+        env:
+          PGPASSWORD: prueba
+        run: |
+          set -euo pipefail
+          prueba="postgresql://postgres@localhost:5432"
+          n=0
+          for f in "$ARTIFACT_PATH"/*.dump; do
+            b=$(basename "$f" .dump)
+            createdb -h localhost -U postgres "r_$b"
+            pg_restore --no-owner --no-privileges --exit-on-error -d "$prueba/r_$b" "$f"
+            # cada base tiene que traer sus datos de verdad, no solo el esquema.
+            # (todas las bases tienen las mismas tablas: se distinguen por el nombre)
+            case "$b" in
+              *_e_*) q="SELECT COUNT(*) FROM cuenta"; que="cuentas (empresa)";;
+              *)     q="SELECT COUNT(*) FROM usuario"; que="usuarios (control)";;
+            esac
+            if [ "$(psql "$prueba/r_$b" -Atqc "SELECT to_regclass('public.cuenta') IS NOT NULL")" != t ]; then
+              echo "  $b: no es una base de Aranduka (restaurada, sin revisar contenido)"
+            else
+              c=$(psql "$prueba/r_$b" -Atqc "$q")
+              echo "  $b: $c $que"
+              [ "$c" -gt 0 ] || { echo "::error::$b se restauró vacía ($que = 0)"; exit 1; }
+            fi
+            n=$((n+1))
+          done
+          [ "$n" -gt 0 ] || { echo "::error::el backup no tiene ningún archivo"; exit 1; }
+          echo "Restauradas y verificadas: $n bases"
+
+      - name: Avisar a la app que el backup corrió
+        if: ${{ env.ARTIFACT_NAME != '' }}
+        env:
+          TOKEN: ${{ secrets.ARANDUKA_CRON_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::warning::Sin secret ARANDUKA_CRON_TOKEN: la app no se entera de que el backup corrió."
+            exit 0
+          fi
+          curl -sS --fail-with-body -m 90 -X POST -H "X-Cron-Token: $TOKEN" \
+            "${{ vars.ARANDUKA_URL || 'https://aranduka-app.onrender.com' }}/cron/latido/backup"

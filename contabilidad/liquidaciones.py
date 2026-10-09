@@ -151,7 +151,9 @@ def calcular_liquidacion(con: sqlite3.Connection, empleado_id: int, fecha_egreso
         conceptos[nombre] = {"importe": _g(con, importe), "salarial": salarial, "cuenta": cuenta}
 
     add("Salario proporcional", dia * dias_trabajados_mes)
-    add("Aguinaldo proporcional", sal * meses_en_anio / 12, cuenta="6410")
+    # el aguinaldo no lleva aporte IPS (igual que en nomina.calcular_aguinaldo);
+    # `salarial` acá solo decide la base del IPS
+    add("Aguinaldo proporcional", sal * meses_en_anio / 12, salarial=False, cuenta="6410")
 
     vac_dias = vacaciones_pendientes_dias
     if vac_dias is None:
@@ -229,6 +231,28 @@ def recibo_liquidacion(con: sqlite3.Connection, liquidacion_id: int) -> dict:
             "conceptos": d["conceptos"], "aporte_patronal": d["aporte_patronal"]}
 
 
+def _anticipos_pagados(con, anio: int, impuesto: str) -> float:
+    from . import anticipos as _ant
+    return _ant.pagados_del_anio(con, anio, impuesto)
+
+
+def _retenciones_renta_sufridas(con, d: str, h: str) -> float:
+    from . import retenciones as _ret
+    return sum(f["importe"] for f in _ret.listar(con, sentido="SUFRIDA", desde=d, hasta=h)
+               if f["tipo"] == "RENTA" and f["estado"] == "REGISTRADA")
+
+
+def _credito(leer, que: str, avisos: list[str]) -> float:
+    """Lee un crédito fiscal (anticipos, retenciones). Si falla, lo toma como 0
+    pero lo AVISA: antes quedaba en 0 en silencio y el saldo a pagar salía inflado."""
+    try:
+        return leer()
+    except Exception as e:  # noqa: BLE001
+        avisos.append(f"No se pudieron leer {que} ({e}); se tomaron como 0. "
+                      f"Revisalos y cargalos a mano antes de presentar.")
+        return 0.0
+
+
 # ------------------------------------------------------------ IRP anual
 def liquidacion_irp_anual(con: sqlite3.Connection, empleado_id: int, anio: int, *,
                           gastos_deducibles: float = 0) -> dict:
@@ -287,21 +311,13 @@ def liquidacion_irp_contribuyente(
         ingresos_trabajo = er["total_ingresos"]
     if gastos_deducibles is None:
         gastos_deducibles = er["total_gastos"]
+    avisos: list[str] = []
     if anticipos is None:
-        try:
-            from . import anticipos as _ant
-            anticipos = _ant.pagados_del_anio(con, anio, "IRP")
-        except Exception:
-            anticipos = 0.0
+        anticipos = _credito(lambda: _anticipos_pagados(con, anio, "IRP"),
+                             "los anticipos pagados", avisos)
     if retenciones_sufridas is None:
-        try:
-            from . import retenciones as _ret
-            filas = _ret.listar(con, sentido="SUFRIDA", desde=d, hasta=h)
-            retenciones_sufridas = sum(
-                f["importe"] for f in filas
-                if f["tipo"] == "RENTA" and f["estado"] == "REGISTRADA")
-        except Exception:
-            retenciones_sufridas = 0.0
+        retenciones_sufridas = _credito(lambda: _retenciones_renta_sufridas(con, d, h),
+                                        "las retenciones de renta sufridas", avisos)
 
     ingresos_total = round(ingresos_trabajo + ingresos_capital, 2)
     ded_total = round(gastos_deducibles + aporte_ips, 2)
@@ -320,6 +336,7 @@ def liquidacion_irp_contribuyente(
 
     return {
         "anio": anio,
+        "avisos": avisos,
         "contribuyente": config.get(con, "fe_razon_social", ""),
         "ruc": config.get(con, "fe_ruc", ""),
         "es_contribuyente": ingresos_total > umbral,
@@ -396,21 +413,13 @@ def liquidacion_ire(con: sqlite3.Connection, anio: int, *,
     er = reportes.estado_resultados(con, d, h, sin_regularizacion=True)
     resultado_contable = er["resultado"]
 
+    avisos: list[str] = []
     if anticipos is None:
-        try:
-            from . import anticipos as _ant
-            anticipos = _ant.pagados_del_anio(con, anio, "IRE")
-        except Exception:
-            anticipos = 0.0
+        anticipos = _credito(lambda: _anticipos_pagados(con, anio, "IRE"),
+                             "los anticipos pagados", avisos)
     if retenciones_sufridas is None:
-        try:
-            from . import retenciones as _ret
-            filas = _ret.listar(con, sentido="SUFRIDA", desde=d, hasta=h)
-            retenciones_sufridas = sum(
-                f["importe"] for f in filas
-                if f["tipo"] == "RENTA" and f["estado"] == "REGISTRADA")
-        except Exception:
-            retenciones_sufridas = 0.0
+        retenciones_sufridas = _credito(lambda: _retenciones_renta_sufridas(con, d, h),
+                                        "las retenciones de renta sufridas", avisos)
 
     tasa = config.get_float(con, "py_ire_tasa", 0.10)
     umbral_simple = config.get_float(con, "py_ire_simple_umbral", 2_000_000_000)
@@ -446,6 +455,7 @@ def liquidacion_ire(con: sqlite3.Connection, anio: int, *,
 
     return {
         "anio": anio,
+        "avisos": avisos,
         "contribuyente": config.get(con, "fe_razon_social", ""),
         "ruc": config.get(con, "fe_ruc", ""),
         "regimen": regimen,
