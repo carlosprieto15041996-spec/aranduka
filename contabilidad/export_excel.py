@@ -700,6 +700,7 @@ def libro_activos(con, desde=None, hasta=None) -> bytes:
         {"t": "Categoría", "k": "categoria", "w": 18},
         {"t": "Alta", "k": "fecha_alta", "w": 12},
         {"t": "Estado", "k": "estado", "w": 10},
+        {"t": "Método", "k": "metodo", "w": 18},
         {"t": "Valor de origen", "k": "valor_origen", "num": True, "w": 17},
         {"t": "Depreciación acum.", "k": "depreciacion_acumulada", "num": True, "w": 18},
         {"t": "Valor neto", "k": "valor_neto", "num": True, "w": 16,
@@ -825,6 +826,51 @@ def resultado_centros(con, desde=None, hasta=None) -> bytes:
     return _guardar(wb)
 
 
+def comparativo_centros(con, desde=None, hasta=None) -> bytes:
+    """Real vs. presupuesto (acumulado del año hasta el mes de `hasta`) y la
+    sábana mensual por centro."""
+    from datetime import date as _date
+    from . import centros
+    dec = config.get_int(con, "moneda_decimales", 2)
+    ref = hasta or desde or _date.today().isoformat()
+    anio, mes = int(ref[:4]), int(ref[5:7]) if hasta else 12
+    cp = centros.comparativo(con, anio, mes)
+    filas = [{"centro": c["centro"], "nombre": c["nombre"],
+              "ing_r": c["ingresos"]["real"], "ing_p": c["ingresos"]["presupuesto"],
+              "gas_r": c["gastos"]["real"], "gas_p": c["gastos"]["presupuesto"],
+              "res_r": c["resultado"]["real"], "res_p": c["resultado"]["presupuesto"]}
+             for c in cp["centros"]]
+    wb = Workbook()
+    ws = _hoja(wb, con, "Real vs Presupuesto",
+               f"Acumulado {cp['desde']} a {cp['hasta']}", primero=True)
+    _tabla(ws, [
+        {"t": "Centro", "k": "centro", "w": 14, "align": "center"},
+        {"t": "Nombre", "k": "nombre", "w": 28},
+        {"t": "Ingresos real", "k": "ing_r", "num": True, "w": 16},
+        {"t": "Ingresos ppto.", "k": "ing_p", "num": True, "w": 16},
+        {"t": "Gastos real", "k": "gas_r", "num": True, "w": 16},
+        {"t": "Gastos ppto.", "k": "gas_p", "num": True, "w": 16},
+        {"t": "Desvío gastos", "k": "gas_d", "num": True, "w": 16,
+         "rowf": lambda L, r, r1: f"={L['gas_r']}{r}-{L['gas_p']}{r}"},
+        {"t": "Resultado real", "k": "res_r", "num": True, "w": 16,
+         "rowf": lambda L, r, r1: f"={L['ing_r']}{r}-{L['gas_r']}{r}"},
+        {"t": "Resultado ppto.", "k": "res_p", "num": True, "w": 16,
+         "rowf": lambda L, r, r1: f"={L['ing_p']}{r}-{L['gas_p']}{r}"},
+    ], filas, dec)
+    rm = centros.resultado_mensual(con, anio)
+    ws = _hoja(wb, con, "Resultado mensual", f"Año {anio}")
+    nombres_mes = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
+    cols = [{"t": "Centro", "k": "centro", "w": 14, "align": "center"},
+            {"t": "Nombre", "k": "nombre", "w": 26}]
+    cols += [{"t": nombres_mes[i], "k": f"m{i}", "num": True, "w": 13} for i in range(12)]
+    cols.append({"t": "Total", "k": "total", "num": True, "w": 15,
+                 "rowf": lambda L, r, r1: f"=SUM({L['m0']}{r}:{L['m11']}{r})"})
+    _tabla(ws, cols, [{"centro": f["centro"], "nombre": f["nombre"], "total": f["total"],
+                       **{f"m{i}": v for i, v in enumerate(f["meses"])}}
+                      for f in rm["centros"]], dec)
+    return _guardar(wb)
+
+
 DISPONIBLES = {
     "plan-cuentas": (plan_cuentas, "Plan de Cuentas"),
     "libro-diario": (libro_diario, "Libro Diario"),
@@ -840,5 +886,6 @@ DISPONIBLES = {
     "cartera-aging": (cartera_aging, "Antigüedad de Saldos (cartera)"),
     "inventario-valoracion": (inventario_valoracion, "Valoración de Existencias"),
     "resultado-centros": (resultado_centros, "Resultado por Centro de Costo"),
+    "comparativo-centros": (comparativo_centros, "Centros de costo: real vs. presupuesto"),
     "libro-retenciones": (libro_retenciones, "Libro de Retenciones"),
 }

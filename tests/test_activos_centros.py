@@ -153,3 +153,68 @@ def test_libro_activos_totales(con):
     assert lib["total_origen"] == 3_000_000
     assert lib["total_depreciacion"] == 300_000
     assert lib["total_neto"] == 2_700_000
+
+
+# ---------------- depreciación acelerada ----------------
+@pytest.mark.parametrize("metodo,esperado", [
+    ("SUMA_DIGITOS", [4_000_000, 3_000_000, 2_000_000, 1_000_000]),
+    ("SALDO_DECRECIENTE", [5_000_000, 2_500_000, 1_250_000, 1_250_000]),
+    ("LINEAL", [2_500_000] * 4),
+])
+def test_cuadro_por_metodo(metodo, esperado):
+    filas = activos.cuadro_depreciacion(10_000_000, 48, metodo=metodo)
+    assert [f["depreciacion"] for f in filas] == esperado
+    assert filas[-1]["valor_libros"] == 0
+
+
+def test_saldo_decreciente_respeta_residual():
+    filas = activos.cuadro_depreciacion(10_000_000, 60, valor_residual=1_000_000,
+                                        metodo="SALDO_DECRECIENTE")
+    assert filas[0]["depreciacion"] == 4_000_000          # 2/5 del valor en libros
+    assert filas[-1]["valor_libros"] == 1_000_000
+    assert all(f["valor_libros"] >= 1_000_000 for f in filas)
+
+
+def test_metodo_acelerado_pide_anios_enteros(con):
+    with pytest.raises(ErrorActivo):
+        activos.alta_activo(con, "X", "2026-01-01", 1_000_000, 30, metodo="SUMA_DIGITOS")
+    with pytest.raises(ErrorActivo):
+        activos.alta_activo(con, "X", "2026-01-01", 1_000_000, 36, metodo="OTRO")
+
+
+def test_depreciacion_mensual_suma_digitos_cierra_exacto(con):
+    aid = activos.alta_activo(con, "Camión", "2026-01-01", 12_000_000, 36,
+                              cuenta_activo="2190", metodo="SUMA_DIGITOS")
+    for i in range(36):
+        anio, mes = 2026 + i // 12, i % 12 + 1
+        activos.depreciar_periodo(con, anio, mes)
+    deps = [r["importe"] for r in con.execute(
+        "SELECT importe FROM depreciacion WHERE activo_fijo_id = ? ORDER BY periodo", (aid,))]
+    assert len(deps) == 36
+    assert round(sum(deps[:12]), 2) == pytest.approx(6_000_000, abs=1)    # 3/6
+    assert round(sum(deps[12:24]), 2) == pytest.approx(4_000_000, abs=1)  # 2/6
+    assert round(sum(deps), 2) == 12_000_000
+    lib = {a["id"]: a for a in activos.libro_activos(con, "2028-12-31")["activos"]}
+    assert lib[aid]["valor_neto"] == 0 and lib[aid]["metodo"] == "SUMA_DIGITOS"
+    # no deprecia más allá de la vida útil
+    assert activos.depreciar_periodo(con, 2029, 1)["total"] == 0
+
+
+def test_reconciliacion_fiscal_incluye_acelerados(con):
+    activos.alta_activo(con, "Máquina", "2026-01-01", 12_000_000, 48, metodo="SALDO_DECRECIENTE")
+    for mes in range(1, 13):
+        activos.depreciar_periodo(con, 2026, mes)
+    r = activos.reconciliacion_fiscal(con, 2026)
+    assert len(r["activos"]) == 1
+    fila = r["activos"][0]
+    assert fila["metodo"] == "SALDO_DECRECIENTE"
+    assert fila["depreciacion_contable"] == pytest.approx(6_000_000, abs=1)
+    assert fila["depreciacion_fiscal"] == 3_000_000                   # lineal 4 años
+    assert r["ajuste_ire"] == pytest.approx(3_000_000, abs=1)
+
+
+def test_baja_parcial_usa_la_cuota_del_metodo(con):
+    aid = activos.alta_activo(con, "PC", "2026-01-01", 2_400_000, 24, metodo="SUMA_DIGITOS")
+    r = activos.baja_activo(con, aid, "2026-01-31")
+    # primer año: 2/3 de 2.400.000 = 1.600.000 -> 133.333 por mes
+    assert r["valor_neto"] == pytest.approx(2_400_000 - 133_333.33, abs=1)

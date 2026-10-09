@@ -88,6 +88,9 @@ def registrar(con: sqlite3.Connection, clase: str, tipo: str, tercero_id: int,
             raise ErrorNota("Una NC no puede superar el total de la factura")
         cuenta = cuenta or fac["cuenta"]
     cuenta = cuenta or ("7000" if tipo == "VENTA" else "6000")
+    # la nota corrige a su factura: hereda el centro de costo para que el
+    # informe por centro muestre la venta/compra neta de la corrección
+    centro = fac["centro_costo"] if fac is not None and cuenta == fac["cuenta"] else None
 
     base = round(tot["gravado_10"] + tot["gravado_5"] + tot["exento"] + tot["exportacion"], dec)
     iva = round(tot["iva_10"] + tot["iva_5"], dec)
@@ -103,23 +106,23 @@ def registrar(con: sqlite3.Connection, clase: str, tipo: str, tercero_id: int,
         # NC: (D) 7000 base + (D) 4750 iva  / (H) 4300 total   -> reduce crédito
         # ND: (D) 4300 total / (H) 7000 base + (H) 4750 iva     -> aumenta crédito
         if clase == "NC":
-            lineas.append(Linea(cuenta, debe=base))
+            lineas.append(Linea(cuenta, debe=base, centro=centro))
             if iva:
                 lineas.append(Linea(cta_iva, debe=iva))
             lineas.append(Linea(cta_tercero, haber=tot["total"], detalle=t["nombre"]))
         else:
             lineas.append(Linea(cta_tercero, debe=tot["total"], detalle=t["nombre"]))
-            lineas.append(Linea(cuenta, haber=base))
+            lineas.append(Linea(cuenta, haber=base, centro=centro))
             if iva:
                 lineas.append(Linea(cta_iva, haber=iva))
     else:  # COMPRA
         if clase == "NC":
             lineas.append(Linea(cta_tercero, debe=tot["total"], detalle=t["nombre"]))
-            lineas.append(Linea(cuenta, haber=base))
+            lineas.append(Linea(cuenta, haber=base, centro=centro))
             if iva:
                 lineas.append(Linea(cta_iva, haber=iva))
         else:
-            lineas.append(Linea(cuenta, debe=base))
+            lineas.append(Linea(cuenta, debe=base, centro=centro))
             if iva:
                 lineas.append(Linea(cta_iva, debe=iva))
             lineas.append(Linea(cta_tercero, haber=tot["total"], detalle=t["nombre"]))

@@ -15,7 +15,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date
 
-from . import asientos, cartera, config, facturacion_electronica as fe, inventario as inv
+from . import asientos, cartera, centros, config, facturacion_electronica as fe, inventario as inv
 from .asientos import Linea
 from .db import auditar
 from .inventario import ErrorInventario
@@ -223,6 +223,7 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
               pagar_inmediato: bool | None = None, cuenta_tesoreria: str = "5720",
               emitir_de: bool = False, origen: str = "MANUAL", imagen: str | None = None,
               subtipo: str = "LOCAL", autoliquidar_iva: bool = False,
+              centro_costo: str | None = None,
               usuario: str = "sistema", commit: bool = True) -> int:
     tipo = tipo.upper()
     if tipo not in ("COMPRA", "VENTA"):
@@ -266,6 +267,10 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
         raise ErrorFactura(f"La cuenta {cuenta} no existe o está inactiva")
     if not cta["imputable"]:
         raise ErrorFactura(f"La cuenta {cuenta} es un título (no admite movimientos); elegí una subcuenta")
+    try:
+        centro_costo = centros.validar(con, centro_costo)
+    except centros.ErrorCentro as e:
+        raise ErrorFactura(str(e)) from e
 
     # el "gravado" incluye exportacion (tasa 0% que SÍ integra el asiento, a
     # diferencia de exento): sin sumarla acá el asiento queda descuadrado en
@@ -282,12 +287,12 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
         raise ErrorFactura(f"La cuenta {cuenta} es la del {t['tipo'].lower()}; elegí una de ingreso/gasto")
     if tipo == "VENTA":
         lineas = [Linea(cta_tercero, debe=tot["total"], detalle=t["nombre"]),
-                  Linea(cuenta, haber=base)]
+                  Linea(cuenta, haber=base, centro=centro_costo)]
         if iva:
             lineas.append(Linea(CUENTA_IVA_DEBITO, haber=iva, detalle="IVA débito fiscal"))
         sentido = "COBRAR"
     else:
-        lineas = [Linea(cuenta, debe=base)]
+        lineas = [Linea(cuenta, debe=base, centro=centro_costo)]
         if iva:
             lineas.append(Linea(CUENTA_IVA_CREDITO, debe=iva, detalle="IVA crédito fiscal"))
         lineas.append(Linea(cta_tercero, haber=tot["total"], detalle=t["nombre"]))
@@ -332,12 +337,12 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
         cur = con.execute(
             "INSERT INTO factura (tipo, tercero_id, numero, timbrado, fecha, condicion, "
             "gravado_10, iva_10, gravado_5, iva_5, exento, exportacion, subtipo, "
-            "autoliquidar_iva, total, cuenta, documento_id, asiento_id, origen, imagen) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "autoliquidar_iva, total, cuenta, documento_id, asiento_id, origen, imagen, "
+            "centro_costo) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (tipo, tercero_id, numero, timbrado, fecha, condicion,
              tot["gravado_10"], tot["iva_10"], tot["gravado_5"], tot["iva_5"], tot["exento"],
              tot["exportacion"], subtipo, int(subtipo == "SERVICIO_EXTERIOR" and autoliquidar_iva),
-             tot["total"], cuenta, doc_id, aid, origen, imagen),
+             tot["total"], cuenta, doc_id, aid, origen, imagen, centro_costo),
         )
         factura_id = cur.lastrowid
         # recordá la cuenta para la próxima factura de este tercero
@@ -448,7 +453,7 @@ def listar(con: sqlite3.Connection, tipo: str | None = None, desde: str | None =
     """Lista las facturas ordenadas por fecha (cronológico, como un libro).
     `orden='desc'` para ver primero las más recientes."""
     sql = ("SELECT f.id, f.tipo, f.numero, f.fecha, f.condicion, f.total, f.iva_10, f.iva_5, "
-           "f.estado, f.origen, f.de_id, f.cuenta, f.imagen, t.nombre AS tercero "
+           "f.estado, f.origen, f.de_id, f.cuenta, f.centro_costo, f.imagen, t.nombre AS tercero "
            "FROM factura f JOIN tercero t ON t.id = f.tercero_id WHERE 1=1")
     params: list = []
     if tipo:
@@ -566,6 +571,32 @@ def _sin_movimientos(con, f) -> None:
             "con un ajuste de inventario antes de editarla o borrarla")
 
 
+def asignar_centro(con: sqlite3.Connection, factura_id: int, centro_costo: str | None,
+                   usuario: str = "sistema") -> None:
+    """Cambia (o quita, con None) el centro de costo de una factura ya
+    registrada. Como reimputar(), solo toca la línea de ingreso/gasto: sirve
+    aunque tenga cobros o pagos."""
+    f = con.execute("SELECT * FROM factura WHERE id = ?", (factura_id,)).fetchone()
+    if f is None:
+        raise ErrorFactura(f"Factura {factura_id} no existe")
+    if f["estado"] == "ANULADA":
+        raise ErrorFactura("La factura está anulada")
+    _verificar_periodo(con, f["fecha"], "cambiar el centro de costo de", iva=False)
+    try:
+        centro_costo = centros.validar(con, centro_costo)
+    except centros.ErrorCentro as e:
+        raise ErrorFactura(str(e)) from e
+    if centro_costo == f["centro_costo"]:
+        return
+    n = con.execute("UPDATE movimiento SET centro_costo = ? WHERE asiento_id = ? AND cuenta = ?",
+                    (centro_costo, f["asiento_id"], f["cuenta"])).rowcount
+    if not n:
+        raise ErrorFactura("No se encontró la línea contable de la factura")
+    con.execute("UPDATE factura SET centro_costo = ? WHERE id = ?", (centro_costo, factura_id))
+    auditar(con, "centro", "factura", factura_id, f"{f['centro_costo']} -> {centro_costo}", usuario)
+    con.commit()
+
+
 def reimputar(con: sqlite3.Connection, factura_id: int, cuenta: str,
               usuario: str = "sistema") -> None:
     """Cambia la cuenta de ingreso/gasto de una factura ya registrada.
@@ -629,7 +660,8 @@ def eliminar(con: sqlite3.Connection, factura_id: int, usuario: str = "sistema",
 def editar(con: sqlite3.Connection, factura_id: int, *, tercero_id: int, numero: str,
            fecha: str, items: list[Item | dict], timbrado: str | None = None,
            condicion: str = "CONTADO", cuenta: str | None = None,
-           emitir_de: bool = False, usuario: str = "sistema") -> int:
+           emitir_de: bool = False, centro_costo: str | None = "",
+           usuario: str = "sistema") -> int:
     """Reemplaza una factura sin movimientos: la borra y la vuelve a registrar,
     las dos cosas en UNA sola transacción (si falla el alta, la baja se revierte
     y la factura original queda intacta; antes, un fallo acá perdía la factura)."""
@@ -641,12 +673,14 @@ def editar(con: sqlite3.Connection, factura_id: int, *, tercero_id: int, numero:
     _sin_movimientos(con, f)
     tipo, origen, imagen, subtipo = f["tipo"], f["origen"], f["imagen"], f["subtipo"]
     cuenta = cuenta or f["cuenta"]
+    if centro_costo == "":          # no vino: se conserva el que tenía
+        centro_costo = f["centro_costo"]
     try:
         eliminar(con, factura_id, usuario=usuario, commit=False)
         nuevo_id = registrar(con, tipo, tercero_id, numero, fecha, items, timbrado=timbrado,
                              condicion=condicion, cuenta=cuenta, emitir_de=emitir_de,
                              origen=origen, imagen=imagen, subtipo=subtipo,
-                             usuario=usuario, commit=False)
+                             centro_costo=centro_costo, usuario=usuario, commit=False)
         con.commit()
     except (asientos.ErrorAsiento, cartera.ErrorCartera) as e:
         con.rollback()

@@ -2056,6 +2056,7 @@ class FacturaIn(BaseModel):
     imagen: Optional[str] = None
     subtipo: str = "LOCAL"                 # LOCAL | IMPORTACION | SERVICIO_EXTERIOR
     autoliquidar_iva: bool = False         # autofactura de servicio del exterior (opt-in)
+    centro_costo: Optional[str] = None     # centro de la línea de ingreso/gasto
 
 
 FACTURAS_DIR = WEB_DIR.parent / "data" / "facturas"
@@ -2101,7 +2102,8 @@ def crear_factura(f: FacturaIn):
             timbrado=f.timbrado, condicion=f.condicion, cuenta=f.cuenta,
             pagar_inmediato=f.pagar_inmediato, cuenta_tesoreria=f.cuenta_tesoreria,
             emitir_de=f.emitir_de, origen=f.origen, imagen=f.imagen,
-            subtipo=f.subtipo, autoliquidar_iva=f.autoliquidar_iva)
+            subtipo=f.subtipo, autoliquidar_iva=f.autoliquidar_iva,
+            centro_costo=f.centro_costo)
         return facturas_mod.obtener(con, fid)
     except ErrorFactura as e:
         raise HTTPException(400, str(e))
@@ -2202,7 +2204,9 @@ def editar_factura(factura_id: int, f: FacturaIn):
         fid = facturas_mod.editar(
             con, factura_id, tercero_id=f.tercero_id, numero=f.numero, fecha=f.fecha,
             items=[Item(**i.model_dump()) for i in f.items], timbrado=f.timbrado,
-            condicion=f.condicion, cuenta=f.cuenta, emitir_de=f.emitir_de)
+            condicion=f.condicion, cuenta=f.cuenta, emitir_de=f.emitir_de,
+            # si el pedido no trae el campo, la factura conserva su centro
+            centro_costo=f.centro_costo if "centro_costo" in f.model_fields_set else "")
         return facturas_mod.obtener(con, fid)
     except ErrorFactura as e:
         raise HTTPException(400, str(e))
@@ -2220,6 +2224,22 @@ def reimputar_factura(factura_id: int, c: CuentaFacturaIn):
     try:
         facturas_mod.reimputar(con, factura_id, c.cuenta)
         return {"ok": True, "cuenta": c.cuenta}
+    except ErrorFactura as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+class CentroFacturaIn(BaseModel):
+    centro_costo: Optional[str] = None
+
+
+@app.patch("/facturas/{factura_id}/centro", dependencies=[Perm("cartera.documento")])
+def centro_factura(factura_id: int, c: CentroFacturaIn):
+    con = db()
+    try:
+        facturas_mod.asignar_centro(con, factura_id, c.centro_costo)
+        return {"ok": True, "centro_costo": c.centro_costo or None}
     except ErrorFactura as e:
         raise HTTPException(400, str(e))
     finally:
@@ -3246,10 +3266,10 @@ class CentroIn(BaseModel):
 
 
 @app.get("/centros", dependencies=[Perm("lectura")])
-def listar_centros():
+def listar_centros(todos: bool = False):
     con = db()
     try:
-        return centros.listar(con)
+        return centros.listar(con, solo_activos=not todos)
     finally:
         con.close()
 
@@ -3271,6 +3291,75 @@ def resultado_centros(desde: Optional[str] = None, hasta: Optional[str] = None):
     con = db()
     try:
         return centros.resultado_por_centro(con, desde, hasta)
+    finally:
+        con.close()
+
+
+@app.get("/centros/mensual", dependencies=[Perm("lectura")])
+def centros_mensual(anio: int):
+    con = db()
+    try:
+        return centros.resultado_mensual(con, anio)
+    finally:
+        con.close()
+
+
+@app.get("/centros/comparativo", dependencies=[Perm("lectura")])
+def centros_comparativo(anio: int, hasta_mes: int = 12):
+    con = db()
+    try:
+        return centros.comparativo(con, anio, hasta_mes)
+    except ErrorCentro as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/centros/presupuesto", dependencies=[Perm("lectura")])
+def centros_presupuesto(anio: int):
+    con = db()
+    try:
+        return centros.presupuesto(con, anio)
+    finally:
+        con.close()
+
+
+class PresupuestoIn(BaseModel):
+    centro: str
+    ingresos: float = 0
+    gastos: float = 0
+    periodo: Optional[str] = None     # 'AAAA-MM' para un mes...
+    anio: Optional[int] = None        # ...o el año entero, repartido en 12
+
+
+@app.put("/centros/presupuesto", dependencies=[Perm("cuenta.crear")])
+def centros_fijar_presupuesto(p: PresupuestoIn):
+    con = db()
+    usuario = USUARIO_ACTUAL.get() or "sistema"
+    try:
+        if p.anio:
+            centros.fijar_presupuesto_anual(con, p.centro, p.anio, ingresos=p.ingresos,
+                                            gastos=p.gastos, usuario=usuario)
+        elif p.periodo:
+            centros.fijar_presupuesto(con, p.centro, p.periodo, ingresos=p.ingresos,
+                                      gastos=p.gastos, usuario=usuario)
+        else:
+            raise HTTPException(400, "Indicá el período (AAAA-MM) o el año")
+        return {"ok": True}
+    except ErrorCentro as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/centros/{codigo}/activo", dependencies=[Perm("cuenta.crear")])
+def centro_activo(codigo: str, activo: bool):
+    con = db()
+    try:
+        centros.desactivar(con, codigo, activo, usuario=USUARIO_ACTUAL.get() or "sistema")
+        return {"ok": True}
+    except ErrorCentro as e:
+        raise HTTPException(400, str(e))
     finally:
         con.close()
 
@@ -3298,6 +3387,17 @@ class ActivoIn(BaseModel):
     centro_costo: Optional[str] = None
     contrapartida: Optional[str] = None
     generar_asiento: bool = False
+    metodo: str = "LINEAL"          # LINEAL | SALDO_DECRECIENTE | SUMA_DIGITOS
+
+
+@app.get("/activos/cuadro", dependencies=[Perm("lectura")])
+def activos_cuadro(valor_alta: float, vida_util_meses: int, valor_residual: float = 0,
+                   metodo: str = "LINEAL"):
+    try:
+        return activos.cuadro_depreciacion(valor_alta, vida_util_meses,
+                                           valor_residual=valor_residual, metodo=metodo)
+    except ErrorActivo as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/activos", dependencies=[Perm("lectura")])
@@ -3317,7 +3417,8 @@ def alta_activo(a: ActivoIn):
                                   categoria=a.categoria, valor_residual=a.valor_residual,
                                   cuenta_activo=a.cuenta_activo, cuenta_dep_acum=a.cuenta_dep_acum,
                                   cuenta_gasto=a.cuenta_gasto, centro_costo=a.centro_costo,
-                                  contrapartida=a.contrapartida, generar_asiento=a.generar_asiento)
+                                  contrapartida=a.contrapartida, generar_asiento=a.generar_asiento,
+                                  metodo=a.metodo)
         return {"id": aid}
     except ErrorActivo as e:
         raise HTTPException(400, str(e))

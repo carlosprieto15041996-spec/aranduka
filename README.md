@@ -21,11 +21,11 @@ Este README explica **qué hace** cada módulo, con ejemplos de uso. Para **cóm
 | 9 | Seguridad: usuarios y roles con segregación de funciones, sesiones con token, guardia de permisos en la API (opt-in), log de auditoría encadenado por hash (a prueba de manipulación) y copias de seguridad en caliente | ✅ implementado |
 
 | 10 | Cierre contable y libros fiscales (PY): regularización de resultados, cierre de ejercicio (traspaso a resultados acumulados), libro IVA compras/ventas, resumen del formulario 120, libro diario formal y flujo de caja | ✅ implementado |
-| 11 | Contabilidad analítica y activos fijos: centros de costo por línea de asiento con resultado por centro; alta de bienes de uso, depreciación lineal mensual automática, baja con reconocimiento de resultado y libro de activos | ✅ implementado |
+| 11 | Contabilidad analítica y activos fijos: centros de costo por línea de asiento y por factura, resultado por centro, presupuesto con comparativo real vs. presupuesto y resultado mes a mes; alta de bienes de uso, depreciación mensual automática (lineal, suma de dígitos o doble saldo decreciente), baja con reconocimiento de resultado y libro de activos | ✅ implementado |
 
 **Fases 1–11 completas.** Además: cierre de ejercicio y libros fiscales, vacaciones / liquidación final / IRP anual, centros de costo y activos fijos, interfaz web con login y formularios de alta, empaquetado (`pyproject.toml`, Docker) y copias programadas.
 
-Pendientes conocidos (ver `docs/requisitos.md` y `docs/despliegue.md`): firma digital XAdES + web service de la SET para producción de la factura electrónica; informes por centro de coste; deducciones de IRP y formularios oficiales; plan de cuentas con codificación paraguaya propia.
+Pendientes conocidos (ver `docs/requisitos.md` y `docs/despliegue.md`): firma digital XAdES + web service de la SET para producción de la factura electrónica; deducciones de IRP con comprobante y formularios oficiales (falta el formato oficial de cada uno); plan de cuentas con codificación paraguaya propia.
 
 Ver [docs/requisitos.md](docs/requisitos.md) para el detalle priorizado.
 

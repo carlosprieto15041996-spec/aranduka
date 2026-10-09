@@ -1766,9 +1766,13 @@ function barChart(rows, labelKey, valKey){
 async function viewFacturas(view){
   viewFacturas._orden = viewFacturas._orden || "asc";
   const orden = viewFacturas._orden;
-  const [lista, terceros, notas, cuentas] = await Promise.all([
+  const [lista, terceros, notas, cuentas, centrosCC] = await Promise.all([
     api("/facturas"+qsPer("orden="+orden)), api("/terceros"), api("/notas"+qsPer("orden="+orden)),
-    api("/cuentas")]);
+    api("/cuentas"), api("/centros").catch(()=>[])]);
+  // centro de costo de la línea de ingreso/gasto (solo si la empresa usa centros)
+  const centroOptions = sel=>`<option value="">— sin centro —</option>`+centrosCC.map(c=>
+    `<option value="${escH(c.codigo)}" ${c.codigo===sel?'selected':''}>${escH(c.codigo)} · ${escH(c.nombre)}</option>`).join("")+
+    (sel && !centrosCC.some(c=>c.codigo===sel)?`<option value="${escH(sel)}" selected>${escH(sel)} (inactivo)</option>`:"");
   // desplegable de cuenta de resultado: ingresos para venta, gastos+activo+pasivo para compra
   const cuentaOptions = (sel, tipo)=>A.cuentaOptionsHTML(cuentas, sel, tipo);
   const cuentaSelect = (id, sel, tipo)=>`<select id="${id}">${cuentaOptions(sel, tipo)}</select>`;
@@ -1806,6 +1810,8 @@ async function viewFacturas(view){
     {t:"IVA",num:1,f:r=>num(r.iva_10+r.iva_5)},{t:"Total",num:1,f:r=>num(r.total)},
     {t:"Cuenta",f:r=>r.estado==='ANULADA'?cuentaNombre(r.cuenta)
       :`<select class="fac-cta" data-id="${r.id}" data-actual="${r.cuenta||''}" style="max-width:150px;font-size:12px;padding:3px 4px">${cuentaOptions(r.cuenta, r.tipo)}</select>`},
+    ...(centrosCC.length?[{t:"Centro",f:r=>r.estado==='ANULADA'?escH(r.centro_costo||'')
+      :`<select class="fac-cc" data-id="${r.id}" data-actual="${escH(r.centro_costo||'')}" style="max-width:130px;font-size:12px;padding:3px 4px">${centroOptions(r.centro_costo)}</select>`}]:[]),
     {t:"Estado",f:r=>r.estado==='ANULADA'?'<span class="badge bad">ANULADA</span>':(r.de_id?'<span class="badge ok">e-Factura</span>':'')},
     {t:"",f:r=>`<span class="tools">
       ${r.imagen?`<button class="gh" data-verimg="${escH(r.imagen)}" title="Ver la foto/PDF de la factura">🖼️</button>`:''}
@@ -1823,6 +1829,14 @@ async function viewFacturas(view){
     clrErr();
     try{
       await apiJson("/facturas/"+s.dataset.id+"/cuenta", {cuenta: s.value}, "PATCH");
+      s.dataset.actual = s.value;
+    }catch(e){ s.value = s.dataset.actual; showErr(e); }
+  });
+
+  document.querySelectorAll("#fb-lista .fac-cc").forEach(s=>s.onchange = async ()=>{
+    clrErr();
+    try{
+      await apiJson("/facturas/"+s.dataset.id+"/centro", {centro_costo: s.value||null}, "PATCH");
       s.dataset.actual = s.value;
     }catch(e){ s.value = s.dataset.actual; showErr(e); }
   });
@@ -1895,6 +1909,8 @@ async function viewFacturas(view){
           <button class="gh" id="ff-cuenta-new" type="button">+ Nueva cuenta</button>
           <span class="muted" id="ff-cuenta-hint" style="align-self:center">${edit?"":"Sugerida automáticamente — se recuerda para la próxima factura de este "+(tipo==="VENTA"?"cliente":"proveedor")+"."}</span>
         </div>
+        ${centrosCC.length?`<div class="row"><label>Centro de costo
+          <select id="ff-cc">${centroOptions(edit?.centro_costo||"")}</select></label></div>`:""}
         ${tipo==="COMPRA"&&!edit?`<div class="row" style="align-items:center">
           <label>Es un caso especial? <select id="ff-subtipo">
             <option value="LOCAL">No — compra local</option>
@@ -2072,6 +2088,7 @@ async function viewFacturas(view){
         timbrado:document.getElementById("ff-timb").value||null,
         condicion:document.getElementById("ff-cond").value,
         cuenta:document.getElementById("ff-cuenta").value||null,
+        ...(document.getElementById("ff-cc")?{centro_costo: document.getElementById("ff-cc").value||null}:{}),
         items, origen: ocr?"OCR":"MANUAL", imagen: ocr?.imagen||null,
         emitir_de: tipo==="VENTA" && !edit,
         subtipo, autoliquidar_iva: subtipo==="SERVICIO_EXTERIOR" &&
@@ -2954,7 +2971,18 @@ async function renderDDJJ(anio){
 
 /* ---------------- Analítica y activos ---------------- */
 async function viewAnalitica(view){
-  const [rc, lib] = await Promise.all([api("/centros/resultado"+qsPer()), api("/activos"+qsPer("a_fecha="+(PER.hasta||"")))]);
+  // año del período elegido arriba; el comparativo acumula hasta el mes de "hasta"
+  const anio = +(PER.anio || (PER.hasta||A.todayISO()).slice(0,4));
+  const hastaMes = PER.hasta && +PER.hasta.slice(0,4)===anio ? +PER.hasta.slice(5,7) : 12;
+  const [rc, lib, cp, rm, centrosTodos] = await Promise.all([
+    api("/centros/resultado"+qsPer()), api("/activos"+qsPer("a_fecha="+(PER.hasta||""))),
+    api(`/centros/comparativo?anio=${anio}&hasta_mes=${hastaMes}`),
+    api(`/centros/mensual?anio=${anio}`), api("/centros?todos=true")]);
+  const centros = centrosTodos.filter(c=>c.activo);
+  const MESES = ["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"];
+  const pct = v=>v===null||v===undefined?'<span class="muted">—</span>':(v>0?"+":"")+v.toFixed(1)+"%";
+  const conPpto = cp.centros.some(c=>c.tiene_presupuesto);
+  const METODO = {LINEAL:"Lineal", SUMA_DIGITOS:"Suma de dígitos", SALDO_DECRECIENTE:"Saldo decreciente"};
   view.innerHTML = `
     <div class="panel"><h2><span>Resultado por centro de costo (${rc.desde} a ${rc.hasta})</span>
       <span class="tools"><button class="act" data-xlsx="resultado-centros">⬇ Excel</button></span></h2>` + tbl(
@@ -2962,23 +2990,82 @@ async function viewAnalitica(view){
        {t:"Ingresos",num:1,f:r=>num(r.ingresos)},{t:"Gastos",num:1,f:r=>num(r.gastos)},
        {t:"Resultado",num:1,f:r=>`<span class="${r.resultado>=0?'ok':'bad'}">${num(r.resultado)}</span>`}],
       rc.centros) + `<p class="num">Total resultado: <b>${fmt(rc.total.resultado)}</b></p></div>
+    <div class="panel"><h2><span>Real vs. presupuesto ${anio} (enero a ${MESES[hastaMes-1].toLowerCase()})</span>
+      <span class="tools"><button class="act" data-xlsx="comparativo-centros">⬇ Excel · Comparativo y mensual</button></span></h2>
+      ${conPpto?"":'<p class="muted">Todavía no hay presupuesto cargado para este año. Cargalo abajo, en «Presupuesto por centro».</p>'}` + tbl(
+      [{t:"Centro",f:r=>escH(r.centro)+(r.alerta?' <span class="badge bad" title="El gasto real superó lo presupuestado">se pasó</span>':'')},
+       {t:"Nombre",k:"nombre"},
+       {t:"Ingresos",num:1,f:r=>num(r.ingresos.real)},{t:"Ppto.",num:1,f:r=>num(r.ingresos.presupuesto)},
+       {t:"Desvío",num:1,f:r=>`<span class="${r.ingresos.desvio>=0?'ok':'bad'}">${pct(r.ingresos.desvio_pct)}</span>`},
+       {t:"Gastos",num:1,f:r=>num(r.gastos.real)},{t:"Ppto.",num:1,f:r=>num(r.gastos.presupuesto)},
+       {t:"Desvío",num:1,f:r=>`<span class="${r.gastos.desvio<=0?'ok':'bad'}">${pct(r.gastos.desvio_pct)}</span>`},
+       {t:"Resultado",num:1,f:r=>`<span class="${r.resultado.real>=0?'ok':'bad'}">${num(r.resultado.real)}</span>`},
+       {t:"Ppto.",num:1,f:r=>num(r.resultado.presupuesto)}],
+      cp.centros) + `</div>
+    <div class="panel"><h2><span>Resultado mensual por centro · ${anio}</span></h2><div style="overflow-x:auto">` + tbl(
+      [{t:"Centro",k:"centro"}].concat(MESES.map((m,i)=>({t:m,num:1,f:r=>num(r.meses[i])})),
+        [{t:"Total",num:1,f:r=>`<b class="${r.total>=0?'ok':'bad'}">${num(r.total)}</b>`}]),
+      rm.centros) + `</div></div>
     <div class="panel"><h2><span>Activos fijos · valor neto ${fmt(lib.total_neto)}</span>
       <span class="tools"><button class="act" data-xlsx="libro-activos">⬇ Excel · Libro de bienes de uso</button></span></h2>` + tbl(
       [{t:"ID",k:"id"},{t:"Nombre",k:"nombre"},{t:"Categoría",k:"categoria"},{t:"Alta",k:"fecha_alta"},
+       {t:"Método",f:r=>METODO[r.metodo]||escH(r.metodo||"")},
        {t:"Estado",k:"estado"},{t:"Origen",num:1,f:r=>num(r.valor_origen)},
        {t:"Dep. acum.",num:1,f:r=>num(r.depreciacion_acumulada)},{t:"Neto",num:1,f:r=>num(r.valor_neto)}],
-      lib.activos) + `</div>`;
+      lib.activos) + `</div>
+    <div class="panel"><h2><span>Centros de costo (${centrosTodos.length})</span></h2>
+      ${centrosTodos.length?tbl([{t:"Código",k:"codigo"},{t:"Nombre",k:"nombre"},
+        {t:"Estado",f:c=>c.activo?'<span class="ok">activo</span>':'<span class="muted">inactivo</span>'},
+        {t:"",f:c=>`<button class="gh" data-cc-act="${escH(c.codigo)}" data-v="${c.activo?0:1}">${c.activo?'desactivar':'activar'}</button>`}],
+        centrosTodos):'<p class="muted">Creá un centro (sucursal, área, obra, proyecto…) para repartir ingresos y gastos. Después elegilo al cargar cada factura.</p>'}</div>`;
 
-  const centros = await api("/centros");
+  view.querySelectorAll("[data-cc-act]").forEach(b=>b.onclick = async ()=>{
+    clrErr();
+    try{ await api(`/centros/${encodeURIComponent(b.dataset.ccAct)}/activo?activo=${b.dataset.v==="1"}`, {method:"POST"}); route(); }
+    catch(e){ showErr(e); }
+  });
+
+  const optsCentro = centros.map(c=>({v:escH(c.codigo),t:escH(c.codigo+" · "+c.nombre)}));
   view.appendChild(miniForm("Nuevo centro de costo", [
     {k:"codigo",label:"Código"}, {k:"nombre",label:"Nombre"},
   ], d=>apiJson("/centros", d)));
+  if(centros.length) view.appendChild(miniForm("Presupuesto por centro (anual, se reparte en 12 meses)", [
+    {k:"centro",label:"Centro",type:"select",options:optsCentro},
+    {k:"anio",label:"Año",type:"number",value:anio},
+    {k:"ingresos",label:"Ingresos del año",type:"number",value:0},
+    {k:"gastos",label:"Gastos del año",type:"number",value:0},
+  ], d=>apiJson("/centros/presupuesto", d, "PUT")));
   view.appendChild(miniForm("Alta de activo fijo", [
     {k:"nombre",label:"Nombre"}, {k:"fecha_alta",label:"Fecha de alta",type:"date"},
     {k:"valor_alta",label:"Valor",type:"number"}, {k:"vida_util_meses",label:"Vida útil (meses)",type:"number"},
+    {k:"metodo",label:"Método",type:"select",options:Object.entries(METODO).map(([v,t])=>({v,t}))},
     {k:"cuenta_activo",label:"Cuenta activo",value:"2170"},
-    {k:"centro_costo",label:"Centro de costo",type:"select",options:[{v:"",t:"—"}].concat(centros.map(c=>({v:c.codigo,t:c.nombre})))},
+    {k:"centro_costo",label:"Centro de costo",type:"select",options:[{v:"",t:"—"}].concat(optsCentro)},
   ], d=>apiJson("/activos", d)));
+
+  // comparar métodos antes de dar de alta: proyección año por año
+  const cmp = el(`<div class="panel"><div class="row"><button class="gh" data-t>+ Comparar métodos de depreciación</button></div>
+    <div style="display:none" id="cmp-box"><h3>Comparar métodos de depreciación</h3>
+      <div class="row"><label>Valor <input id="cmp-v" type="number" step="any" value="10000000"></label>
+        <label>Vida útil (años) <input id="cmp-n" type="number" value="5" min="2" style="width:70px"></label>
+        <label>Valor residual <input id="cmp-r" type="number" step="any" value="0"></label>
+        <button class="act" id="cmp-go" type="button">Ver cuadro</button></div>
+      <div id="cmp-res"></div>
+      <p class="muted" style="margin:6px 0 0">Para el IRE se toma la depreciación lineal según la vida útil fiscal: con un método acelerado, la diferencia aparece en la conciliación fiscal de activos. A confirmar con el contador si la DNIT admite el acelerado.</p></div></div>`);
+  cmp.querySelector("[data-t]").onclick = ()=>{ const b=cmp.querySelector("#cmp-box"); b.style.display = b.style.display==="none"?"block":"none"; };
+  cmp.querySelector("#cmp-go").onclick = async ()=>{
+    clrErr();
+    const v = cmp.querySelector("#cmp-v").value, n = +cmp.querySelector("#cmp-n").value, r = cmp.querySelector("#cmp-r").value||0;
+    try{
+      const qs = m=>`/activos/cuadro?valor_alta=${encodeURIComponent(v)}&vida_util_meses=${n*12}&valor_residual=${encodeURIComponent(r)}&metodo=${m}`;
+      const [li, sd, ds] = await Promise.all([api(qs("LINEAL")), api(qs("SUMA_DIGITOS")), api(qs("SALDO_DECRECIENTE"))]);
+      cmp.querySelector("#cmp-res").innerHTML = tbl([{t:"Año",k:"anio"},
+        {t:"Lineal",num:1,f:x=>num(x.depreciacion)},
+        {t:"Suma de dígitos",num:1,f:(x,i)=>num(sd[x.anio-1].depreciacion)},
+        {t:"Saldo decreciente",num:1,f:(x,i)=>num(ds[x.anio-1].depreciacion)}], li);
+    }catch(e){ showErr(e); }
+  };
+  view.appendChild(cmp);
   view.appendChild(miniForm("Depreciar período", [
     {k:"anio",label:"Año",type:"number",value:new Date().getFullYear()},
     {k:"mes",label:"Mes",type:"number",value:new Date().getMonth()+1},

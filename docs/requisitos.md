@@ -54,7 +54,8 @@ Basado en `sistema contable.docx`. Se distingue entre **imprescindibles** (M —
 
 ## 11. Activos fijos y contabilidad analítica  ✅
 - Centros de costo por línea de asiento; resultado por centro; movimientos sin centro → "SIN ASIGNAR".
-- Bienes de uso: alta, depreciación lineal mensual automática (`depreciar_periodo`), baja con resultado, libro de activos.
+- Bienes de uso: alta, depreciación mensual automática (`depreciar_periodo`) lineal, suma de dígitos o doble saldo decreciente (`metodo`), proyección por método (`cuadro_depreciacion`), baja con resultado, libro de activos. Para el IRE se toma lineal: la diferencia sale en `reconciliacion_fiscal` (DUDOSO: confirmar con contador si la DNIT admite acelerada).
+- Centros de costo: imputación desde la factura (las NC/ND heredan el de su factura), presupuesto mensual o anual por centro, comparativo real vs. presupuesto (`centros.comparativo`) y resultado mes a mes (`centros.resultado_mensual`), exportables a Excel.
 - Pendiente: métodos acelerados (suma de dígitos), revalúo técnico, componentes, activos intangibles/amortización.
 
 ## 7. Informes y cuadros de mando
