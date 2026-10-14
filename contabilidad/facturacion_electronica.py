@@ -40,6 +40,15 @@ class ErrorFE(Exception):
     pass
 
 
+class ErrorConexionSIFEN(ErrorFE):
+    """No hubo respuesta de la SET (sin red, timeout, servidor caído). El DE
+    pudo haber llegado o no: antes de reenviarlo hay que consultarlo."""
+
+
+class DEPendiente(ErrorFE):
+    """El DE quedó firmado y pendiente de envío; se reintenta más tarde."""
+
+
 # --------------------------------------------------------------- emisor
 # Datos del emisor que pide el esquema de SIFEN además de los básicos. Se cargan
 # en la pantalla Factura electrónica; sin ellos se puede generar el DE de
@@ -417,7 +426,7 @@ def emitir(con: sqlite3.Connection, *, items: list[dict], tipo_de: str = "01",
 
 def emitir_desde_documento(con: sqlite3.Connection, cartera_documento_id: int, *,
                            items: list[dict] | None = None, tipo_de: str = "01",
-                           usuario: str = "sistema") -> int:
+                           usuario: str = "sistema", commit: bool = True) -> int:
     d = con.execute(
         "SELECT dd.*, t.nombre AS tercero_nombre, t.nif AS tercero_nif "
         "FROM documento dd JOIN tercero t ON t.id = dd.tercero_id WHERE dd.id = ?",
@@ -436,7 +445,7 @@ def emitir_desde_documento(con: sqlite3.Connection, cartera_documento_id: int, *
     return emitir(con, items=items, tipo_de=tipo_de, fecha_emision=d["fecha"],
                   ruc_receptor=d["tercero_nif"], nombre_receptor=d["tercero_nombre"],
                   cartera_documento_id=cartera_documento_id,
-                  plazo_dias=plazo if plazo > 0 else None, usuario=usuario)
+                  plazo_dias=plazo if plazo > 0 else None, usuario=usuario, commit=commit)
 
 
 # --------------------------------------------------------------- transmisión
@@ -457,6 +466,10 @@ class TransmisorSimulado(Transmisor):
         return {"estado": "APROBADO", "protocolo": None,
                 "mensaje": "Evento registrado localmente (sin envío real a la SET)"}
 
+    def consultar(self, cdc: str) -> dict:
+        return {"encontrado": False, "codigo": None,
+                "mensaje": "Modo simulado: no hay a quién consultar"}
+
 
 # WSDL de los web services de SIFEN (síncronos).
 SIFEN_WS = {
@@ -467,6 +480,15 @@ SIFEN_WS_EVENTOS = {
     "test": "https://sifen-test.set.gov.py/de/ws/eventos/evento.wsdl",
     "produccion": "https://sifen.set.gov.py/de/ws/eventos/evento.wsdl",
 }
+SIFEN_WS_CONSULTA = {
+    "test": "https://sifen-test.set.gov.py/de/ws/consultas/consulta.wsdl",
+    "produccion": "https://sifen.set.gov.py/de/ws/consultas/consulta.wsdl",
+}
+# Respuestas de la consulta de DE por CDC (siConsDE)
+CONS_ENCONTRADO = "0422"
+CONS_NO_EXISTE = "0420"
+# Rechazo del envío porque la SET ya tiene un DE con ese CDC
+RES_CDC_DUPLICADO = "1001"
 
 
 DS_NS = "http://www.w3.org/2000/09/xmldsig#"
@@ -642,11 +664,13 @@ class TransmisorSIFEN(Transmisor):
                 return r.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as ex:
             cuerpo = ex.read().decode("utf-8", "replace")
-            if "dEstRes" in cuerpo:   # SIFEN a veces responde el rechazo con HTTP 400/500
+            if "dEstRes" in cuerpo or "dCodRes" in cuerpo:   # SIFEN a veces responde con HTTP 400/500
                 return cuerpo
+            if ex.code >= 500:      # servidor caído o saturado: no se sabe si lo procesó
+                raise ErrorConexionSIFEN(f"SIFEN respondió HTTP {ex.code}: {cuerpo[:300]}") from ex
             raise ErrorFE(f"SIFEN respondió HTTP {ex.code}: {cuerpo[:300]}") from ex
         except (urllib.error.URLError, OSError) as ex:
-            raise ErrorFE(f"No se pudo conectar con SIFEN ({url or self.wsdl}): {ex}") from ex
+            raise ErrorConexionSIFEN(f"No se pudo conectar con SIFEN ({url or self.wsdl}): {ex}") from ex
         finally:
             for a in archivos:
                 os.unlink(a)
@@ -685,6 +709,33 @@ class TransmisorSIFEN(Transmisor):
                  '</soap:Body></soap:Envelope>')
         return self.interpretar(self._post(sobre, SIFEN_WS_EVENTOS[self.ambiente]))
 
+    def consultar(self, cdc: str) -> dict:
+        """Pregunta a la SET si tiene el DE con ese CDC (`siConsDE`).
+
+        Formato tomado de la librería de referencia facturacionelectronicapy-setapi
+        (no se pudo probar contra la SET desde el entorno de desarrollo): la
+        respuesta trae `dCodRes` 0422 si lo encontró (con el DE y su protocolo
+        en `xContenDE`) o 0420 si no existe o fue rechazado."""
+        if not self.certificado:
+            raise ErrorFE("Para consultar a SIFEN falta el certificado digital del emisor.")
+        sobre = ('<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope">'
+                 '<soap:Header/><soap:Body>'
+                 f'<rEnviConsDeRequest xmlns="{SIFEN_NS}"><dId>1</dId>'
+                 f'<dCDC>{html.escape(cdc)}</dCDC></rEnviConsDeRequest>'
+                 '</soap:Body></soap:Envelope>')
+        resp = self._post(sobre, SIFEN_WS_CONSULTA[self.ambiente])
+
+        def campo(nombre, texto):
+            m = re.search(rf"<(?:\w+:)?{nombre}>([^<]*)</(?:\w+:)?{nombre}>", texto)
+            return html.unescape(m.group(1).strip()) if m else None
+        codigo = campo("dCodRes", resp)
+        if codigo is None:
+            raise ErrorFE(f"Respuesta inesperada de SIFEN a la consulta: {resp[:300]}")
+        contenido = html.unescape(campo("xContenDE", resp) or "")
+        return {"encontrado": codigo == CONS_ENCONTRADO, "codigo": codigo,
+                "mensaje": campo("dMsgRes", resp),
+                "protocolo": campo("dProtAut", contenido) if contenido else None}
+
 
 def transmisor_por_defecto(con: sqlite3.Connection) -> Transmisor:
     """SIFEN real si hay certificado cargado; si no, el simulado de siempre."""
@@ -695,33 +746,143 @@ def transmisor_por_defecto(con: sqlite3.Connection) -> Transmisor:
                            certificado=certificado)
 
 
+def _guardar_resultado(con, de_id, estado, resp, usuario, accion="transmitir"):
+    import json
+    con.execute("UPDATE documento_electronico SET estado = ?, respuesta = ? WHERE id = ?",
+                (estado, json.dumps(resp, ensure_ascii=False), de_id))
+    auditar(con, accion, "documento_electronico", de_id, estado, usuario)
+
+
+def _respuesta(de) -> dict:
+    import json
+    try:
+        r = json.loads(de["respuesta"] or "{}")
+        return r if isinstance(r, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _aprobado_por_consulta(cons: dict) -> dict:
+    return {"estado": "APROBADO", "protocolo": cons.get("protocolo"),
+            "codigo": cons.get("codigo"),
+            "mensaje": "Aprobado (la SET ya lo tenía; confirmado por consulta del CDC)"}
+
+
 def transmitir(con: sqlite3.Connection, de_id: int, transmisor: Transmisor | None = None,
                usuario: str = "sistema", commit: bool = True) -> dict:
+    """Firma (si hace falta) y envía el DE a la SET.
+
+    Si la SET no contesta, el DE queda FIRMADO y marcado pendiente (con la
+    misma firma) y se lanza DEPendiente: no se pierde nada y se reintenta con
+    reintentar_pendientes(). Antes de reenviar un DE que ya se intentó, se
+    consulta su CDC: si el primer envío había llegado, la SET lo tiene
+    aprobado y reenviarlo daría "CDC duplicado"."""
     de = con.execute("SELECT * FROM documento_electronico WHERE id = ?", (de_id,)).fetchone()
     if de is None:
         raise ErrorFE(f"DE {de_id} no existe")
     if de["estado"] not in ("GENERADO", "FIRMADO", "RECHAZADO"):
         raise ErrorFE(f"El DE está en estado {de['estado']}, no se puede transmitir")
     transmisor = transmisor or transmisor_por_defecto(con)
+    real = isinstance(transmisor, TransmisorSIFEN)
+    previo = _respuesta(de)
     try:
-        if isinstance(transmisor, TransmisorSIFEN) and transmisor.certificado \
-                and not digest_de(de["xml"]):
+        if real and previo.get("pendiente"):
+            cons = transmisor.consultar(de["cdc"])
+            if cons["encontrado"]:
+                resp = _aprobado_por_consulta(cons)
+                _guardar_resultado(con, de_id, "APROBADO", resp, usuario)
+                if commit:
+                    con.commit()
+                return {"de_id": de_id, "estado": "APROBADO", "respuesta": resp}
+        if real and transmisor.certificado and not digest_de(de["xml"]):
             firmar(con, de_id, transmisor.certificado, usuario=usuario, commit=False)
             de = con.execute("SELECT * FROM documento_electronico WHERE id = ?",
                              (de_id,)).fetchone()
         resp = transmisor.enviar(de)
+        if real and resp.get("estado") != "APROBADO" and (
+                resp.get("codigo") == RES_CDC_DUPLICADO
+                or "duplicad" in (resp.get("mensaje") or "").lower()):
+            cons = transmisor.consultar(de["cdc"])
+            if cons["encontrado"]:
+                resp = _aprobado_por_consulta(cons)
+    except ErrorConexionSIFEN as ex:
+        # la firma se conserva: si el envío llegó, la SET tiene ESTA firma
+        pend = {"pendiente": True, "error": str(ex),
+                "intentos": int(previo.get("intentos") or 0) + 1,
+                "primer_intento": previo.get("primer_intento")
+                or datetime.now().isoformat(timespec="seconds"),
+                "ultimo_intento": datetime.now().isoformat(timespec="seconds")}
+        estado = "FIRMADO" if digest_de(de["xml"]) else de["estado"]
+        _guardar_resultado(con, de_id, estado, pend, usuario, "transmitir_pendiente")
+        if commit:
+            con.commit()
+        raise DEPendiente("La SET no respondió: el DE quedó firmado y pendiente de envío. "
+                          "Se reintenta solo (o con «Reenviar pendientes»).") from ex
     except Exception:
         if commit:
             con.rollback()
         raise
     estado = "APROBADO" if resp.get("estado") == "APROBADO" else "RECHAZADO"
-    import json
-    con.execute("UPDATE documento_electronico SET estado = ?, respuesta = ? WHERE id = ?",
-                (estado, json.dumps(resp, ensure_ascii=False), de_id))
-    auditar(con, "transmitir", "documento_electronico", de_id, estado, usuario)
+    _guardar_resultado(con, de_id, estado, resp, usuario)
     if commit:
         con.commit()
     return {"de_id": de_id, "estado": estado, "respuesta": resp}
+
+
+def pendientes(con: sqlite3.Connection) -> list[dict]:
+    """DE que no se pudieron enviar porque la SET no respondió."""
+    out = []
+    for de in con.execute(
+            "SELECT * FROM documento_electronico WHERE estado IN ('GENERADO','FIRMADO') "
+            "ORDER BY id"):
+        r = _respuesta(de)
+        if r.get("pendiente"):
+            out.append({"id": de["id"], "cdc": de["cdc"], "numero": de["numero"],
+                        "total": de["total"], "intentos": r.get("intentos"),
+                        "primer_intento": r.get("primer_intento"),
+                        "ultimo_intento": r.get("ultimo_intento"), "error": r.get("error")})
+    return out
+
+
+def reintentar_pendientes(con: sqlite3.Connection, transmisor: Transmisor | None = None,
+                          usuario: str = "sistema") -> dict:
+    """Vuelve a mandar los DE pendientes, cada uno por separado: un error
+    puntual no frena a los demás. La SET exige transmitir dentro de las 72 h
+    de la firma; pasado ese plazo puede rechazarlo por extemporáneo."""
+    transmisor = transmisor or transmisor_por_defecto(con)
+    res = {"aprobados": 0, "rechazados": 0, "siguen_pendientes": 0, "errores": [], "detalle": []}
+    if not isinstance(transmisor, TransmisorSIFEN):
+        # sin certificado no hay envío real: el simulado los "aprobaría" sin
+        # que la SET los haya recibido
+        res["motivo"] = "Sin certificado cargado: no se reintenta"
+        return res
+    for p in pendientes(con):
+        try:
+            r = transmitir(con, p["id"], transmisor, usuario=usuario)
+            clave = "aprobados" if r["estado"] == "APROBADO" else "rechazados"
+            res[clave] += 1
+            res["detalle"].append({"id": p["id"], "estado": r["estado"]})
+        except DEPendiente:
+            res["siguen_pendientes"] += 1
+            res["detalle"].append({"id": p["id"], "estado": "PENDIENTE"})
+        except ErrorFE as ex:
+            res["errores"].append({"id": p["id"], "error": str(ex)})
+    return res
+
+
+def consultar(con: sqlite3.Connection, de_id: int, transmisor: Transmisor | None = None,
+              usuario: str = "sistema") -> dict:
+    """Consulta el CDC en la SET y, si está aprobado allá, lo marca aprobado acá."""
+    de = con.execute("SELECT * FROM documento_electronico WHERE id = ?", (de_id,)).fetchone()
+    if de is None:
+        raise ErrorFE(f"DE {de_id} no existe")
+    transmisor = transmisor or transmisor_por_defecto(con)
+    cons = transmisor.consultar(de["cdc"])
+    if cons["encontrado"] and de["estado"] in ("GENERADO", "FIRMADO", "RECHAZADO"):
+        _guardar_resultado(con, de_id, "APROBADO", _aprobado_por_consulta(cons), usuario,
+                           "consultar")
+        con.commit()
+    return {"de_id": de_id, **cons}
 
 
 def _registrar_evento(con, tabla_id, accion, detalle, resp, usuario):

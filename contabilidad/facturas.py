@@ -402,11 +402,18 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
             de_items = [{"descripcion": it.descripcion, "cantidad": it.cantidad,
                          "precio_unitario": it.precio_unitario, "iva": it.iva_tasa}
                         for it in items]
-            de_id = fe.emitir_desde_documento(con, doc_id, items=de_items, usuario=usuario)
-            fe.transmitir(con, de_id, usuario=usuario)
+            # el DE se genera en la MISMA transacción que la factura (antes
+            # emitir comiteaba por dentro y, si después SIFEN no respondía, la
+            # factura quedaba grabada sin su DE y el usuario veía un error)
+            de_id = fe.emitir_desde_documento(con, doc_id, items=de_items, usuario=usuario,
+                                              commit=False)
             con.execute("UPDATE factura SET de_id = ? WHERE id = ?", (de_id, factura_id))
 
         auditar(con, "registrar", "factura", factura_id, f"{tipo} {numero} {tot['total']}", usuario)
+        if emitir_de and tipo == "VENTA" and not commit:
+            # dentro de la transacción de quien llama (editar): si la SET no
+            # responde, el DE queda pendiente y la operación sigue
+            _transmitir_sin_frenar(con, de_id, usuario, commit=False)
         if commit:
             con.commit()
     except (asientos.ErrorAsiento, cartera.ErrorCartera, ErrorInventario) as e:
@@ -417,7 +424,30 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
         if commit:
             con.rollback()
         raise
+    if emitir_de and tipo == "VENTA" and commit:
+        # la venta ya está grabada: el envío a la SET va después, fuera de la
+        # transacción (no se tiene la base trabada mientras se espera a SIFEN)
+        _transmitir_sin_frenar(con, de_id, usuario, commit=True)
     return factura_id
+
+
+def _transmitir_sin_frenar(con, de_id: int, usuario: str, *, commit: bool) -> None:
+    """Envía el DE; si la SET no responde queda pendiente (fe.DEPendiente) y
+    se reintenta luego. Un rechazo queda registrado en el DE.
+
+    Ya comiteada la factura (commit=True), cualquier otro error del envío
+    tampoco se propaga: la venta está grabada y devolver un error haría que
+    el usuario la vuelva a cargar. Queda en la auditoría y el DE sigue para
+    transmitir a mano desde Factura electrónica."""
+    try:
+        fe.transmitir(con, de_id, usuario=usuario, commit=commit)
+    except fe.DEPendiente:
+        pass
+    except fe.ErrorFE as ex:
+        if not commit:
+            raise
+        auditar(con, "transmitir_error", "documento_electronico", de_id, str(ex)[:500], usuario)
+        con.commit()
 
 
 def obtener(con: sqlite3.Connection, factura_id: int) -> dict:

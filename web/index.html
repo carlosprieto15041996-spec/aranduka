@@ -2509,8 +2509,9 @@ async function viewNomina(view){
 
 /* ---------------- Factura electrónica ---------------- */
 async function viewFE(view){
-  const [des, par, cert] = await Promise.all([api("/facturacion-electronica"), api("/parametros"),
-    api("/facturacion-electronica/certificado").catch(()=>({cargado:false}))]);
+  const [des, par, cert, pend] = await Promise.all([api("/facturacion-electronica"), api("/parametros"),
+    api("/facturacion-electronica/certificado").catch(()=>({cargado:false})),
+    api("/facturacion-electronica/pendientes").catch(()=>[])]);
   const esc = s=>String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;");
   const DEPARTAMENTOS_SIFEN = [["1","Capital"],["2","Concepción"],["3","San Pedro"],["4","Cordillera"],
     ["5","Guairá"],["6","Caaguazú"],["7","Caazapá"],["8","Itapúa"],["9","Misiones"],["10","Paraguarí"],
@@ -2534,6 +2535,12 @@ async function viewFE(view){
         ? "Al transmitir, cada DE se firma con el certificado y se envía al web service de SIFEN del ambiente elegido."
         : "Con lo cargado ya se genera el DE (XML + CDC de 44 dígitos + QR y KuDE imprimible). Para firmar y enviar a SIFEN, el administrador del servidor carga el certificado (.p12) en ARANDUKA_FE_CERT_P12 y su contraseña en ARANDUKA_FE_CERT_PASS; mientras tanto, la transmisión es simulada."}</p>
     </div>
+    ${pend.length?`<div class="panel" style="border-left:4px solid var(--warn,#d97706)"><h2><span>⚠ ${pend.length} documento${pend.length>1?"s":""} sin enviar a la SET</span>
+      <span class="tools"><button class="act" id="fe-reintentar">Reenviar pendientes</button></span></h2>
+      <p class="muted" style="margin:0 0 8px">La SET no respondió cuando se intentó enviarlos. Quedaron firmados y se reenvían solos cada 6 horas; antes de reenviar se le pregunta a la SET si ya los tenía, para no duplicarlos. La SET da 72 horas desde la firma.</p>` + tbl(
+      [{t:"Nº",k:"numero"},{t:"Total",num:1,f:r=>num(r.total)},{t:"Intentos",k:"intentos"},
+       {t:"Primer intento",k:"primer_intento"},{t:"Último error",f:r=>`<span class="muted" style="font-size:12px">${esc((r.error||"").slice(0,120))}</span>`}], pend) +
+      `<p id="fe-reint-res" class="muted"></p></div>`:""}
     <div class="panel"><h2>Datos del emisor</h2>
       <div class="fe-form">
         ${inp("fe_razon_social","Razón social")}
@@ -2579,9 +2586,28 @@ async function viewFE(view){
      {t:"Total",num:1,f:r=>num(r.total)},{t:"CDC",f:r=>`<code style="font-size:11px">${r.cdc}</code>`},
      {t:"",f:r=>`<a href="#" onclick="abrirConToken('/facturacion-electronica/${r.id}/kude');return false">KuDE</a> ·
         <a href="#" onclick="abrirConToken('/facturacion-electronica/${r.id}/xml','application/xml');return false">XML</a>${
-        r.estado==='APROBADO'?` · <a href="#" data-cancelar="${r.id}">Cancelar</a>`:""}`}], des)
+        r.estado==='APROBADO'?` · <a href="#" data-cancelar="${r.id}">Cancelar</a>`:""}${
+        cert.cargado && ['FIRMADO','RECHAZADO'].includes(r.estado)?` · <a href="#" data-consultar="${r.id}" title="Preguntar a la SET si ya tiene este documento">Consultar en la SET</a>`:""}`}], des)
     : '<p class="muted">Sin documentos electrónicos. Se generan al facturar una venta o desde una integración.</p>') + "</div>";
 
+  const btnR = view.querySelector("#fe-reintentar");
+  if(btnR) btnR.onclick = async ()=>{
+    clrErr(); btnR.disabled = true; btnR.textContent = "Reenviando…";
+    try{
+      const r = await api("/facturacion-electronica/reintentar", {method:"POST"});
+      view.querySelector("#fe-reint-res").textContent = r.motivo ||
+        `Aprobados: ${r.aprobados} · rechazados: ${r.rechazados} · siguen pendientes: ${r.siguen_pendientes}`;
+      setTimeout(()=>viewFE(view), 1500);
+    }catch(err){ showErr(err); btnR.disabled = false; btnR.textContent = "Reenviar pendientes"; }
+  };
+  view.querySelectorAll("[data-consultar]").forEach(a=>a.onclick = async (e)=>{
+    e.preventDefault(); clrErr();
+    try{
+      const r = await api(`/facturacion-electronica/${a.dataset.consultar}/consultar`, {method:"POST"});
+      a.textContent = r.encontrado ? "✓ La SET lo tiene" : "La SET no lo tiene";
+      if(r.encontrado) setTimeout(()=>viewFE(view), 1200);
+    }catch(err){ showErr(err); }
+  });
   view.querySelectorAll("[data-cancelar]").forEach(a=>a.onclick = async (e)=>{
     e.preventDefault();
     const motivo = prompt("Motivo de la cancelación (se envía a la SET, 5 a 500 caracteres):");

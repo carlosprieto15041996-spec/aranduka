@@ -149,6 +149,25 @@ Ninguna contraseña de usuario del sistema (login del estudio) vive en un
 secret — esas están hasheadas (PBKDF2) en la base, se resetean con
 `seguridad.cambiar_clave` / `PUT /usuarios/{id}/clave`.
 
+## Facturas electrónicas "sin enviar a la SET"
+
+**Qué es:** al facturar, la SET no respondió (sin red, timeout, SIFEN caído). La
+venta se grabó igual y el DE quedó FIRMADO y marcado pendiente, con su firma.
+
+**Qué pasa solo:** `.github/workflows/sifen.yml` llama cada 6 h a `POST /cron/sifen`,
+que reintenta los pendientes de todas las empresas. Antes de reenviar uno se
+consulta su CDC en la SET (`siConsDE`): si el primer envío había llegado, se lo
+marca APROBADO sin reenviarlo (reenviarlo daría "CDC duplicado").
+
+**A mano:** pantalla Factura electrónica → «Reenviar pendientes», o «Consultar en
+la SET» en un DE firmado o rechazado.
+
+**Ojo:** la SET da 72 h desde la firma para transmitir. Si un DE sigue pendiente
+más de eso, revisar la conexión con SIFEN (certificado vencido, ambiente
+test/producción equivocado) y, si la SET lo rechaza por extemporáneo, inutilizar
+ese número. Sin certificado cargado no se reintenta nada (el modo simulado los
+"aprobaría" sin que la SET los tenga).
+
 ## Decisiones pendientes del dueño del sistema
 
 Estas cuatro cosas no las puede resolver un cambio de código — son cuentas o

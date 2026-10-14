@@ -199,8 +199,11 @@ def _registrar_cuerpo(con, aid, clase, tipo, tercero_id, numero, timbrado, fecha
                           cartera_documento_id=doc_id, motivo=motivo,
                           cdc_asociado=cdc_fac["cdc"] if cdc_fac else None,
                           usuario=usuario, commit=False)
-        fe.transmitir(con, de_id, usuario=usuario, commit=False)
         con.execute("UPDATE nota SET de_id = ? WHERE id = ?", (de_id, nota_id))
+        try:
+            fe.transmitir(con, de_id, usuario=usuario, commit=False)
+        except fe.DEPendiente:
+            pass        # la SET no respondió: la nota sigue y el DE queda pendiente
 
     auditar(con, "registrar", "nota", nota_id, f"{clase} {tipo} {numero} {tot['total']}", usuario)
     return nota_id

@@ -5,6 +5,7 @@ Docs:      http://127.0.0.1:8000/docs
 """
 from __future__ import annotations
 
+import hmac
 import os
 import re
 from pathlib import Path
@@ -115,7 +116,7 @@ def LimiteIP(bucket: str, maximo: int, ventana_seg: float):
 
 _ABIERTAS = ("/ui", "/docs", "/openapi.json", "/redoc", "/auth/login", "/",
              "/favicon.ico", "/config/publico", "/version", "/salud",
-             "/auth/necesita-setup", "/auth/setup", "/cron/avisos")
+             "/auth/necesita-setup", "/auth/setup", "/cron/avisos", "/cron/sifen")
 
 
 _SIN_DB = ("/ui", "/version", "/docs", "/openapi.json", "/redoc", "/favicon.ico")
@@ -133,7 +134,14 @@ def _slug_valido(con, slug: str) -> bool:
             _SLUGS_CACHE["t"] = _t.monotonic()
         except Exception:
             return empresas_mod.existe(con, slug)
-    return slug in _SLUGS_CACHE["set"]
+    if slug in _SLUGS_CACHE["set"]:
+        return True
+    # no está en la caché: puede ser una empresa recién creada (la caché dura
+    # 30 s y antes la empresa nueva daba "Elegí una empresa" hasta que vencía)
+    if con.execute("SELECT 1 FROM empresa WHERE slug = ? AND activa = 1", (slug,)).fetchone():
+        _SLUGS_CACHE["t"] = 0.0
+        return True
+    return False
 
 
 @app.middleware("http")
@@ -1428,6 +1436,36 @@ def estudio_avisos_enviar(forzar: bool = True):
         con.close()
 
 
+@app.post("/cron/sifen")
+def cron_sifen(x_cron_token: str = Header("")):
+    """Reintenta, en cada empresa, los DE que quedaron pendientes porque la SET
+    no respondió (la SET da 72 h desde la firma para transmitir)."""
+    esperado = os.environ.get("ARANDUKA_CRON_TOKEN", "")
+    if not esperado or not hmac.compare_digest(x_cron_token, esperado):
+        raise HTTPException(401, "token de cron inválido")
+    control = db_control()
+    try:
+        slugs = [r["slug"] for r in control.execute("SELECT slug FROM empresa WHERE activa = 1")]
+    finally:
+        control.close()
+    resultado = {}
+    for slug in slugs:
+        try:
+            con = conectar_empresa(slug)
+            inicializar(con)
+        except Exception as e:      # base de una empresa caída: seguir con las demás
+            resultado[slug] = {"error": str(e)[:200]}
+            continue
+        try:
+            if fe.pendientes(con):
+                resultado[slug] = fe.reintentar_pendientes(con, usuario="cron")
+        except Exception as e:
+            resultado[slug] = {"error": str(e)[:200]}
+        finally:
+            con.close()
+    return {"empresas": resultado}
+
+
 @app.post("/cron/avisos")
 def cron_avisos(x_cron_token: str = Header("")):
     esperado = os.environ.get("ARANDUKA_CRON_TOKEN", "")
@@ -2474,7 +2512,10 @@ def emitir_de(data: EmitirDEIn):
         else:
             raise HTTPException(400, "Indique cartera_documento_id o items")
         if data.transmitir:
-            fe.transmitir(con, de_id)
+            try:
+                fe.transmitir(con, de_id)
+            except fe.DEPendiente:
+                pass        # queda pendiente; el KuDE lo muestra así
         return fe.kude(con, de_id)
     except ErrorFE as e:
         raise HTTPException(400, str(e))
@@ -2492,6 +2533,37 @@ def certificado_fe():
         except ErrorFE as e:
             r["faltan_emisor"] = [str(e)]
         return r
+    finally:
+        con.close()
+
+
+@app.get("/facturacion-electronica/pendientes", dependencies=[Perm("lectura")])
+def de_pendientes():
+    con = db()
+    try:
+        return fe.pendientes(con)
+    finally:
+        con.close()
+
+
+@app.post("/facturacion-electronica/reintentar", dependencies=[Perm("de.transmitir")])
+def de_reintentar():
+    con = db()
+    try:
+        return fe.reintentar_pendientes(con, usuario=USUARIO_ACTUAL.get() or "sistema")
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/facturacion-electronica/{de_id}/consultar", dependencies=[Perm("de.transmitir")])
+def de_consultar(de_id: int):
+    con = db()
+    try:
+        return fe.consultar(con, de_id, usuario=USUARIO_ACTUAL.get() or "sistema")
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
     finally:
         con.close()
 
@@ -2546,6 +2618,8 @@ def transmitir_de(de_id: int):
     con = db()
     try:
         return fe.transmitir(con, de_id)
+    except fe.DEPendiente as e:
+        return {"de_id": de_id, "estado": "PENDIENTE", "mensaje": str(e)}
     except ErrorFE as e:
         raise HTTPException(400, str(e))
     finally:

@@ -1,0 +1,22 @@
+name: Reenvío de facturas electrónicas a SIFEN
+
+# Reenvía los documentos electrónicos que quedaron pendientes porque la SET no
+# respondió. La SET da 72 h desde la firma para transmitir: cada 6 horas deja
+# varios intentos dentro del plazo. Requiere lo mismo que avisos.yml:
+#   - Variable  ARANDUKA_URL
+#   - Secret    ARANDUKA_CRON_TOKEN
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch: {}
+
+jobs:
+  reenviar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: POST /cron/sifen
+        run: |
+          curl -sS --fail-with-body -m 300 -X POST \
+            -H "X-Cron-Token: ${{ secrets.ARANDUKA_CRON_TOKEN }}" \
+            "${{ vars.ARANDUKA_URL || 'https://aranduka-app.onrender.com' }}/cron/sifen" \
+          | tee /dev/stderr
