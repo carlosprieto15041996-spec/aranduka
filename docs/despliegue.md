@@ -146,7 +146,7 @@ aranduka init                       # crea el esquema vacío en PostgreSQL
 
 Ver **`docs/entrega.md`**: cómo hospedarlo una vez, que el cliente entre por el
 navegador y que cada `git push` se publique solo. La interfaz avisa de la versión
-nueva (endpoint `/version`, archivo `VERSION`). Blueprint de Render en `render.yaml`. Migrar la DB a Neon (gratis permanente): `docs/neon.md`.
+nueva (endpoint `/version`, archivo `VERSION`). Blueprint de Render en `render.yaml`. Migrar la DB a Neon (gratis permanente): `docs/neon.md`. Alternativa gratis que no se duerme: `docs/northflank.md`.
 
 ## 8. Pendiente para producción real
 
