@@ -181,7 +181,17 @@ class ExtractorTesseract(Extractor):
             except Exception:
                 return ""
             return "\n".join(self._ocr(p) for p in paginas)
-        return self._ocr(Image.open(ruta))
+        img = _abrir_imagen(ruta) or Image.open(ruta)
+        txt = self._ocr(img)
+        if parsear_texto(txt).get("confianza", 0) >= 0.6:
+            return txt
+        # foto con sombras/arrugas: Tesseract lee mucho mejor la versión "escaneada"
+        try:
+            otro = self._ocr(_mejorar(img))
+        except Exception:  # noqa: BLE001
+            return txt
+        return otro if parsear_texto(otro).get("confianza", 0) > \
+            parsear_texto(txt).get("confianza", 0) else txt
 
 
 _MEDIA = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
@@ -248,19 +258,12 @@ si en la imagen hay una tabla de renglones.
 def _vision_campos(ruta: str, insistir_items: bool = False) -> dict:
     import anthropic
 
-    ext = os.path.splitext(ruta)[1].lower()
-    media = _MEDIA.get(ext)
-    with open(ruta, "rb") as fh:
-        datos = fh.read()
-    if media is None:  # formato raro -> convertir a PNG
-        try:
-            import io
-            from PIL import Image
-            buf = io.BytesIO()
-            Image.open(ruta).convert("RGB").save(buf, format="PNG")
-            datos, media = buf.getvalue(), "image/png"
-        except Exception as e:
-            raise ErrorOCR(f"Formato no soportado por el modelo de visión: {ext}") from e
+    # Misma preparación que Gemini: el modelo NO lee la orientación EXIF (una foto
+    # de celular "de costado" le llega de costado) y una foto de 12 MP pasa el
+    # límite de tamaño por imagen de la API.
+    datos, media = _bytes_y_media(ruta)
+    if media not in _MEDIA.values():
+        raise ErrorOCR(f"Formato no soportado por el modelo de visión: {os.path.splitext(ruta)[1]}")
     b64 = base64.standard_b64encode(datos).decode()
     tipo_bloque = "document" if media == "application/pdf" else "image"
     bloque = {"type": tipo_bloque,
@@ -283,6 +286,23 @@ def _vision_campos(ruta: str, insistir_items: bool = False) -> dict:
     return _normalizar_vision(json.loads(m.group(0)))
 
 
+# Lado mayor con el que se manda la foto: es el máximo que leen los modelos de
+# visión actuales (más grande lo achican igual y solo suma peso a la subida).
+_LADO_MAX = 2576
+
+
+def _abrir_imagen(ruta: str):
+    """La foto derecha (orientación EXIF aplicada) y en RGB, o None si no es imagen."""
+    if ruta.lower().endswith(".pdf"):
+        return None
+    try:
+        from PIL import Image, ImageOps
+        img = Image.open(ruta)
+        return ImageOps.exif_transpose(img).convert("RGB")
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _bytes_y_media(ruta: str) -> tuple[bytes, str]:
     ext = os.path.splitext(ruta)[1].lower()
     with open(ruta, "rb") as fh:
@@ -291,23 +311,87 @@ def _bytes_y_media(ruta: str) -> tuple[bytes, str]:
         return datos, "application/pdf"
     # La imagen pasa por PIL solo para lo indispensable: corregir la orientación
     # EXIF (fotos de celular de costado) y achicar las gigantes. NO se toca el
-    # contraste ni la nitidez: realzar de más hace que el modelo confunda los
-    # separadores de miles con decimales (leía "20.811.600" como "20811,6").
-    try:
-        import io
-        from PIL import Image, ImageOps
-        img = Image.open(io.BytesIO(datos))
-        img = ImageOps.exif_transpose(img).convert("RGB")
-        if max(img.size) > 2600:
-            img.thumbnail((2600, 2600), Image.LANCZOS)
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        return buf.getvalue(), "image/png"
-    except Exception:
+    # contraste ni la nitidez en la primera lectura: realzar de más hace que el
+    # modelo confunda los separadores de miles con decimales (leía "20.811.600"
+    # como "20811,6"). El realce queda para el reintento (ver _mejorar).
+    img = _abrir_imagen(ruta)
+    if img is None:
         return datos, _MEDIA.get(ext) or "image/jpeg"
+    import io
+    from PIL import Image
+    if max(img.size) > _LADO_MAX:
+        img.thumbnail((_LADO_MAX, _LADO_MAX), Image.LANCZOS)
+    buf = io.BytesIO()
+    # JPEG de alta calidad: un PNG de una foto de 12 MP pesa 8-10 MB y pasa el
+    # límite por imagen; con q=92 queda en 1-2 MB sin artefactos sobre el texto.
+    img.save(buf, format="JPEG", quality=92)
+    return buf.getvalue(), "image/jpeg"
 
 
-def _gemini_campos(ruta: str, insistir_items: bool = False) -> dict:
+# Umbrales calibrados con fotos de prueba (nítida ~0.45, desenfoque leve ~0.53,
+# movida/fuera de foco >= 0.7). Ver calidad_imagen.
+_BORROSA = 0.68
+_OSCURA = 90
+_LADO_MIN = 900
+
+
+def calidad_imagen(img) -> list[str]:
+    """Avisos sobre la foto: movida/fuera de foco, oscura o de baja resolución.
+
+    Borrosa = casi no pierde bordes al desenfocarla un poco más (una foto nítida
+    pierde mucho). Se mide sobre la imagen sin ruido (filtro de mediana) para que
+    el grano del celular no pase por nitidez.
+    """
+    if img is None:
+        return []
+    from PIL import ImageFilter, ImageStat
+    avisos = []
+    g = img.convert("L")
+    g.thumbnail((1400, 1400))
+    g = g.filter(ImageFilter.MedianFilter(3))
+    bordes = ImageStat.Stat(g.filter(ImageFilter.FIND_EDGES)).stddev[0]
+    rebordes = ImageStat.Stat(
+        g.filter(ImageFilter.GaussianBlur(1.5)).filter(ImageFilter.FIND_EDGES)).stddev[0]
+    if bordes > 0 and rebordes / bordes >= _BORROSA:
+        avisos.append("La foto está movida o fuera de foco: si algún dato no coincide "
+                      "con el papel, sacá otra apoyando el celular y con más luz.")
+    if ImageStat.Stat(g).mean[0] < _OSCURA:
+        avisos.append("La foto está muy oscura: si algún dato no coincide, sacá otra con más luz.")
+    if max(img.size) < _LADO_MIN:
+        avisos.append("La foto es de baja resolución: acercá más el celular a la factura.")
+    return avisos
+
+
+def _mejorar(img):
+    """Versión 'escaneada' de la foto para el reintento: saca sombras, arrugas y
+    manchas grandes (restando el fondo), y oscurece el texto.
+
+    Se calcula el fondo de cada zona (el papel, con su sombra) con un desenfoque
+    grande y se le resta la foto: queda solo lo que es más oscuro que el papel
+    alrededor, o sea, la tinta.
+    """
+    from PIL import ImageChops, ImageFilter, ImageOps
+    g = img.convert("L").filter(ImageFilter.MedianFilter(3))
+    radio = max(8, max(g.size) // 40)
+    fondo = g.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(radio))
+    plano = ImageOps.invert(ImageChops.subtract(fondo, g))
+    plano = ImageOps.autocontrast(plano, cutoff=(1, 0))
+    return plano.filter(ImageFilter.UnsharpMask(radius=2, percent=60, threshold=3))
+
+
+def _guardar_mejorada(ruta: str) -> str | None:
+    img = _abrir_imagen(ruta)
+    if img is None:
+        return None
+    try:
+        destino = os.path.splitext(ruta)[0] + "-mejorada.png"
+        _mejorar(img).save(destino)
+        return destino
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _gemini_campos(ruta: str, insistir_items: bool = False, plazo: float = 55) -> dict:
     """Lee la factura con Google Gemini (REST, sin SDK)."""
     import urllib.request
     datos, media = _bytes_y_media(ruta)
@@ -346,7 +430,7 @@ def _gemini_campos(ruta: str, insistir_items: bool = False) -> dict:
     # primer modelo, y solo si queda tiempo (el endpoint no puede colgarse).
     mejor, ult = None, None
     for mi, modelo in enumerate(modelos):
-        if mi > 0 and _t.monotonic() - t_ini > 55:
+        if mi > 0 and _t.monotonic() - t_ini > plazo:
             break                                    # sin tiempo para escalar
         campos = None
         for intento in range(2 if mi == 0 else 1):
@@ -641,6 +725,56 @@ def extraer(ruta: str) -> dict:
     Devuelve {'texto', 'campos', 'motor'}. Prueba los motores en orden hasta
     obtener un texto con datos reconocibles.
     """
+    import time as _t
+    t_ini = _t.monotonic()
+    avisos_foto = calidad_imagen(_abrir_imagen(ruta))
+    r = _extraer(ruta, t_ini)
+    if avisos_foto:
+        c = r["campos"]
+        c["revisar"] = avisos_foto + [a for a in (c.get("revisar") or []) if a not in avisos_foto]
+        c["confianza"] = min(c.get("confianza", 0), 0.8)
+    return r
+
+
+def _mejor_lectura(a: dict, b: dict) -> dict:
+    """Entre dos lecturas de la misma factura, la más confiable."""
+    def puntaje(c):
+        return (not c.get("monto_dudoso"), c.get("confianza", 0),
+                len(c.get("items") or []))
+    return b if puntaje(b) > puntaje(a) else a
+
+
+def _con_reintento(fn, ruta: str, t_ini: float, **kw) -> dict:
+    """Lee con `fn`; si la lectura sale dudosa y es una foto, la vuelve a leer con
+    la versión mejorada (sin sombras ni arrugas) y se queda con la mejor.
+    Solo si queda tiempo: el endpoint tiene que responder antes de ~100 s."""
+    import time as _t
+    campos = fn(ruta, insistir_items=True, **kw)
+    if campos.get("confianza", 0) >= _GEMINI_ESCALA and not campos.get("monto_dudoso"):
+        return campos
+    if _t.monotonic() - t_ini > 40:
+        return campos
+    mejorada = _guardar_mejorada(ruta)
+    if not mejorada:
+        return campos
+    try:
+        if fn is _gemini_campos:
+            kw["plazo"] = 15                 # solo el primer modelo o dos
+        otra = fn(mejorada, insistir_items=True, **kw)
+        elegida = _mejor_lectura(campos, otra)
+        if elegida is otra:
+            otra["foto_mejorada"] = True
+        return elegida
+    except Exception:  # noqa: BLE001 — la primera lectura sigue valiendo
+        return campos
+    finally:
+        try:
+            os.remove(mejorada)
+        except OSError:
+            pass
+
+
+def _extraer(ruta: str, t_ini: float) -> dict:
     err = None
     mejor = {"texto": "", "campos": parsear_texto(""), "motor": None}
 
@@ -651,7 +785,7 @@ def extraer(ruta: str) -> dict:
         if not activo:
             continue
         try:
-            campos = fn(ruta, insistir_items=True)
+            campos = _con_reintento(fn, ruta, t_ini)
             r = {"texto": "", "campos": campos, "motor": nombre}
             if campos.get("confianza", 0) >= 0.5:
                 return r

@@ -1910,7 +1910,7 @@ async function viewFacturas(view){
           <label style="flex:1;min-width:280px">${tipo==="VENTA"?"Cuenta de ingreso":"Cuenta de gasto / imputación"}
             ${cuentaSelect("ff-cuenta", edit?.cuenta || ocr?.cuenta_sugerida || (tipo==="VENTA"?"7000":"6000"), tipo)}</label>
           <button class="gh" id="ff-cuenta-new" type="button">+ Nueva cuenta</button>
-          <span class="muted" id="ff-cuenta-hint" style="align-self:center">${edit?"":"Sugerida automáticamente — se recuerda para la próxima factura de este "+(tipo==="VENTA"?"cliente":"proveedor")+"."}</span>
+          <span class="muted" id="ff-cuenta-hint" style="align-self:center">${edit?"":(ocr?.cuenta_motivo?"Sugerida: "+String(ocr.cuenta_motivo).replace(/[&<>"]/g,"")+". ":"Sugerida automáticamente. ")+"Se recuerda para la próxima factura de este "+(tipo==="VENTA"?"cliente":"proveedor")+"."}</span>
         </div>
         ${centrosCC.length?`<div class="row"><label>Centro de costo
           <select id="ff-cc">${centroOptions(edit?.centro_costo||"")}</select></label></div>`:""}

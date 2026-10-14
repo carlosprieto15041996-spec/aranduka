@@ -2377,29 +2377,14 @@ async def factura_ocr(archivo: UploadFile = File(...)):
             campos["nombre_tercero_sugerido"] = nom_ocr
         texto_ocr = " ".join(str(campos.get(k) or "") for k in ("nombre_emisor", "nombre_receptor",
                              "nombre_tercero_sugerido", "detalle", "concepto"))
-        # cuenta habitual del proveedor/cliente (correcciones previas) -> tiene prioridad
-        cta_tercero = None
-        if tercero:
-            row = con.execute("SELECT cuenta_resultado FROM tercero WHERE id = ?",
-                              (tercero["id"],)).fetchone()
-            cta_tercero = row["cuenta_resultado"] if row else None
-        cta_ia = campos.get("cuenta_sugerida")
-        # la cuenta de la IA solo sirve si la naturaleza cuadra con el tipo de
-        # factura: compra -> gasto/activo/pasivo ; venta -> ingreso
-        _nat_ok = {"VENTA": ("INGRESO",)}.get(campos["tipo"], ("GASTO", "ACTIVO", "PASIVO"))
-        cta_ia_ok = bool(cta_ia and con.execute(
-            "SELECT 1 FROM cuenta WHERE codigo = ? AND activa = 1 AND imputable = 1 "
-            f"AND naturaleza IN ({','.join('?' * len(_nat_ok))})",
-            (cta_ia, *_nat_ok)).fetchone())
-        if not cta_tercero and cta_ia_ok:
-            cuenta_sugerida = cta_ia          # tercero nuevo: gana el código que eligió la IA
-        else:
-            cuenta_sugerida = facturas_mod.sugerir_cuenta(
-                con, campos["tipo"], tercero["id"] if tercero else None,
-                campos.get("items"), texto_ocr, campos.get("rubro"))
+        cuenta_sugerida, cuenta_motivo = facturas_mod.sugerir_cuenta_detalle(
+            con, campos["tipo"], tercero["id"] if tercero else None,
+            campos.get("items"), texto_ocr, campos.get("rubro"),
+            cuenta_ia=campos.get("cuenta_sugerida"))
         return {"imagen": nombre_adjunto, "campos": campos, "motor": motor,
                 "tipo": campos["tipo"], "rol": rol, "ruc_tercero": ruc_tercero,
-                "tercero": tercero, "aviso": aviso, "cuenta_sugerida": cuenta_sugerida}
+                "tercero": tercero, "aviso": aviso, "cuenta_sugerida": cuenta_sugerida,
+                "cuenta_motivo": cuenta_motivo}
     finally:
         con.close()
         try:

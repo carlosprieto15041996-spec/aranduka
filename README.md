@@ -405,6 +405,8 @@ En la pestaña **Fiscal y cierre**, sección "Declaración de IVA para Marangat�
 - **Identifica el tercero** por RUC (busca el cliente o proveedor ya registrado y lo preselecciona).
 - El contador revisa el borrador y confirma; recién ahí se registra la factura.
 - **Avisa qué revisar** (`campos.revisar`): RUC o CDC con dígito verificador inválido, fecha futura, o desglose de IVA que no se pudo leer y se supuso al 10%. Si el desglose no cuadra con el total se ajusta respetando las tasas leídas (no pasa una factura al 5% a 10%). Con avisos la confianza queda en 80% como máximo.
+- **Fotos en malas condiciones**: la foto se endereza (orientación del celular) y se achica antes de mandarla a la IA. Si la lectura sale dudosa, se vuelve a leer una versión "escaneada" (sin sombras ni arrugas, texto más oscuro) y se queda con la mejor. Si la foto está movida, muy oscura o es chica, lo avisa para que se saque otra.
+- **Cuenta sugerida** (`cuenta_sugerida` + `cuenta_motivo`): la última usada con ese tercero; si es nuevo, la que el estudio usó en facturas parecidas de la misma empresa (por las palabras del detalle); después la que eligió la IA del plan de cuentas, el rubro, las reglas por palabra clave y, al final, la cuenta por defecto. La pantalla muestra el porqué.
 
 - Motor local: `pip install ".[ocr]"` + instalar el binario **tesseract** (con el idioma `spa`).
 - Motor en la nube (Google Vision, AWS Textract, un modelo de visión): implementar `contabilidad.ocr.Extractor` y registrarlo con `ocr.set_extractor(...)`.
