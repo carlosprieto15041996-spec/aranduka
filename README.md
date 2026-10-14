@@ -404,6 +404,7 @@ En la pestaña **Fiscal y cierre**, sección "Declaración de IVA para Marangat�
 - **Detecta si es compra o venta** comparando el RUC del emisor con el de la empresa (`fe_ruc`): si el emisor somos nosotros → venta; si no → compra.
 - **Identifica el tercero** por RUC (busca el cliente o proveedor ya registrado y lo preselecciona).
 - El contador revisa el borrador y confirma; recién ahí se registra la factura.
+- **Avisa qué revisar** (`campos.revisar`): RUC o CDC con dígito verificador inválido, fecha futura, o desglose de IVA que no se pudo leer y se supuso al 10%. Si el desglose no cuadra con el total se ajusta respetando las tasas leídas (no pasa una factura al 5% a 10%). Con avisos la confianza queda en 80% como máximo.
 
 - Motor local: `pip install ".[ocr]"` + instalar el binario **tesseract** (con el idioma `spa`).
 - Motor en la nube (Google Vision, AWS Textract, un modelo de visión): implementar `contabilidad.ocr.Extractor` y registrarlo con `ocr.set_extractor(...)`.
