@@ -56,6 +56,24 @@ DEFAULTS: dict[str, str] = {
     "fe_csc": "",                        # Código de Seguridad del Contribuyente (lo entrega la SET)
     "fe_id_csc": "0001",                 # identificador del CSC
     "fe_timbrado_vence": "",             # fecha de vencimiento del timbrado (AAAA-MM-DD)
+    # datos que exige el esquema de SIFEN para firmar y enviar el DE a la SET
+    "fe_timbrado_inicio": "",            # inicio de vigencia del timbrado (AAAA-MM-DD)
+    "fe_nombre_fantasia": "",
+    "fe_direccion": "",
+    "fe_num_casa": "",
+    "fe_departamento": "",               # código SIFEN (1 Capital … 18 Canindeyú)
+    "fe_distrito": "",                   # código SIFEN del distrito
+    "fe_distrito_desc": "",
+    "fe_ciudad": "",                     # código SIFEN de la ciudad
+    "fe_ciudad_desc": "",
+    "fe_telefono": "",
+    "fe_email": "",
+    "fe_denominacion_suc": "",
+    "fe_actividad_codigo": "",           # actividad económica principal (como en el RUC)
+    "fe_actividad_desc": "",
+    "fe_tipo_regimen": "",
+    "fe_tipo_transaccion": "1",          # 1 mercadería, 2 servicios, 3 mixto
+    "fe_presencia": "1",                 # 1 presencial, 2 electrónica…
     # --- seguridad ---
     "seguridad_activa": "0",             # 1 = la API exige sesión y permisos por rol
     # --- lectura de facturas por foto (OCR + modelo de visión) ---

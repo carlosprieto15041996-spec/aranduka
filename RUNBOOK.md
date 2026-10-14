@@ -163,10 +163,30 @@ artefactos de GitHub Actions de 90 días). Resumen:
 | `RENDER_DEPLOY_HOOK` | Secret del repo de GitHub | Render → Settings → Deploy Hook → regenerar → actualizar el secret en GitHub (Settings → Secrets → Actions) |
 | `DATABASE_URL` (Neon) | Env var de Render + secret del repo (para `backup.yml`) | Panel de Neon → reset password → actualizar en **los dos** lugares (si se actualiza uno y no el otro, el backup diario empieza a fallar en silencio — revisar `gh run list -w "Copia de seguridad de la base"` después) |
 | `ARANDUKA_CRON_TOKEN` | Env var de Render + secret/var del repo | Regenerar un token random, actualizar en Render y en el workflow que llama `/cron/avisos` |
+| `ARANDUKA_FE_CERT_P12` + `ARANDUKA_FE_CERT_PASS` (certificado de firma de la factura electrónica) | Env vars del servicio (el .p12 en base64) | Al renovar el certificado: `base64 -w0 nuevo.p12` → pegar en `ARANDUKA_FE_CERT_P12`, actualizar la contraseña, redeploy. La pantalla Factura electrónica muestra titular y vencimiento. Sin estas variables la transmisión vuelve a ser simulada. |
 
 Ninguna contraseña de usuario del sistema (login del estudio) vive en un
 secret — esas están hasheadas (PBKDF2) en la base, se resetean con
 `seguridad.cambiar_clave` / `PUT /usuarios/{id}/clave`.
+
+## Facturas electrónicas "sin enviar a la SET"
+
+**Qué es:** al facturar, la SET no respondió (sin red, timeout, SIFEN caído). La
+venta se grabó igual y el DE quedó FIRMADO y marcado pendiente, con su firma.
+
+**Qué pasa solo:** `.github/workflows/sifen.yml` llama cada 6 h a `POST /cron/sifen`,
+que reintenta los pendientes de todas las empresas. Antes de reenviar uno se
+consulta su CDC en la SET (`siConsDE`): si el primer envío había llegado, se lo
+marca APROBADO sin reenviarlo (reenviarlo daría "CDC duplicado").
+
+**A mano:** pantalla Factura electrónica → «Reenviar pendientes», o «Consultar en
+la SET» en un DE firmado o rechazado.
+
+**Ojo:** la SET da 72 h desde la firma para transmitir. Si un DE sigue pendiente
+más de eso, revisar la conexión con SIFEN (certificado vencido, ambiente
+test/producción equivocado) y, si la SET lo rechaza por extemporáneo, inutilizar
+ese número. Sin certificado cargado no se reintenta nada (el modo simulado los
+"aprobaría" sin que la SET los tenga).
 
 ## Decisiones pendientes del dueño del sistema
 
