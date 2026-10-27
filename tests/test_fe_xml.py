@@ -144,3 +144,18 @@ def test_qr_usa_los_valores_del_xml(con):
     k = fe.kude(con, de_id)
     assert "dTotGralOpe=330000&dTotIVA=30000&cItems=1" in k["qr"]
     assert "dRucRec=80012345&" in k["qr"]
+
+
+def test_choque_de_numeracion_dentro_de_otra_transaccion_no_la_deshace(con, monkeypatch):
+    """Regresión: con commit=False, un choque de numeración hacía rollback de
+    la transacción de quien llamaba y reintentaba: quedaba el DE suelto."""
+    _completar_emisor(con)
+    fe.emitir(con, items=[{"descripcion": "x", "precio_unitario": 11_000}])
+    monkeypatch.setattr(fe, "proximo_numero", lambda *a: "0000001")   # ya usado
+    con.execute("INSERT INTO tercero (tipo, nombre) VALUES ('CLIENTE', 'Pendiente')")
+    with pytest.raises(fe.ErrorFE, match="Numeración"):
+        fe.emitir(con, items=[{"descripcion": "y", "precio_unitario": 11_000}], commit=False)
+    import os
+    if not os.environ.get("ARANDUKA_TEST_PG"):   # en PG la transacción ya quedó abortada
+        assert con.execute("SELECT COUNT(*) FROM tercero WHERE nombre = 'Pendiente'").fetchone()[0] == 1
+    con.rollback()   # PostgreSQL exige cerrar la transacción fallida

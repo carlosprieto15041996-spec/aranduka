@@ -414,6 +414,12 @@ def emitir(con: sqlite3.Connection, *, items: list[dict], tipo_de: str = "01",
             )
             break
         except sqlite3.IntegrityError as ex:
+            if not commit:
+                # dentro de la transacción de otro (factura, nota): un rollback
+                # acá se llevaba también su trabajo y el reintento dejaba el DE
+                # suelto. Se avisa y el que llama revierte todo junto.
+                raise ErrorFE(f"Numeración del DE ocupada por otra emisión simultánea; "
+                              f"reintentá: {ex}") from ex
             con.rollback()
             if intento == 4:
                 raise ErrorFE(

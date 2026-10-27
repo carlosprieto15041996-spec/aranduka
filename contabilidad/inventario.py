@@ -137,10 +137,12 @@ def entrada(con: sqlite3.Connection, producto_id: int, fecha: str, cantidad: flo
         if commit:
             con.commit()
     except asientos.ErrorAsiento as e:
-        con.rollback()
+        if commit:      # con commit=False la transacción es de quien llama
+            con.rollback()
         raise ErrorInventario(str(e)) from e
     except Exception:
-        con.rollback()
+        if commit:
+            con.rollback()
         raise
     return mov_id
 
@@ -202,10 +204,12 @@ def salida(con: sqlite3.Connection, producto_id: int, fecha: str, cantidad: floa
         if commit:
             con.commit()
     except asientos.ErrorAsiento as e:
-        con.rollback()
+        if commit:      # con commit=False la transacción es de quien llama
+            con.rollback()
         raise ErrorInventario(str(e)) from e
     except Exception:
-        con.rollback()
+        if commit:
+            con.rollback()
         raise
     return mov_id
 
@@ -253,10 +257,12 @@ def ajuste(con: sqlite3.Connection, producto_id: int, fecha: str, cantidad_conta
         if commit:
             con.commit()
     except asientos.ErrorAsiento as e:
-        con.rollback()
+        if commit:      # con commit=False la transacción es de quien llama
+            con.rollback()
         raise ErrorInventario(str(e)) from e
     except Exception:
-        con.rollback()
+        if commit:
+            con.rollback()
         raise
     return mov_id
 

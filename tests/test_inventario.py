@@ -89,3 +89,18 @@ def test_valoracion_a_fecha(con):
     assert v_ene["cantidad"] == 10 and v_ene["valor"] == 20.0
     v_feb = inventario.valoracion(con, pid, a_fecha="2026-02-15")["productos"][0]
     assert v_feb["cantidad"] == 20 and v_feb["valor"] == 60.0
+
+
+def test_error_con_commit_false_no_deshace_el_trabajo_de_quien_llama(con, monkeypatch):
+    """Regresión: entrada/salida/ajuste hacían rollback aunque los llamara otra
+    operación con commit=False, borrando lo que esa operación ya había hecho."""
+    pid = inventario.crear_producto(con, "TX-1", "Prod", "PROMEDIO")
+    con.execute("INSERT INTO tercero (tipo, nombre) VALUES ('PROVEEDOR', 'Pendiente')")
+
+    def falla(*a, **k):
+        raise RuntimeError("falla simulada")
+    monkeypatch.setattr(inventario, "_aplicar_stock", falla)
+    with pytest.raises(RuntimeError):
+        inventario.entrada(con, pid, "2026-01-01", 1, 1000, commit=False)
+    # lo de quien llama sigue en su transacción (él decide comitear o no)
+    assert con.execute("SELECT COUNT(*) FROM tercero WHERE nombre = 'Pendiente'").fetchone()[0] == 1
