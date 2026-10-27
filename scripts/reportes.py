@@ -94,7 +94,7 @@ def balance_comprobacion(con, desde=None, hasta=None):
 
 
 def estado_resultados(con, desde=None, hasta=None):
-    r = reportes.estado_resultados(con, desde, hasta)
+    r = reportes.estado_resultados(con, desde, hasta, sin_regularizacion=True)
     print("INGRESOS")
     for i in r["ingresos"]:
         print(f"  {i['cuenta']:<8}{i['nombre'][:44]:<45}{_m(i['importe'])}")

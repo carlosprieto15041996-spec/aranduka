@@ -67,6 +67,20 @@ def test_estado_patrimonio_refleja_capital_y_resultado(con):
     assert ep["total_final"] == 103_000_000
 
 
+def test_reportes_del_año_no_dan_cero_despues_de_regularizar(con):
+    """Regresión: flujo de efectivo y estado de patrimonio tomaban el resultado
+    sin `sin_regularizacion`, así que un año ya regularizado daba resultado 0
+    y el flujo dejaba de cuadrar con la caja."""
+    from contabilidad import cierre
+    _operacion_base(con)
+    cierre.regularizar(con, 2026)
+    f = reportes.flujo_efectivo(con, "2026-01-01", "2026-12-31")
+    assert f["operativo"]["resultado_neto"] == 3_000_000
+    assert f["cuadra"]
+    ep = reportes.estado_patrimonio(con, "2026-01-01", "2026-12-31")
+    assert ep["resultado_periodo"] == 3_000_000
+
+
 def test_balance_general_clasifica_pasivo_largo_plazo(con):
     asientos.registrar(con, "2026-01-05", "Préstamo largo plazo", [
         Linea("5720", debe=50_000_000), Linea("5500", haber=50_000_000)])
