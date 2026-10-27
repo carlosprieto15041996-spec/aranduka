@@ -1,6 +1,7 @@
 """Reportes por consola.
 
-Uso:
+Uso (con `--empresa <slug>` antes del comando se lee la base de esa empresa,
+p. ej. la de `scripts.demo`):
     python -m scripts.reportes balance-comprobacion [desde] [hasta]
     python -m scripts.reportes balance-general [hasta]
     python -m scripts.reportes estado-resultados [desde] [hasta]
@@ -616,10 +617,17 @@ def irp_anual_cmd(con, empleado_id, anio, gastos="0"):
 
 
 def main(argv: list[str]) -> int:
+    empresa = None
+    if argv[:1] == ["--empresa"] and len(argv) >= 2:
+        empresa, argv = argv[1], argv[2:]
     if not argv:
         print(__doc__)
         return 1
-    con = conectar()
+    if empresa:
+        from contabilidad.db import conectar_empresa
+        con = conectar_empresa(empresa)
+    else:
+        con = conectar()
     global _DECIMALES
     _DECIMALES = config.get_int(con, "moneda_decimales", 2)
     cmd, args = argv[0], argv[1:]

@@ -40,7 +40,7 @@ Ver [docs/requisitos.md](docs/requisitos.md) para el detalle priorizado.
 ```bash
 pip install -e ".[dev]"        # instala el paquete + pytest
 contable init                  # crea la base de datos y el plan de cuentas
-contable demo                  # datos de ejemplo (opcional)
+contable demo                  # empresa «Demo SA» con datos de ejemplo (opcional)
 contable serve --port 8000     # API + interfaz web
 ```
 
@@ -58,14 +58,15 @@ cd "proyecto contable"
 # 1. Crear la base de datos y cargar un plan de cuentas de ejemplo
 python -m scripts.init_db
 
-# 2. Cargar asientos de ejemplo (opcional)
+# 2. Crear la empresa «Demo SA» con datos de ejemplo (opcional; en la web
+#    aparece en la lista de empresas)
 python -m scripts.demo
 
-# 3. Ver reportes por consola
-python -m scripts.reportes balance-comprobacion
-python -m scripts.reportes balance-general
-python -m scripts.reportes estado-resultados
-python -m scripts.reportes mayor 5700
+# 3. Ver reportes por consola (de la empresa demo)
+python -m scripts.reportes --empresa demo_sa balance-comprobacion
+python -m scripts.reportes --empresa demo_sa balance-general
+python -m scripts.reportes --empresa demo_sa estado-resultados
+python -m scripts.reportes --empresa demo_sa mayor 5700
 
 # Cuentas por cobrar / pagar
 python -m scripts.reportes terceros
