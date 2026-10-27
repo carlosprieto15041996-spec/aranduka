@@ -9,6 +9,7 @@ Plantillas disponibles en `PLANTILLAS` (encabezados + fila de ejemplo).
 from __future__ import annotations
 
 import csv
+import re
 import io
 import sqlite3
 
@@ -58,7 +59,18 @@ def _num(v) -> float:
         s = s.replace(".", "").replace(",", ".")
     elif "," in s:
         s = s.replace(",", ".")
+    elif re.fullmatch(r"-?\d{1,3}(\.\d{3})+", s):
+        # "110.000" en Paraguay es ciento diez mil (punto de miles), no 110
+        s = s.replace(".", "")
     return float(s or 0)
+
+
+def _tasa(v) -> float:
+    """IVA de la planilla: acepta 0.10 / 10 / "10%" (y lo mismo con 5)."""
+    if v in (None, ""):
+        return 0.10
+    t = _num(str(v).replace("%", "") if isinstance(v, str) else v)
+    return round(t / 100, 4) if t > 1 else t
 
 
 # --------------------------------------------------------------- plan de cuentas
@@ -225,7 +237,7 @@ def importar_facturas(con: sqlite3.Connection, filas: list[dict],
             items = [fac.Item(str(x.get("descripcion") or "Ítem").strip(),
                               _num(x["precio_unitario"]),
                               cantidad=_num(x.get("cantidad") or 1) or 1,
-                              iva_tasa=_num(x.get("iva") if x.get("iva") not in (None, "") else 0.10))
+                              iva_tasa=_tasa(x.get("iva")))
                      for x in ls]
             fac.registrar(con, tipo, tercero_id, numero, str(cab["fecha"]).strip(), items,
                           timbrado=str(cab.get("timbrado") or "").strip() or None,

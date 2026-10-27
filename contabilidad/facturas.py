@@ -120,6 +120,10 @@ def calcular_totales(items: list[Item], dec: int = 0, *, iva_incluido: bool = Tr
             else:
                 g5 += base; i5 += iva_it
         else:
+            if abs(it.iva_tasa) > 1e-6:
+                # antes una tasa mal tipeada (7%, 10 en vez de 0.10) se tomaba
+                # en silencio como exenta y el IVA desaparecía del asiento
+                raise ErrorFactura(f"Tasa de IVA inválida: {it.iva_tasa!r} (usar 0.10, 0.05 o 0)")
             tot += bruto
             if _afectacion(it) == "EXPORTACION":
                 exp_ += bruto
@@ -406,7 +410,33 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
             lineas.append(Linea(CUENTA_IVA_DEBITO, haber=iva, detalle="IVA débito fiscal"))
         sentido = "COBRAR"
     else:
-        lineas = [Linea(cuenta, debe=base, centro=centro_costo)]
+        # ítems con SKU son mercadería que entra al stock: van a la cuenta de
+        # existencias del producto (activo), no a `cuenta` (gasto). Antes todo
+        # iba a `cuenta` y la venta posterior volvía a cargar el costo (6100)
+        # contra 3000: el costo quedaba contado dos veces y 3000 en negativo.
+        por_cuenta: dict[str, float] = {}
+        iva_inc = subtipo != "SERVICIO_EXTERIOR"
+        for it in items:
+            if not it.sku:
+                continue
+            prod = con.execute("SELECT cuenta_existencias FROM producto WHERE sku = ?",
+                               (it.sku,)).fetchone()
+            if prod is None:
+                raise ErrorFactura(f"No existe ningún producto con SKU {it.sku!r}")
+            bruto = it.cantidad * it.precio_unitario
+            b_it = bruto / (1 + it.iva_tasa) if (iva_inc and abs(it.iva_tasa) > 1e-6) else bruto
+            c_exi = prod["cuenta_existencias"] or "3000"
+            por_cuenta[c_exi] = por_cuenta.get(c_exi, 0) + b_it
+        por_cuenta = {k: round(v, dec) for k, v in por_cuenta.items()}
+        resto = round(base - sum(por_cuenta.values()), dec)
+        if por_cuenta and not any(not it.sku for it in items) and resto:
+            # todo es mercadería: la diferencia de redondeo va al stock
+            k = next(iter(por_cuenta))
+            por_cuenta[k] = round(por_cuenta[k] + resto, dec)
+            resto = 0
+        lineas = [Linea(c, debe=v, detalle="Mercadería a stock") for c, v in por_cuenta.items() if v]
+        if resto:
+            lineas.insert(0, Linea(cuenta, debe=resto, centro=centro_costo))
         if iva:
             lineas.append(Linea(CUENTA_IVA_CREDITO, debe=iva, detalle="IVA crédito fiscal"))
         lineas.append(Linea(cta_tercero, haber=tot["total"], detalle=t["nombre"]))
@@ -482,15 +512,11 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
             # son dos hechos económicos distintos en un inventario perpetuo,
             # no una doble contabilización.
             #
-            # COMPRA: se registra con generar_asiento=False -- si no, se
-            # duplicaría el asiento de la propia factura (que ya debitó
-            # `cuenta`, la que haya elegido/sugerido el usuario, por el total
-            # de la compra). Acá solo se actualiza cantidad/costo de stock
-            # (kardex, lotes FIFO) para que las próximas salidas calculen bien
-            # el costo; si `cuenta` no es 3000 (Existencias), cuadre_contable()
-            # reflejará honestamente que este ítem se imputó como gasto
-            # directo, no como activo de inventario -- decisión del usuario,
-            # no un descuadre a esconder.
+            # COMPRA: se registra con generar_asiento=False -- el asiento de
+            # la propia factura ya debitó la cuenta de existencias del
+            # producto por la base de estos ítems. Acá solo se actualiza
+            # cantidad/costo de stock (kardex, lotes FIFO) para que las
+            # próximas salidas calculen bien el costo.
             for it in items:
                 if not it.sku:
                     continue

@@ -730,17 +730,39 @@ def test_compra_con_sku_carga_stock_sin_duplicar_asiento(con):
     pid = inventario.crear_producto(con, "SKU-2", "Producto 2", "PROMEDIO")
     prov = terceros.crear(con, "PROVEEDOR", "Prov SKU", nif="80098765-4")
     facturas.registrar(con, "COMPRA", prov, "C-SKU-1", "2026-02-01",
-                       [Item("Producto 2", 110_000, 5, 0.10, sku="SKU-2")],
+                       [Item("Producto 2", 110_000, 5, 0.10, sku="SKU-2"),
+                        Item("Flete", 55_000, 1, 0.10)],
                        condicion="CONTADO", cuenta="6000")
     v = inventario.valoracion(con, pid)["productos"][0]
     assert v["cantidad"] == 5
     assert v["valor"] == 500_000   # 5 * 100.000 (neto de IVA)
-    # la compra se imputó a 6000 (gasto): inventario.entrada() con
-    # generar_asiento=False solo actualizó cantidad/costo, sin duplicar el
-    # débito en la cuenta de existencias (3000)
-    existencias_tocada = con.execute(
-        "SELECT COUNT(*) FROM movimiento WHERE cuenta = '3000'").fetchone()[0]
-    assert existencias_tocada == 0
+    # la mercadería va al activo (una sola vez) y el flete a la cuenta elegida
+    assert _saldo(con, "3000") == 500_000
+    assert _saldo(con, "6000") == 50_000
+    assert inventario.cuadre_contable(con)["diferencia"] == 0
+
+
+def test_comprar_y_vender_con_sku_no_cuenta_el_costo_dos_veces(con):
+    """Regresión: la compra iba a 6000 (gasto) y la venta volvía a cargar el
+    costo en 6100 contra 3000 -> costo duplicado y existencias negativas."""
+    from contabilidad import inventario
+    inventario.crear_producto(con, "A1", "Art", "PROMEDIO")
+    prov = terceros.crear(con, "PROVEEDOR", "Prov", nif="80000002-2")
+    cli = terceros.crear(con, "CLIENTE", "Cli", nif="80000003-3")
+    facturas.registrar(con, "COMPRA", prov, "001-001-0000010", "2026-03-01",
+                       [Item("Art", 11_000, 10, 0.10, sku="A1")])
+    facturas.registrar(con, "VENTA", cli, "001-001-0000020", "2026-03-02",
+                       [Item("Art", 22_000, 10, 0.10, sku="A1")])
+    assert _saldo(con, "3000") == 0
+    assert _saldo(con, "6100") == 100_000
+    assert _saldo(con, "6000") == 0
+
+
+@pytest.mark.parametrize("tasa", [0.07, 10, -0.1])
+def test_tasa_de_iva_invalida_se_rechaza(tasa):
+    """Antes una tasa distinta de 10%/5%/0 se tomaba como exenta sin avisar."""
+    with pytest.raises(ErrorFactura, match="Tasa de IVA"):
+        facturas.calcular_totales([Item("x", 1000, 1, tasa)])
 
 
 def test_sku_inexistente_rechaza_la_factura_entera(con):

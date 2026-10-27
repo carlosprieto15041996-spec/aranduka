@@ -104,3 +104,20 @@ def test_importar_facturas_crea_tercero_si_falta(con):
 def test_plantillas_disponibles():
     for k, filas in importar.PLANTILLAS.items():
         assert filas and ";" in filas[0]
+
+
+@pytest.mark.parametrize("texto,esperado", [
+    ("110.000", 110000.0), ("1.234.567", 1234567.0), ("1.234,50", 1234.5),
+    ("12,5", 12.5), ("0.10", 0.10), ("1500", 1500.0), ("-2.000", -2000.0),
+])
+def test_num_entiende_punto_de_miles(texto, esperado):
+    from contabilidad.importar import _num
+    assert _num(texto) == esperado
+
+
+@pytest.mark.parametrize("texto,esperado", [
+    ("10", 0.10), ("5", 0.05), ("10%", 0.10), (0.05, 0.05), ("0", 0.0), (None, 0.10),
+])
+def test_tasa_de_iva_de_planilla(texto, esperado):
+    from contabilidad.importar import _tasa
+    assert _tasa(texto) == esperado
