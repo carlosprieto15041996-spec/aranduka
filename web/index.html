@@ -1125,7 +1125,7 @@ async function pantallaEmpresas(msg, editar){
       if(r.nombre){
         const nom = document.getElementById("en-nom");
         if(!nom.value.trim()) nom.value = r.nombre;
-        rucHint.innerHTML = `✓ <strong>${r.nombre}</strong>${r.estado?` · ${r.estado}`:""}${r.activo===false?' <span class="neg">(no activo)</span>':""}`;
+        rucHint.innerHTML = `✓ <strong>${escH(r.nombre)}</strong>${r.estado?` · ${escH(r.estado)}`:""}${r.activo===false?' <span class="neg">(no activo)</span>':""}`;
       }else{
         rucHint.textContent = "DV "+r.dv+" · no se encontró la razón social";
       }
@@ -1189,7 +1189,7 @@ async function pantallaEquipo(slug){
     <div style="margin:12px 0 4px"><label for="eq-add">Asignar persona</label>
       <select id="eq-add" style="min-width:200px">
         <option value="">— elegí —</option>
-        ${libres.map(u=>`<option value="${u.usuario}">${u.nombre} (${u.rol})</option>`).join("")}
+        ${libres.map(u=>`<option value="${u.usuario}">${escH(u.nombre)} (${u.rol})</option>`).join("")}
       </select>
       <label style="font-weight:400;margin-left:8px"><input type="checkbox" id="eq-add-enc"> como encargado</label>
       <button class="act" id="eq-add-btn" style="padding:6px 12px;margin-left:8px">Asignar</button></div>
@@ -1239,7 +1239,7 @@ async function pantallaHonorarios(){
   catch(e){ return pantallaEmpresas(String(e.message||e).replace(/^\d+\s*/,"")); }
   const money = n => "Gs " + Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
   const filas = data.clientes.map(c=>`<tr data-slug="${c.slug}">
-    <td><strong>${c.nombre}</strong></td>
+    <td><strong>${escH(c.nombre)}</strong></td>
     <td class="r"><input class="hon-plan" data-slug="${c.slug}" type="number" value="${c.plan||0}" style="width:110px;text-align:right"></td>
     <td class="r">${c.honorario ? (c.honorario.pagado ? '<span class="pos">pagado</span>' :
         c.honorario.emitido ? 'facturado' : 'pendiente') + '<br>'+money(c.honorario.monto) : '<span class="muted">—</span>'}</td>
@@ -1365,7 +1365,7 @@ async function pantallaCalendario(){
         data-slug="${c.slug}" data-ob="${s}" data-per="${x.periodo}"
         title="${x.etiqueta} — ${x.periodo}${x.vence?' · vence '+x.vence:''} · ${CAL_LABEL[x.estado]||x.estado}">${txt}</span></td>`;
     }).join("");
-    return `<tr><td class="cli"><button class="lk" data-cli="${c.slug}">${c.nombre}</button>
+    return `<tr><td class="cli"><button class="lk" data-cli="${c.slug}">${escH(c.nombre)}</button>
       <br><span class="muted">${c.ruc||"sin RUC"}${c.dv!=null?"-"+c.dv:""}</span></td>${cel}</tr>`;
   }).join("");
   const r = d.resumen;
@@ -1590,7 +1590,7 @@ async function pantallaChecklist(){
     : `<span class="chk${it.auto?' auto':''}" ${it.auto?'title="lo detecta el sistema"':'data-toggle="1"'}>○</span>`;
   const head = d.items.map(i=>`<th title="${i.auto?'automático':'manual'}">${i.label}${i.auto?' ·':''}</th>`).join("");
   const filas = d.clientes.map(c=>`<tr>
-    <td><button class="lk" data-slug="${c.slug}">${c.nombre}</button><br><span class="muted">${c.hechos}/${c.total}</span></td>
+    <td><button class="lk" data-slug="${c.slug}">${escH(c.nombre)}</button><br><span class="muted">${c.hechos}/${c.total}</span></td>
     ${c.items.map(it=>`<td data-slug="${c.slug}" data-clave="${it.clave}" data-auto="${it.auto?1:0}" data-hecho="${it.hecho?1:0}">${cel(it)}</td>`).join("")}
   </tr>`).join("");
   authShell(`
@@ -1629,7 +1629,7 @@ async function tableroEstudio(){
                          c.iva.resultado==="A FAVOR" ? `<span class="pos">${money(c.iva.saldo)} a favor</span>` : "–") : "—";
     const al = (c.alertas||[]).map(a=>`<span class="al al-${a.tipo}">${a.texto}</span>`).join(" ");
     return `<tr data-slug="${c.slug}">
-      <td><strong>${c.nombre}</strong><br><span class="muted">${c.ruc||"sin RUC"}${c.dv!=null?"-"+c.dv:""} · ${RENTA[c.regimen_renta]||""}</span></td>
+      <td><strong>${escH(c.nombre)}</strong><br><span class="muted">${escH(c.ruc||"sin RUC")}${c.dv!=null?"-"+c.dv:""} · ${RENTA[c.regimen_renta]||""}</span></td>
       <td class="r">${c.asientos_periodo||0}<br><span class="muted">${c.ultimo_asiento||"—"}</span></td>
       <td class="r">${iva}</td>
       <td class="r">${c.vence_iva||"—"}</td>
@@ -1679,8 +1679,8 @@ function renderNav(){
   const su = document.getElementById("sideuser");
   const nombre = USR ? USR.nombre : "Sin autenticación";
   const rol = USR ? USR.rol : (CFG.pais||"") + " · " + (CFG.moneda||"");
-  su.innerHTML = `<div class="who"><span class="av">${(nombre[0]||"?").toUpperCase()}</span>
-    <div><div style="font-weight:600;color:#fff">${nombre}</div><div style="color:var(--side-muted)">${rol}</div></div></div>
+  su.innerHTML = `<div class="who"><span class="av">${escH((nombre[0]||"?").toUpperCase())}</span>
+    <div><div style="font-weight:600;color:#fff">${escH(nombre)}</div><div style="color:var(--side-muted)">${escH(rol)}</div></div></div>
     ${USR?'<button data-fn="panelSeguridad">Seguridad</button><button data-fn="cerrarSesion">Cerrar sesión</button>':''}`;
 }
 async function route(){
@@ -1991,7 +1991,7 @@ async function viewFacturas(view){
       try{
         const nc = await apiJson("/cuentas", {codigo:codigo.trim(), nombre:nombre.trim(), naturaleza});
         cuentas.push({codigo:nc.codigo, nombre:nc.nombre, naturaleza:nc.naturaleza, imputable:1});
-        selCuenta.appendChild(el(`<option value="${nc.codigo}" selected>${nc.codigo} · ${nc.nombre}</option>`));
+        selCuenta.appendChild(el(`<option value="${nc.codigo}" selected>${nc.codigo} · ${escH(nc.nombre)}</option>`));
         cuentaTocada = true;
       }catch(e){ showErr(e); }
     };
@@ -2278,7 +2278,7 @@ async function viewMayor(view){
     if(!cuentas.length){ cont.innerHTML = '<p class="muted">Ninguna cuenta coincide con la búsqueda.</p>'; return; }
     cuentas.forEach(c=>{
       const p = el(`<div class="panel"></div>`);
-      let h = `<h2>${c.cuenta} · ${c.nombre} <span class="muted" style="font-weight:400">(${c.naturaleza.toLowerCase()})</span></h2>
+      let h = `<h2>${c.cuenta} · ${escH(c.nombre)} <span class="muted" style="font-weight:400">(${c.naturaleza.toLowerCase()})</span></h2>
         <table><thead><tr><th>Fecha</th><th>Asiento</th><th>Concepto</th>
         <th class="num">Debe</th><th class="num">Haber</th><th class="num">Saldo</th></tr></thead><tbody>
         <tr class="subtot"><td colspan="5">Saldo anterior</td><td class="num">${fmtc(c.saldo_anterior)}</td></tr>`;
@@ -2358,7 +2358,7 @@ async function viewCuentas(view){
     cuentas.map(c=>{
       const s = saldos[c.codigo];
       return `<tr ${c.imputable?'class="click" data-c="'+c.codigo+'"':'style="color:var(--muted)"'}>
-        <td>${c.codigo}</td><td style="padding-left:${10+nivel(c)*16}px">${c.imputable?"":"▸ "}${c.nombre}</td>
+        <td>${c.codigo}</td><td style="padding-left:${10+nivel(c)*16}px">${c.imputable?"":"▸ "}${escH(c.nombre)}</td>
         <td>${c.naturaleza.toLowerCase()}</td>
         <td class="num">${c.imputable&&s!=null?fmtc(s):""}</td></tr>`;
     }).join("") + `</tbody></table>`;
@@ -2718,7 +2718,7 @@ async function viewIntegraciones(view){
     : '<p class="muted">Sin integraciones configuradas.</p>') + `</div><div id="ev"></div>`;
   if(!ints.length) return;
   const eventos = await api("/integraciones/"+ints[0].slug+"/eventos");
-  document.getElementById("ev").innerHTML = `<div class="panel"><h2>Eventos de "${ints[0].slug}"</h2>` + tbl(
+  document.getElementById("ev").innerHTML = `<div class="panel"><h2>Eventos de "${escH(ints[0].slug)}"</h2>` + tbl(
     [{t:"ID",k:"id"},{t:"External ID",k:"external_id"},{t:"Evento",k:"tipo_evento"},
      {t:"Estado",f:r=>`<span class="${r.estado==='PROCESADO'?'ok':r.estado==='ERROR'?'bad':'muted'}">${r.estado}</span>`},
      {t:"Recibido",k:"recibido_en"}], eventos) + "</div>";

@@ -2414,9 +2414,15 @@ def factura_imagen(nombre: str):
     con = db()
     try:
         r = adjuntos_mod.leer(con, nombre)
+        # la carpeta vieja data/facturas/ es una sola para todas las empresas:
+        # solo se sirve un archivo de ahí si una factura de ESTA empresa lo usa
+        propio = r is None and con.execute(
+            "SELECT 1 FROM factura WHERE imagen = ? LIMIT 1", (nombre,)).fetchone() is not None
     finally:
         con.close()
     if r is None:
+        if not propio:
+            raise HTTPException(404, "Imagen no encontrada")
         # instalaciones viejas: archivos que quedaron en data/facturas/ antes de
         # guardarse en la base. Solo imágenes/PDF, nunca algo que el navegador ejecute.
         tipo = adjuntos_mod.TIPOS.get(".jpg" if nombre.lower().endswith(".jpeg")

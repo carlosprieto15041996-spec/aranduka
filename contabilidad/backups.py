@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import re
+
 import gzip
 import os
 import shutil
@@ -83,6 +85,9 @@ def crear_backup(destino: str | Path | None = None, *, comprimir: bool = True,
                  etiqueta: str | None = None) -> dict:
     """Copia consistente de la base de datos en uso."""
     sello = datetime.now().strftime("%Y%m%d-%H%M%S")
+    # la etiqueta va en el nombre del archivo: sin esto, "../../x" escribía
+    # fuera de la carpeta de backups
+    etiqueta = re.sub(r"[^A-Za-z0-9_-]", "", etiqueta or "")[:40]
     nombre = f"aranduka-{sello}" + (f"-{etiqueta}" if etiqueta else "")
 
     if url_postgres():

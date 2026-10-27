@@ -266,6 +266,13 @@ def test_backup_crear_listar_verificar(con, tmp_path):
     assert any(b["archivo"] == Path(r["archivo"]).name for b in backups.listar_backups())
 
 
+@_skip_pg_bkp
+def test_etiqueta_de_backup_no_sale_de_la_carpeta(con, tmp_path):
+    r = backups.crear_backup(comprimir=False, etiqueta="../../afuera")
+    assert Path(r["archivo"]).parent == backups.dir_backups()
+    assert Path(r["archivo"]).name.endswith("-afuera.db")
+
+
 def test_restaurar_exige_confirmacion(con):
     with pytest.raises(backups.ErrorBackup):   # sin confirmar=True aborta antes de tocar el archivo
         backups.restaurar("cualquier-copia.db")
