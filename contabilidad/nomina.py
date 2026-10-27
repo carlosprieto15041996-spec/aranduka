@@ -12,7 +12,9 @@ Asiento de la provisión de nómina:
     (H) 4760 IPS a pagar               9% obrero + 16,5% patronal
     (H) 4751 Retenciones IRP a pagar   IRP retenido
     (H) 4390 Anticipos al personal     anticipos recuperados
-    (H) 4650 Remuneraciones a pagar    líquido (+ otras deducciones)
+    (H) 4650 Remuneraciones a pagar    líquido
+    (H) 4660 Retenciones al personal   otras deducciones (embargos, cuotas): se
+                                       le deben a un tercero, no al empleado
 """
 from __future__ import annotations
 
@@ -200,11 +202,17 @@ def anular(con: sqlite3.Connection, nomina_id: int, fecha: str | None = None,
         raise ErrorNomina("La nómina ya está anulada")
     try:
         for col in ("asiento_pago_id", "asiento_id"):
-            if n[col]:
-                try:
-                    asientos.anular(con, n[col], fecha, usuario=usuario, commit=False)
-                except asientos.ErrorAsiento:
-                    pass
+            if not n[col]:
+                continue
+            a = con.execute("SELECT anulado FROM asiento WHERE id = ?", (n[col],)).fetchone()
+            if a is None or a["anulado"]:
+                continue        # ya revertido a mano: nada que hacer
+            try:
+                asientos.anular(con, n[col], fecha, usuario=usuario, commit=False)
+            except asientos.ErrorAsiento as ex:
+                # antes se tragaba el error (p. ej. período cerrado) y la nómina
+                # quedaba ANULADA con su asiento todavía vigente
+                raise ErrorNomina(f"No se pudo revertir el asiento: {ex}") from ex
         con.execute("UPDATE nomina SET estado = 'ANULADA' WHERE id = ?", (nomina_id,))
         auditar(con, "anular", "nomina", nomina_id, n["periodo"], usuario)
         con.commit()

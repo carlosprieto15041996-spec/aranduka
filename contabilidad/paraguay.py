@@ -194,7 +194,7 @@ def calcular_nomina(emp: Empleado, nov: Novedades, par: ParametrosPY) -> dict:
     if nov.anticipos:
         add("ANT", "Anticipos", "DEDUCCION", nov.anticipos, cuenta="4390")
     if nov.otras_deducciones:
-        add("ODE", "Otras deducciones", "DEDUCCION", nov.otras_deducciones, cuenta="4650")
+        add("ODE", "Otras deducciones", "DEDUCCION", nov.otras_deducciones, cuenta="4660")
 
     total_deducciones = sum(l["importe"] for l in lineas if l["tipo"] == "DEDUCCION")
 

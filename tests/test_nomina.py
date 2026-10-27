@@ -121,6 +121,34 @@ def test_anular_nomina_revierte(con):
     assert asientos.obtener(con, aid)["anulado"] == 1
 
 
+def test_otras_deducciones_no_quedan_como_sueldo_impago(con):
+    """Regresión: el embargo/cuota iba a 4650 junto al líquido; al pagar el
+    líquido, 4650 quedaba con saldo como si se le debiera sueldo al empleado."""
+    emp = nomina.crear_empleado(con, "Ana", 3_000_000, fecha_ingreso="2025-01-01")
+    nid = nomina.calcular(con, emp, "2026-03", "2026-03-31", {"otras_deducciones": 200_000})
+    nomina.contabilizar(con, nid)
+    nomina.pagar(con, nid, "2026-03-31")
+    saldo = lambda c: round(con.execute(
+        "SELECT COALESCE(SUM(m.debe - m.haber), 0) FROM movimiento m JOIN asiento a "
+        "ON a.id = m.asiento_id WHERE a.anulado = 0 AND m.cuenta = ?", (c,)).fetchone()[0], 2)
+    assert saldo("4650") == 0
+    assert saldo("4660") == -200_000
+
+
+def test_anular_nomina_no_oculta_un_asiento_que_no_se_pudo_revertir(con, monkeypatch):
+    emp = nomina.crear_empleado(con, "Ana López", 2_800_000)
+    nid = nomina.calcular(con, emp, "2026-01", "2026-02-05")
+    aid = nomina.contabilizar(con, nid)
+
+    def falla(*a, **k):
+        raise asientos.ErrorAsiento("El período está cerrado")
+    monkeypatch.setattr(asientos, "anular", falla)
+    with pytest.raises(ErrorNomina, match="cerrado"):
+        nomina.anular(con, nid)
+    assert nomina._nomina(con, nid)["estado"] == "CONTABILIZADA"
+    assert asientos.obtener(con, aid)["anulado"] == 0
+
+
 def test_aguinaldo_un_doceavo(con):
     emp = nomina.crear_empleado(con, "Carlos Ruiz", 3_600_000)
     for m in range(1, 13):
