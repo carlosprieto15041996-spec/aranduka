@@ -99,7 +99,8 @@ def calcular_totales(items: list[Item], dec: int = 0, *, iva_incluido: bool = Tr
     NO factura con IVA incluido (no es contribuyente paraguayo), así que
     `precio_unitario` ya es la base y el IVA autoliquidado se suma aparte, en vez
     de extraerse de adentro del bruto."""
-    g10 = i10 = g5 = i5 = ex = exp_ = tot = 0.0
+    g10 = i10 = g5 = i5 = ex = exp_ = 0.0
+    b10 = b5 = 0.0      # bruto (con IVA) por tasa
     for it in items:
         bruto = it.cantidad * it.precio_unitario
         if abs(it.iva_tasa - IVA_10) < 1e-6 or abs(it.iva_tasa - IVA_5) < 1e-6:
@@ -107,31 +108,37 @@ def calcular_totales(items: list[Item], dec: int = 0, *, iva_incluido: bool = Tr
             if iva_incluido:
                 base = bruto / (1 + tasa)
                 iva_it = bruto - base
-                tot += bruto
             else:
                 # el proveedor exterior NO factura IVA: "total" (lo que se le debe)
                 # es la base tal cual; el IVA autoliquidado es un pasivo aparte con
                 # el fisco, no algo que se le sume a lo que se le paga al proveedor.
                 base = bruto
                 iva_it = bruto * tasa
-                tot += base
             if tasa == IVA_10:
-                g10 += base; i10 += iva_it
+                g10 += base; i10 += iva_it; b10 += bruto
             else:
-                g5 += base; i5 += iva_it
+                g5 += base; i5 += iva_it; b5 += bruto
         else:
             if abs(it.iva_tasa) > 1e-6:
                 # antes una tasa mal tipeada (7%, 10 en vez de 0.10) se tomaba
                 # en silencio como exenta y el IVA desaparecía del asiento
                 raise ErrorFactura(f"Tasa de IVA inválida: {it.iva_tasa!r} (usar 0.10, 0.05 o 0)")
-            tot += bruto
             if _afectacion(it) == "EXPORTACION":
                 exp_ += bruto
             else:
                 ex += bruto
     r = lambda x: round(x, dec)
-    return {"gravado_10": r(g10), "iva_10": r(i10), "gravado_5": r(g5), "iva_5": r(i5),
-            "exento": r(ex), "exportacion": r(exp_), "total": r(tot)}
+    g10, g5, ex, exp_ = r(g10), r(g5), r(ex), r(exp_)
+    if iva_incluido:
+        # el IVA sale por diferencia del bruto redondeado: redondear base e IVA
+        # por separado podía dar 1 Gs más que el total (cantidades con decimales)
+        i10, i5 = r(r(b10) - g10), r(r(b5) - g5)
+        tot = r(b10) + r(b5) + ex + exp_
+    else:
+        i10, i5 = r(i10), r(i5)
+        tot = g10 + g5 + ex + exp_
+    return {"gravado_10": g10, "iva_10": i10, "gravado_5": g5, "iva_5": i5,
+            "exento": ex, "exportacion": exp_, "total": r(tot)}
 
 
 def sugerir_cuenta(con, tipo: str, tercero_id: int | None,

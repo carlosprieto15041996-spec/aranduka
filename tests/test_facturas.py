@@ -912,3 +912,12 @@ def test_edicion_fallida_no_borra_la_factura_original(con):
                         items=[{"descripcion": "x", "precio_unitario": 11000, "sku": "NOEXISTE"}])
     assert facturas.obtener(con, fid) is not None
     assert con.execute("SELECT COUNT(*) FROM documento").fetchone()[0] == 2
+
+
+def test_cantidades_con_decimales_cuadran_al_guarani():
+    """Regresión: base e IVA redondeados por separado sumaban 1 Gs más que el
+    total con cantidades fraccionarias."""
+    its = [Item("a", 1000, 2.5, 0.10), Item("b", 1007, 2.5, 0.05), Item("c", 1003, 2.5, 0)]
+    t = facturas.calcular_totales(its, 0)
+    assert (t["gravado_10"] + t["iva_10"] + t["gravado_5"] + t["iva_5"]
+            + t["exento"] + t["exportacion"]) == t["total"]
