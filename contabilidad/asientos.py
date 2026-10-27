@@ -191,7 +191,7 @@ def anular(con: sqlite3.Connection, asiento_id: int, fecha: str | None = None,
 
 
 def eliminar_huerfano(con: sqlite3.Connection, asiento_id: int,
-                      usuario: str = "sistema") -> None:
+                      usuario: str = "sistema", *, commit: bool = True) -> None:
     """Borra un asiento que quedó suelto: sin factura, nota, cobro/pago ni retención
     que lo apunten. Sirve para limpiar los que dejó un borrado a medias."""
     if obtener(con, asiento_id) is None:
@@ -215,7 +215,8 @@ def eliminar_huerfano(con: sqlite3.Connection, asiento_id: int,
     con.execute("DELETE FROM movimiento WHERE asiento_id = ?", (asiento_id,))
     con.execute("DELETE FROM asiento WHERE id = ?", (asiento_id,))
     auditar(con, "eliminar_huerfano", "asiento", asiento_id, None, usuario)
-    con.commit()
+    if commit:
+        con.commit()
 
 
 def listar(con: sqlite3.Connection, ejercicio_anio: int | None = None,

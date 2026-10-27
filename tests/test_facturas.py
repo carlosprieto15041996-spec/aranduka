@@ -856,3 +856,37 @@ def test_ocr_lectura_limpia_no_avisa():
     c = ocr._normalizar_vision({**_BASE_OCR, "gravado_10": "100.000", "iva_10": "10.000",
                                 "total": "110.000"})
     assert c["revisar"] == [] and c["confianza"] == 1.0
+
+
+def test_factura_no_borra_documento_de_cartera_cargado_a_mano(con):
+    """Un documento cargado a mano en cartera, con el mismo número que una
+    factura nueva, se borraba (con su asiento) en silencio."""
+    from contabilidad import cartera
+    cli = terceros.crear(con, "CLIENTE", "Cli", "80000003-3")
+    cartera.registrar_documento(con, cli, "001-001-0000099", "2026-03-01", 50000)
+    with pytest.raises(Exception, match="Ya existe"):
+        facturas.registrar(con, "VENTA", cli, "001-001-0000099", "2026-03-02",
+                           [Item("x", 11000, 1, 0.10)], condicion="CREDITO")
+    assert con.execute("SELECT COUNT(*) FROM documento").fetchone()[0] == 1
+
+
+def test_edicion_fallida_no_borra_la_factura_original(con):
+    """La limpieza de huérfanos comiteaba por dentro: si la edición fallaba
+    después, la factura original ya estaba borrada para siempre."""
+    from contabilidad.asientos import Linea
+    cli = terceros.crear(con, "CLIENTE", "Cli", "80000003-3")
+    fid = facturas.registrar(con, "VENTA", cli, "001-001-0000001", "2026-03-02",
+                             [Item("x", 11000, 1, 0.10)], condicion="CREDITO")
+    # un huérfano viejo con el número destino (asiento ajeno, sin factura)
+    aid = asientos.registrar(con, "2026-03-01", "viejo", [Linea("4300", debe=1000),
+                                                         Linea("7000", haber=1000)])
+    con.execute("INSERT INTO documento (tercero_id, sentido, numero, fecha, vencimiento, "
+                "importe, asiento_id, asiento_auto) VALUES (?, 'COBRAR', '001-001-0000099', "
+                "'2026-03-01', '2026-03-01', 1000, ?, 0)", (cli, aid))
+    con.commit()
+    with pytest.raises(Exception):
+        facturas.editar(con, fid, tercero_id=cli, numero="001-001-0000099",
+                        fecha="2026-03-02", condicion="CREDITO",
+                        items=[{"descripcion": "x", "precio_unitario": 11000, "sku": "NOEXISTE"}])
+    assert facturas.obtener(con, fid) is not None
+    assert con.execute("SELECT COUNT(*) FROM documento").fetchone()[0] == 2

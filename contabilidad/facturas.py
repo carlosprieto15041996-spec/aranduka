@@ -304,8 +304,13 @@ def _limpiar_documento_huerfano(con, tercero_id: int, numero: str, sentido: str,
     limpieza forme parte de su propia transacción: un commit acá adentro la
     dejaría irreversible aunque el resto de `registrar()` fallara después.
     """
+    # Solo los que dejó una factura a medias: asiento ajeno (el de la factura,
+    # asiento_auto=0). Un documento cargado a mano en cartera (con su propio
+    # asiento o sin asiento, p. ej. un saldo inicial) no se toca nunca: antes se
+    # borraba con su asiento si alguien cargaba una factura con el mismo número.
     docs = con.execute(
-        "SELECT id, asiento_id FROM documento WHERE tercero_id = ? AND sentido = ? AND numero = ?",
+        "SELECT id, asiento_id FROM documento WHERE tercero_id = ? AND sentido = ? "
+        "AND numero = ? AND asiento_auto = 0 AND asiento_id IS NOT NULL",
         (tercero_id, sentido, numero),
     ).fetchall()
     for d in docs:
@@ -318,7 +323,8 @@ def _limpiar_documento_huerfano(con, tercero_id: int, numero: str, sentido: str,
         con.execute("DELETE FROM documento WHERE id = ?", (d["id"],))
         if d["asiento_id"]:
             try:
-                asientos.eliminar_huerfano(con, d["asiento_id"], usuario="sistema")
+                asientos.eliminar_huerfano(con, d["asiento_id"], usuario="sistema",
+                                           commit=False)
             except Exception:  # noqa: BLE001
                 pass
     if commit:
