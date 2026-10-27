@@ -84,8 +84,23 @@ def registrar(con: sqlite3.Connection, clase: str, tipo: str, tercero_id: int,
             raise ErrorNota(
                 "No se pueden emitir NC/ND contra facturas de importación o "
                 "servicio del exterior en esta versión")
-        if clase == "NC" and tot["total"] > fac["total"] + 0.005:
-            raise ErrorNota("Una NC no puede superar el total de la factura")
+        if fac["estado"] == "ANULADA":
+            # antes la nota "revivía" la cuenta a cobrar/pagar de una factura
+            # ya anulada (el documento volvía a PENDIENTE)
+            raise ErrorNota("La factura está anulada: no admite notas de crédito ni débito")
+        if clase == "NC":
+            # se suman las notas vigentes: varias NC chicas tampoco pueden
+            # devolver más de lo facturado (más las ND que lo aumentaron)
+            previo = con.execute(
+                "SELECT COALESCE(SUM(CASE WHEN clase = 'NC' THEN total ELSE -total END), 0) "
+                "FROM nota WHERE factura_id = ? AND estado != 'ANULADA'",
+                (factura_id,)).fetchone()[0]
+            disponible = round(fac["total"] - previo, dec)
+            if tot["total"] > disponible + 0.005:
+                raise ErrorNota(
+                    "Una NC no puede superar el total de la factura" if previo == 0 else
+                    f"Las notas de crédito superarían el total de la factura "
+                    f"(queda {disponible:,.0f} por acreditar)".replace(",", "."))
         cuenta = cuenta or fac["cuenta"]
     cuenta = cuenta or ("7000" if tipo == "VENTA" else "6000")
     # la nota corrige a su factura: hereda el centro de costo para que el
