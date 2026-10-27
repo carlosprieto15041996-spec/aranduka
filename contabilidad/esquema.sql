@@ -722,7 +722,8 @@ CREATE TABLE IF NOT EXISTS usuario (
     creado_en     TEXT NOT NULL DEFAULT (datetime('now')),
     ultimo_acceso TEXT,
     totp_secret   TEXT,                    -- clave TOTP; NULL hasta que se confirma el 2do factor
-    totp_activo   INTEGER NOT NULL DEFAULT 0
+    totp_activo   INTEGER NOT NULL DEFAULT 0,
+    totp_ultimo_paso INTEGER               -- último paso TOTP aceptado: un código no se acepta dos veces
 );
 
 CREATE TABLE IF NOT EXISTS sesion (

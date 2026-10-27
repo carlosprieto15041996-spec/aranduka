@@ -3511,6 +3511,8 @@ function renderSetup(msg){
       <input id="su-pass" type="password" autocomplete="new-password">
       <label for="su-pass2">Repetir contraseña</label>
       <input id="su-pass2" type="password" autocomplete="new-password">
+      ${CFG.setup_pide_codigo ? `<label for="su-cod">Código de instalación</label>
+      <input id="su-cod" type="password" autocomplete="off">` : ""}
       <button class="act" type="submit">Crear y entrar</button>
     </form>`);
   document.getElementById("su-form").onsubmit = async (e)=>{
@@ -3522,7 +3524,8 @@ function renderSetup(msg){
       const r = await apiJson("/auth/setup", {
         usuario: document.getElementById("su-user").value,
         nombre: document.getElementById("su-nombre").value || "Administrador",
-        clave: p});
+        clave: p,
+        codigo_setup: (document.getElementById("su-cod")||{}).value || null});
       TOKEN = r.token;
       try{ localStorage.setItem("contable_token", TOKEN); sessionStorage.setItem("contable_in","1"); }catch(e){}
       CFG.necesita_setup = false;

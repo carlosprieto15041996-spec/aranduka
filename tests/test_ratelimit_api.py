@@ -59,3 +59,26 @@ def test_proxy_saltos_toma_la_ip_que_agrego_el_proxy(cliente, monkeypatch):
     r = cliente.post("/auth/login", json={"usuario": "u1", "clave": "clave-larga-123"},
                      headers={"X-Forwarded-For": "10.9.9.9, 5.6.7.8"})
     assert r.status_code == 429
+
+
+def test_x_forwarded_for_solo_no_esquiva_el_limite(cliente):
+    """Sin CF-Connecting-IP ni ARANDUKA_PROXY_SALTOS se tomaba el primer
+    X-Forwarded-For, que lo inventa el cliente: ahora se usa la conexión."""
+    for i in range(30):
+        cliente.post("/auth/login", json={"usuario": f"nadie{i}", "clave": "x"},
+                     headers={"X-Forwarded-For": f"10.0.0.{i}"})
+    r = cliente.post("/auth/login", json={"usuario": "u1", "clave": "clave-larga-123"},
+                     headers={"X-Forwarded-For": "10.9.9.9"})
+    assert r.status_code == 429
+
+
+def test_cf_connecting_ip_se_puede_desconfiar(cliente, monkeypatch):
+    """Fuera de Cloudflare (p. ej. Northflank) el cliente puede mandar su propio
+    CF-Connecting-IP: con ARANDUKA_CONFIAR_CF=0 se ignora."""
+    monkeypatch.setenv("ARANDUKA_CONFIAR_CF", "0")
+    for i in range(30):
+        cliente.post("/auth/login", json={"usuario": f"nadie{i}", "clave": "x"},
+                     headers={"CF-Connecting-IP": f"10.0.0.{i}"})
+    r = cliente.post("/auth/login", json={"usuario": "u1", "clave": "clave-larga-123"},
+                     headers={"CF-Connecting-IP": "10.9.9.9"})
+    assert r.status_code == 429

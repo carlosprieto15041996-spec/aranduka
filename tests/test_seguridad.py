@@ -59,6 +59,39 @@ def test_login_se_bloquea_tras_muchos_intentos(con):
     assert seguridad.login(con, "otro", "clave-correcta-2")["token"]
 
 
+def test_bloqueo_de_un_atacante_no_deja_afuera_al_usuario_desde_otra_ip(con):
+    # antes el bloqueo contaba por usuario sin importar la IP: cualquiera que
+    # supiera el nombre (p. ej. 'admin') lo dejaba afuera para siempre.
+    seguridad.crear_usuario(con, "jefa", "J", "clave-correcta-3", rol="AUDITOR")
+    for _ in range(seguridad.LOGIN_MAX_INTENTOS):
+        with pytest.raises(seguridad.ErrorSeguridad):
+            seguridad.login(con, "jefa", "mala", ip="6.6.6.6")
+    with pytest.raises(seguridad.ErrorSeguridad, match="Demasiados intentos"):
+        seguridad.login(con, "jefa", "clave-correcta-3", ip="6.6.6.6")
+    # la dueña de la cuenta, desde su IP, entra igual
+    assert seguridad.login(con, "jefa", "clave-correcta-3", ip="1.1.1.1")["token"]
+
+
+def test_ataque_repartido_en_muchas_ips_igual_se_frena(con):
+    seguridad.crear_usuario(con, "jefe", "J", "clave-correcta-4", rol="AUDITOR")
+    for i in range(seguridad.LOGIN_MAX_INTENTOS_TOTAL):
+        with pytest.raises(seguridad.ErrorSeguridad):
+            seguridad.login(con, "jefe", "mala", ip=f"10.0.{i // 250}.{i % 250}")
+    with pytest.raises(seguridad.ErrorSeguridad, match="Demasiados intentos"):
+        seguridad.login(con, "jefe", "clave-correcta-4", ip="1.1.1.1")
+
+
+def test_codigo_mfa_no_se_puede_reusar(con):
+    uid = seguridad.crear_usuario(con, "mfa2", "M", "clave-fuerte-2", rol="AUDITOR")
+    r = seguridad.mfa_generar_secreto(con, uid)
+    seguridad.mfa_confirmar(con, uid, _codigo_valido(r["secreto"]))
+    codigo = _codigo_valido(r["secreto"])
+    assert seguridad.login(con, "mfa2", "clave-fuerte-2", codigo_totp=codigo)["token"]
+    # el mismo código, robado o mirado por encima del hombro, ya no sirve
+    with pytest.raises(seguridad.ErrorSeguridad, match="Código incorrecto"):
+        seguridad.login(con, "mfa2", "clave-fuerte-2", codigo_totp=codigo)
+
+
 def test_login_exitoso_limpia_el_contador(con):
     seguridad.crear_usuario(con, "distraida", "D", "clave-buena-9", rol="AUDITOR")
     for _ in range(seguridad.LOGIN_MAX_INTENTOS - 1):
