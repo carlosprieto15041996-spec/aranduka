@@ -273,6 +273,32 @@ def test_etiqueta_de_backup_no_sale_de_la_carpeta(con, tmp_path):
     assert Path(r["archivo"]).name.endswith("-afuera.db")
 
 
+@pytest.mark.skipif(_EN_PG, reason="caso SQLite (en PostgreSQL usa pg_dump por empresa)")
+def test_backup_incluye_la_contabilidad_de_cada_empresa(control):
+    """Regresión: la copia guardaba solo la base de control (usuarios y lista
+    de empresas): la contabilidad de los clientes no se respaldaba."""
+    from contabilidad import empresas, terceros
+    from contabilidad.db import conectar_empresa
+    slug = empresas.crear(control, "Cliente Respaldado")["slug"]
+    c = conectar_empresa(slug)
+    terceros.crear(c, "CLIENTE", "Dato importante")
+    c.close()
+    r = backups.crear_backup()
+    assert r["empresas"] == 1
+    assert all(b["archivo"].startswith("aranduka-") and "." in b["archivo"]
+               for b in backups.listar_backups())
+    c = conectar_empresa(slug)
+    c.execute("DELETE FROM tercero")
+    c.commit()
+    c.close()
+    control.close()
+    res = backups.restaurar(Path(r["archivo"]).name, confirmar=True)
+    assert res["empresas"] == 1
+    c = conectar_empresa(slug)
+    assert c.execute("SELECT COUNT(*) FROM tercero WHERE nombre = 'Dato importante'").fetchone()[0] == 1
+    c.close()
+
+
 def test_restaurar_exige_confirmacion(con):
     with pytest.raises(backups.ErrorBackup):   # sin confirmar=True aborta antes de tocar el archivo
         backups.restaurar("cualquier-copia.db")

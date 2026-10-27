@@ -16,7 +16,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from .db import auditar, conectar, ruta_db, url_postgres
+from .db import auditar, conectar, dir_empresas, dsn_empresa, ruta_db, url_postgres
 
 
 def dir_backups() -> Path:
@@ -65,14 +65,99 @@ def _resolver(archivo: str | Path) -> Path:
     return p if p.is_absolute() else dir_backups() / p
 
 
-def _pg_backup(carpeta: Path, nombre: str) -> Path:
+def _carpeta_empresas(copia: Path) -> Path:
+    """Las bases de cada empresa van en una carpeta hermana de la copia de la
+    base de control: aranduka-<sello>.db.gz -> aranduka-<sello>.empresas/"""
+    base = copia.name
+    for suf in (".gz", ".db", ".sql"):
+        if base.endswith(suf):
+            base = base[: -len(suf)]
+    return copia.with_name(base + ".empresas")
+
+
+def _slugs_pg() -> list[str]:
+    con = conectar()
+    try:
+        return [r[0] for r in con.execute("SELECT slug FROM empresa ORDER BY slug")]
+    except Exception:  # noqa: BLE001 — base sin multiempresa
+        con.rollback()
+        return []
+    finally:
+        con.close()
+
+
+def _copiar_empresas(copia: Path) -> int:
+    """Copia la base de cada empresa. Antes la copia tenía solo la base de
+    control (usuarios y lista de empresas) y ninguna contabilidad."""
+    carpeta = _carpeta_empresas(copia)
+    n = 0
+    if url_postgres():
+        for slug in _slugs_pg():
+            carpeta.mkdir(parents=True, exist_ok=True)
+            _pg_backup(carpeta, slug, dsn_empresa(slug))
+            n += 1
+        return n
+    origen = dir_empresas()
+    if not origen.is_dir():
+        return 0
+    for db in sorted(origen.glob("*.db")):
+        carpeta.mkdir(parents=True, exist_ok=True)
+        tmp = carpeta / db.name
+        src, dst = sqlite3.connect(db), sqlite3.connect(tmp)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        if not _integridad(tmp):
+            raise ErrorBackup(f"La copia de la empresa {db.stem} no pasó la verificación")
+        with open(tmp, "rb") as f_in, gzip.open(carpeta / f"{db.name}.gz", "wb") as f_out:
+            shutil.copyfileobj(f_in, f_out)
+        tmp.unlink()
+        n += 1
+    return n
+
+
+def _restaurar_empresas(copia: Path) -> int:
+    carpeta = _carpeta_empresas(copia)
+    if not carpeta.is_dir():
+        return 0
+    n = 0
+    if url_postgres():
+        for f in sorted(carpeta.glob("*.sql.gz")):
+            slug = f.name[: -len(".sql.gz")]
+            proc = subprocess.run(["psql", "--quiet", "--set", "ON_ERROR_STOP=1", dsn_empresa(slug)],
+                                  input=gzip.open(f, "rb").read(), capture_output=True)
+            if proc.returncode != 0:
+                raise ErrorBackup(f"psql falló en la empresa {slug}: "
+                                  f"{proc.stderr.decode(errors='replace')[:300]}")
+            n += 1
+        return n
+    destino_dir = dir_empresas()
+    destino_dir.mkdir(parents=True, exist_ok=True)
+    sello = datetime.now().strftime("%Y%m%d-%H%M%S")
+    for f in sorted(carpeta.glob("*.db.gz")):
+        actual = destino_dir / f.name[: -len(".gz")]
+        tmp = actual.with_suffix(".restore.tmp")
+        _descomprimir(f, tmp)
+        if not _integridad(tmp):
+            tmp.unlink(missing_ok=True)
+            raise ErrorBackup(f"La copia de la empresa {actual.stem} está corrupta")
+        if actual.exists():
+            shutil.copyfile(actual, actual.with_name(f"{actual.stem}-pre-restore-{sello}.db"))
+        tmp.replace(actual)
+        n += 1
+    return n
+
+
+def _pg_backup(carpeta: Path, nombre: str, dsn: str | None = None) -> Path:
     if not shutil.which("pg_dump"):
         raise ErrorBackup(
             "PostgreSQL: falta 'pg_dump' en el PATH. Instalá el cliente de PostgreSQL "
             "(postgresql-client) o usá las copias automáticas de tu proveedor (Neon, Supabase…).")
     final = carpeta / f"{nombre}.sql.gz"
     proc = subprocess.run(
-        ["pg_dump", "--no-owner", "--no-privileges", "--clean", "--if-exists", url_postgres()],
+        ["pg_dump", "--no-owner", "--no-privileges", "--clean", "--if-exists", dsn or url_postgres()],
         capture_output=True)
     if proc.returncode != 0:
         raise ErrorBackup(f"pg_dump falló: {proc.stderr.decode(errors='replace')[:300]}")
@@ -97,6 +182,7 @@ def crear_backup(destino: str | Path | None = None, *, comprimir: bool = True,
         if not _integridad(final):
             final.unlink(missing_ok=True)
             raise ErrorBackup("El volcado de PostgreSQL no pasó la verificación de integridad")
+        n_emp = _copiar_empresas(final)
         con = conectar()
         try:
             auditar(con, "backup", "base_datos", None, final.name)
@@ -104,7 +190,7 @@ def crear_backup(destino: str | Path | None = None, *, comprimir: bool = True,
         finally:
             con.close()
         return {"archivo": str(final), "bytes": final.stat().st_size,
-                "comprimido": True, "sello": sello, "motor": "postgresql"}
+                "comprimido": True, "sello": sello, "motor": "postgresql", "empresas": n_emp}
 
     origen = ruta_db()
     if not origen.exists():
@@ -133,6 +219,7 @@ def crear_backup(destino: str | Path | None = None, *, comprimir: bool = True,
         tmp.unlink()
     elif destino:
         shutil.move(str(tmp), final)
+    n_emp = _copiar_empresas(final)
 
     con = conectar(origen)
     try:
@@ -141,7 +228,7 @@ def crear_backup(destino: str | Path | None = None, *, comprimir: bool = True,
     finally:
         con.close()
     return {"archivo": str(final), "bytes": final.stat().st_size,
-            "comprimido": final.suffix == ".gz", "sello": sello}
+            "comprimido": final.suffix == ".gz", "sello": sello, "empresas": n_emp}
 
 
 def listar_backups() -> list[dict]:
@@ -151,6 +238,8 @@ def listar_backups() -> list[dict]:
     filas = []
     copias = list(carpeta.glob("aranduka-*")) + list(carpeta.glob("contabilidad-*"))
     for p in sorted(copias, key=lambda x: x.name, reverse=True):
+        if not p.is_file():
+            continue        # carpeta .empresas/ de una copia
         st = p.stat()
         filas.append({"archivo": p.name, "bytes": st.st_size,
                       "modificado": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds")})
@@ -178,9 +267,11 @@ def restaurar(archivo: str | Path, *, confirmar: bool = False) -> dict:
                               input=datos, capture_output=True)
         if proc.returncode != 0:
             raise ErrorBackup(f"psql falló: {proc.stderr.decode(errors='replace')[:300]}")
+        n_emp = _restaurar_empresas(origen)
         from .db import _INICIALIZADAS
         _INICIALIZADAS.clear()
-        return {"restaurado_desde": origen.name, "respaldo_previo": None, "motor": "postgresql"}
+        return {"restaurado_desde": origen.name, "respaldo_previo": None, "motor": "postgresql",
+                "empresas": n_emp}
 
     actual = ruta_db()
     tmp = actual.with_suffix(".restore.tmp")
@@ -209,7 +300,9 @@ def restaurar(archivo: str | Path, *, confirmar: bool = False) -> dict:
     # filesystem, y una interrupción a mitad de esa copia dejaría la base de
     # producción truncada; el rename atómico no tiene ese estado intermedio.
     tmp.replace(actual)
-    return {"restaurado_desde": origen.name, "respaldo_previo": respaldo.name if respaldo else None}
+    n_emp = _restaurar_empresas(origen)
+    return {"restaurado_desde": origen.name, "respaldo_previo": respaldo.name if respaldo else None,
+            "empresas": n_emp}
 
 
 def verificar(archivo: str | Path) -> bool:

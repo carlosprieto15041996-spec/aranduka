@@ -355,7 +355,7 @@ def test_eliminar_borra_la_base(control):
     def base_existe():
         dsn = _db.url_postgres()
         if not dsn:
-            return (_db.RAIZ / "data" / "empresas" / f"{slug}.db").exists()
+            return _db.ruta_empresa_sqlite(slug).exists()
         import psycopg
         adm = psycopg.connect(_db._dsn_con_db(dsn, "postgres"), autocommit=True)
         try:
@@ -369,3 +369,30 @@ def test_eliminar_borra_la_base(control):
     empresas.eliminar(control, slug)
     assert empresas.listar(control) == []
     assert not base_existe()
+
+
+def test_empresa_nueva_no_hereda_un_archivo_sobrante(control):
+    """Regresión (SQLite): si quedaba <slug>.db de una empresa borrada a medias,
+    la empresa nueva con el mismo nombre arrancaba con los datos de la vieja."""
+    import contabilidad.db as _db
+    if _db.url_postgres():
+        pytest.skip("caso SQLite; PostgreSQL ya tira la base residual")
+    from contabilidad import terceros
+    slug = empresas.crear(control, "Reciclada")["slug"]
+    c = _db.conectar_empresa(slug)
+    terceros.crear(c, "CLIENTE", "Cliente de la vieja")
+    c.close()
+    # se borra del directorio pero el archivo queda
+    control.execute("DELETE FROM empresa WHERE slug = ?", (slug,))
+    control.commit()
+    assert _db.ruta_empresa_sqlite(slug).exists()
+    slug2 = empresas.crear(control, "Reciclada")["slug"]
+    assert slug2 == slug
+    c = _db.conectar_empresa(slug2)
+    assert c.execute("SELECT COUNT(*) FROM tercero WHERE nombre = 'Cliente de la vieja'").fetchone()[0] == 0
+    c.close()
+
+
+def test_bases_de_empresa_van_al_lado_de_la_base_de_control(control, tmp_path):
+    import contabilidad.db as _db
+    assert _db.dir_empresas() == tmp_path / "empresas"
