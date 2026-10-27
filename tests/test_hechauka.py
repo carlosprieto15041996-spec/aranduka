@@ -82,3 +82,13 @@ def test_hechauka_no_esta_en_la_api(con):
     # el módulo sí sigue disponible para uso programático
     from contabilidad import hechauka
     assert hechauka.libro_compras(con, "2026-03")["formulario"] == 211
+
+
+def test_nc_a_consumidor_final_resta_del_consolidado(datos):
+    from contabilidad import notas
+    cf = datos.execute("SELECT id FROM tercero WHERE nombre = 'Mostrador'").fetchone()[0]
+    fid = datos.execute("SELECT id FROM factura WHERE numero = '001-001-0000009'").fetchone()[0]
+    notas.registrar(datos, "NC", "VENTA", cf, "001-001-9000001", "2026-03-07",
+                    [Item("Devolución", 110_000, 1, 0.10)], factura_id=fid)
+    cons = [f for f in he.libro_ventas(datos, "2026-03")["filas"] if f["nombre"] == "CONSUMIDOR FINAL"][0]
+    assert (cons["v10"], cons["i10"]) == (400_000, 40_000)   # 500.000 - 100.000

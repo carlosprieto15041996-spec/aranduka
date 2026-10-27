@@ -154,9 +154,11 @@ def _detalle_ventas(con, periodo):
                     "fecha": _fecha_set(hasta), "timbrado": "0",
                     "v10": 0, "i10": 0, "v5": 0, "i5": 0, "ex": 0, "cond": 1, "cuotas": 0,
                 }
-            consolidado["v10"] += v10; consolidado["i10"] += i10
-            consolidado["v5"] += v5; consolidado["i5"] += i5
-            consolidado["ex"] += ex
+            # una NC a consumidor final RESTA del consolidado (antes sumaba)
+            sg = c.get("signo", 1)
+            consolidado["v10"] += sg * v10; consolidado["i10"] += sg * i10
+            consolidado["v5"] += sg * v5; consolidado["i5"] += sg * i5
+            consolidado["ex"] += sg * ex
             continue
         ruc, dv = _ruc_dv(nif, RUC_CONSUMIDOR_FINAL)
         cond = 1 if (c.get("condicion") or "CONTADO").upper() == "CONTADO" else 2
