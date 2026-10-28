@@ -58,3 +58,43 @@ def test_diagnostico_ocr_ya_no_es_publico(cliente):
     # antes vivía en /salud/ocr (abierto) y mostraba qué claves de IA estaban cargadas
     assert cliente.get("/salud/ocr").status_code == 404
     assert cliente.get("/estudio/diagnostico-ocr").status_code == 401
+
+
+def test_favicon_existe(cliente):
+    r = cliente.get("/favicon.ico")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+
+
+def test_datos_absurdos_dan_422_y_no_500(cliente, monkeypatch):
+    from contabilidad import empresas
+    from contabilidad.db import conectar
+    monkeypatch.delenv("ARANDUKA_SETUP_TOKEN", raising=False)
+    tok = cliente.post("/auth/setup", json=ALTA).json()["token"]
+    c = conectar()
+    slug = empresas.crear(c, "Validaciones")["slug"]
+    c.close()
+    h = {"Authorization": f"Bearer {tok}", "X-Empresa": slug}
+    assert cliente.post("/terceros", headers=h, json={"tipo": "CLIENTE", "nombre": ""}).status_code == 422
+    r = cliente.post("/terceros", headers=h, json={"tipo": "CLIENTE", "nombre": "Ok"})
+    assert r.status_code in (200, 201), r.text
+    tid = r.json()["id"] if isinstance(r.json(), dict) else r.json()
+    fac = {"tipo": "VENTA", "tercero_id": tid, "numero": "001-001-0000001", "fecha": "2026-01-10",
+           "items": [{"descripcion": "x", "precio_unitario": 1e300}]}
+    assert cliente.post("/facturas", headers=h, json=fac).status_code == 422
+    fac["items"] = [{"descripcion": "x", "precio_unitario": 1000, "cantidad": 0}]
+    assert cliente.post("/facturas", headers=h, json=fac).status_code == 422
+
+
+def test_subida_enorme_da_413(cliente, monkeypatch):
+    from api import main
+    monkeypatch.delenv("ARANDUKA_SETUP_TOKEN", raising=False)
+    tok = cliente.post("/auth/setup", json=ALTA).json()["token"]
+    from contabilidad import empresas
+    from contabilidad.db import conectar
+    c = conectar()
+    slug = empresas.crear(c, "Subidas")["slug"]
+    c.close()
+    h = {"Authorization": f"Bearer {tok}", "X-Empresa": slug}
+    grande = b"a;b\n" * (6 * 1024 * 1024)        # ~24 MB > 20 MB
+    r = cliente.post("/importar/terceros", headers=h, files={"archivo": ("x.csv", grande, "text/csv")})
+    assert r.status_code == 413

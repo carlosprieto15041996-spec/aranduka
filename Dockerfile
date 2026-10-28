@@ -23,6 +23,9 @@ ENV ARANDUKA_BUILD=$ARANDUKA_BUILD
 
 # SQLite por defecto (volumen); PostgreSQL si se define DATABASE_URL.
 ENV CONTABILIDAD_DB=/data/contabilidad.db
+# Login obligatorio: un servidor nunca arranca abierto (la primera visita pide
+# crear el administrador). Para una prueba local sin login: -e ARANDUKA_SEGURIDAD_ACTIVA=0
+ENV ARANDUKA_SEGURIDAD_ACTIVA=1
 ENV PORT=8000
 VOLUME ["/data"]
 EXPOSE 8000

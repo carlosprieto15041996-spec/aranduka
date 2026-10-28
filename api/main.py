@@ -464,20 +464,20 @@ def eliminar_asiento_huerfano(asiento_id: int):
 # ---------- terceros y cartera ----------
 class TerceroIn(BaseModel):
     tipo: str
-    nombre: str
-    nif: Optional[str] = None
-    email: Optional[str] = None
-    cuenta: Optional[str] = None
-    dias_pago: int = 30
+    nombre: str = Field(min_length=1, max_length=200)
+    nif: Optional[str] = Field(None, max_length=30)
+    email: Optional[str] = Field(None, max_length=200)
+    cuenta: Optional[str] = Field(None, max_length=20)
+    dias_pago: int = Field(30, ge=0, le=3650)
     es_exterior: bool = False
 
 
 class TerceroEditIn(BaseModel):
-    nombre: Optional[str] = None
-    nif: Optional[str] = None
-    email: Optional[str] = None
-    cuenta: Optional[str] = None
-    dias_pago: Optional[int] = None
+    nombre: Optional[str] = Field(None, min_length=1, max_length=200)
+    nif: Optional[str] = Field(None, max_length=30)
+    email: Optional[str] = Field(None, max_length=200)
+    cuenta: Optional[str] = Field(None, max_length=20)
+    dias_pago: Optional[int] = Field(None, ge=0, le=3650)
     es_exterior: Optional[bool] = None
 
 
@@ -800,13 +800,22 @@ def crear_banco(c: CuentaBancariaIn):
         con.close()
 
 
+async def _leer_subida(archivo: UploadFile, max_mb: int) -> bytes:
+    """Lee un archivo subido con tope: sin esto, un archivo de varios GB se
+    cargaba entero en memoria y tumbaba el servidor."""
+    datos = await archivo.read(max_mb * 1024 * 1024 + 1)
+    if len(datos) > max_mb * 1024 * 1024:
+        raise HTTPException(413, f"El archivo supera el máximo de {max_mb} MB")
+    return datos
+
+
 @app.post("/bancos/{cb_id}/importar", dependencies=[Perm("banco.conciliar")])
 async def importar_extracto(cb_id: int, archivo: UploadFile = File(...),
                             delimiter: str = ";", decimal: str = ","):
     import tempfile
+    data = await _leer_subida(archivo, 10)
     con = db()
     try:
-        data = await archivo.read()
         with tempfile.NamedTemporaryFile("wb", suffix=".csv", delete=False) as tmp:
             tmp.write(data)
             ruta = tmp.name
@@ -824,9 +833,9 @@ async def importar_extracto(cb_id: int, archivo: UploadFile = File(...),
 @app.post("/bancos/{cb_id}/importar-ofx", dependencies=[Perm("banco.conciliar")])
 async def importar_extracto_ofx_ep(cb_id: int, archivo: UploadFile = File(...)):
     import tempfile
+    data = await _leer_subida(archivo, 10)
     con = db()
     try:
-        data = await archivo.read()
         with tempfile.NamedTemporaryFile("wb", suffix=".ofx", delete=False) as tmp:
             tmp.write(data)
             ruta = tmp.name
@@ -1073,6 +1082,14 @@ _PARAMS_SOLO_EDITOR = ("fe_csc",)
 # parametro.editar un CONTADOR podía redirigir los avisos por correo o la URL
 # de consulta de RUC a un servidor suyo.
 _PARAMS_SOLO_ADMIN = ("seguridad_", "smtp_", "avisos_", "ruc_lookup_", "salud_", "ocr_")
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    """Ícono de la pestaña (antes 404 en cada carga de página)."""
+    datos = (_RAIZ / "contabilidad" / "assets" / "aranduka-logo.png").read_bytes()
+    return Response(datos, media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/version")
@@ -2081,10 +2098,13 @@ def abrir_ejercicio(anio: int):
 
 
 # ---------- facturas (compra / venta) ----------
+# topes: un importe absurdo (1e300) daba un 500 al guardar en vez de un 422
+_MONTO_MAX = 1e13       # diez billones de guaraníes por línea
+
 class ItemIn(BaseModel):
-    descripcion: str
-    precio_unitario: float
-    cantidad: float = 1
+    descripcion: str = Field(max_length=500)
+    precio_unitario: float = Field(ge=-_MONTO_MAX, le=_MONTO_MAX)
+    cantidad: float = Field(1, gt=0, le=1e9)
     iva_tasa: float = 0.10
     afectacion_iva: Optional[str] = None   # solo si iva_tasa==0: 'EXENTA' | 'EXPORTACION'
     sku: Optional[str] = None   # si coincide con un producto de inventario, mueve stock
@@ -2093,7 +2113,7 @@ class ItemIn(BaseModel):
 class FacturaIn(BaseModel):
     tipo: str                       # COMPRA / VENTA
     tercero_id: int
-    numero: str
+    numero: str = Field(min_length=1, max_length=50)
     fecha: str
     items: list[ItemIn]
     timbrado: Optional[str] = None
@@ -2532,7 +2552,7 @@ async def importar_archivo(tipo: str, archivo: UploadFile = File(...),
                            fecha: Optional[str] = None):
     if tipo not in _IMPORT_TIPOS:
         raise HTTPException(404, f"Tipo desconocido. Opciones: {list(_IMPORT_TIPOS)}")
-    data = await archivo.read()
+    data = await _leer_subida(archivo, 20)
     nombre = (archivo.filename or "").lower()
     try:
         filas = (importar_mod.leer_xlsx(data) if nombre.endswith((".xlsx", ".xlsm"))
@@ -2606,7 +2626,7 @@ def padron_buscar(q: str):
 async def padron_importar(archivos: list[UploadFile] = File(...)):
     """Carga uno o más rucN.zip del padrón oficial de la DNIT."""
     from contabilidad import padron as padron_mod
-    datos = [await a.read() for a in archivos]
+    datos = [await _leer_subida(a, 100) for a in archivos]   # rucN.zip de la DNIT: pocos MB
     con = db_control()
     try:
         return padron_mod.importar_padron(con, datos)
