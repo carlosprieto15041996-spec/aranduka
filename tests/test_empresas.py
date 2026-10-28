@@ -395,4 +395,6 @@ def test_empresa_nueva_no_hereda_un_archivo_sobrante(control):
 
 def test_bases_de_empresa_van_al_lado_de_la_base_de_control(control, tmp_path):
     import contabilidad.db as _db
+    if _db.url_postgres():
+        pytest.skip("caso SQLite")
     assert _db.dir_empresas() == tmp_path / "empresas"

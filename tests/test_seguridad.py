@@ -270,7 +270,7 @@ def test_backup_crear_listar_verificar(con, tmp_path):
 def test_etiqueta_de_backup_no_sale_de_la_carpeta(con, tmp_path):
     r = backups.crear_backup(comprimir=False, etiqueta="../../afuera")
     assert Path(r["archivo"]).parent == backups.dir_backups()
-    assert Path(r["archivo"]).name.endswith("-afuera.db")
+    assert "-afuera." in Path(r["archivo"]).name
 
 
 @pytest.mark.skipif(_EN_PG, reason="caso SQLite (en PostgreSQL usa pg_dump por empresa)")
