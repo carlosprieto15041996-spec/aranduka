@@ -84,12 +84,12 @@ def test_subida_queda_en_la_empresa_y_no_en_otra(api):
                  files={"archivo": ("f.jpg", _jpg(800), "image/jpeg")})
     assert r.status_code == 200, r.text
     nombre = r.json()["imagen"]
-    # como lo pide el <img src>: token y empresa en la URL
-    ok = api.get(f"/facturas-imagen/{nombre}?token={api.tok}&empresa={api.a}")
+    # como lo pide la SPA: fetch() con Authorization y X-Empresa
+    ok = api.get(f"/facturas-imagen/{nombre}", headers=api.hdr(api.a))
     assert ok.status_code == 200 and ok.headers["content-type"] == "image/jpeg"
     assert ok.headers["x-content-type-options"] == "nosniff"
     # desde la otra empresa no existe
-    assert api.get(f"/facturas-imagen/{nombre}?token={api.tok}&empresa={api.b}").status_code == 404
+    assert api.get(f"/facturas-imagen/{nombre}", headers=api.hdr(api.b)).status_code == 404
 
 
 def test_subida_html_rechazada(api):
@@ -111,6 +111,6 @@ def test_archivo_viejo_de_disco_solo_para_la_empresa_que_lo_usa(api, monkeypatch
                "VALUES ('COMPRA', ?, '001-001-0000001', '2026-01-01', 'vieja-b.jpg')", (tid,))
     cb.commit()
     cb.close()
-    url = "/facturas-imagen/vieja-b.jpg?token={}&empresa={}"
-    assert api.get(url.format(api.tok, api.b)).status_code == 200
-    assert api.get(url.format(api.tok, api.a)).status_code == 404
+    url = "/facturas-imagen/vieja-b.jpg"
+    assert api.get(url, headers=api.hdr(api.b)).status_code == 200
+    assert api.get(url, headers=api.hdr(api.a)).status_code == 404

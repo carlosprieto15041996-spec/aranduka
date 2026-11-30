@@ -492,6 +492,14 @@ document.addEventListener("click", e=>{
 });
 
 /* ---------- visor de imagen (factura escaneada) con zoom ---------- */
+// foto/PDF de una factura: se baja con fetch() y la cabecera Authorization
+// (antes iba ?token= en la URL, que queda en logs, historial y Referer)
+async function blobImagen(nombre){
+  const r = await fetch(`${API}/facturas-imagen/${encodeURIComponent(nombre)}`, {headers: hdrs()});
+  if(!r.ok) throw new Error("No se pudo abrir la imagen de la factura");
+  return r.blob();
+}
+async function urlImagen(nombre){ return URL.createObjectURL(await blobImagen(nombre)); }
 function verImagen(src){
   const bg = el(`<div class="modal-bg" style="align-items:center;padding:0;overflow:hidden;background:rgba(10,14,25,.9)">
     <img src="${src}" style="max-width:96vw;max-height:94vh;border-radius:6px;box-shadow:0 24px 64px rgba(0,0,0,.5);transition:transform .05s;transform-origin:center;user-select:none;cursor:zoom-in">
@@ -1821,8 +1829,10 @@ async function viewFacturas(view){
 
   document.querySelectorAll("#fb-lista [data-verimg]").forEach(b=>b.onclick=()=>{
     const n = b.dataset.verimg;
-    if(/\.pdf$/i.test(n)) window.open(`${API}/facturas-imagen/${n}?token=${encodeURIComponent(TOKEN||'')}&empresa=${encodeURIComponent(EMPRESA||'')}`, "_blank");
-    else verImagen(`${API}/facturas-imagen/${n}?token=${encodeURIComponent(TOKEN||'')}&empresa=${encodeURIComponent(EMPRESA||'')}`);
+    // la ventana se abre ya (si no, el bloqueador de ventanas la frena tras el await)
+    const w = /\.pdf$/i.test(n) ? window.open("", "_blank") : null;
+    urlImagen(n).then(u=>{ if(w) w.location = u; else verImagen(u); })
+      .catch(e=>{ if(w) w.close(); showErr(e); });
   });
 
   document.querySelectorAll("#fb-lista .fac-cta").forEach(s=>s.onchange = async ()=>{
@@ -1885,7 +1895,7 @@ async function viewFacturas(view){
     box.innerHTML = `
       <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:14px">
         <h3>${edit?`Editar factura ${edit.numero}`:(tipo==="VENTA"?"Factura de venta (emitida)":"Factura de compra (recibida)")}</h3>
-        ${ocr&&ocr.imagen?`<div class="row"><img id="ff-img" src="${API}/facturas-imagen/${encodeURIComponent(ocr.imagen)}?token=${encodeURIComponent(TOKEN||'')}&empresa=${encodeURIComponent(EMPRESA||'')}" title="Clic para ver la factura en grande" style="max-height:160px;border-radius:8px;border:1px solid var(--line);cursor:zoom-in">
+        ${ocr&&ocr.imagen?`<div class="row"><img id="ff-img" alt="Foto de la factura" title="Clic para ver la factura en grande" style="max-height:160px;border-radius:8px;border:1px solid var(--line);cursor:zoom-in">
           <span class="badge ${(ocr.aviso||ocr.campos?.monto_dudoso||(ocr.campos?.revisar||[]).length)?'warn':'ok'}" title="${(ocr.aviso||'').replace(/"/g,'')}">${ocr.aviso?'No se pudo leer — completá a mano':((ocr.motor==='ExtractorVision'||ocr.motor==='Gemini')?'Leída con IA':'Datos leídos')+' · confianza '+Math.round((ocr.campos.confianza||0)*100)+'%'}</span>
           <span class="badge mut">Detectado: ${tipo}</span>
           ${ocr.tercero?`<span class="badge ok">${tipo==='VENTA'?'Cliente':'Proveedor'}: ${ocr.tercero.nombre}</span>`:
@@ -1997,13 +2007,16 @@ async function viewFacturas(view){
     };
 
     const ffImg = document.getElementById("ff-img");
-    if(ffImg) ffImg.onclick = ()=>verImagen(ffImg.src);
+    if(ffImg){
+      urlImagen(ocr.imagen).then(u=>{ ffImg.src = u; }).catch(()=>{ ffImg.alt = "No se pudo cargar la foto"; });
+      ffImg.onclick = ()=>{ if(ffImg.src) verImagen(ffImg.src); };
+    }
 
     const reanal = document.getElementById("ff-reanalizar");
     if(reanal) reanal.onclick = async ()=>{
       reanal.textContent = "↻ Analizando…"; reanal.disabled = true;
       try{
-        const blob = await fetch(`${API}/facturas-imagen/${encodeURIComponent(ocr.imagen)}?token=${encodeURIComponent(TOKEN||'')}&empresa=${encodeURIComponent(EMPRESA||'')}`).then(r=>r.blob());
+        const blob = await blobImagen(ocr.imagen);
         const fd = new FormData(); fd.append("archivo", blob, ocr.imagen);
         const r = await api("/facturas/ocr", {method:"POST", body:fd});
         form(r.tipo || tipo, r);

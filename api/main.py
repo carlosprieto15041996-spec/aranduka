@@ -179,10 +179,6 @@ async def guardia_seguridad(request: Request, call_next):
     try:
         # empresa activa del request (validada contra el directorio)
         slug = request.headers.get("x-empresa", "").strip()
-        if not slug and request.method == "GET" and path.startswith("/facturas-imagen/"):
-            # un <img src> tampoco puede mandar X-Empresa: la imagen vive en la
-            # base del cliente, así que la empresa viaja en la URL (mismo control de acceso)
-            slug = request.query_params.get("empresa", "").strip()
         if slug and _slug_valido(con, slug):
             tok_e = EMPRESA_ACTUAL.set(slug)
 
@@ -192,15 +188,6 @@ async def guardia_seguridad(request: Request, call_next):
 
         auth = request.headers.get("authorization", "")
         token = auth[7:] if auth.lower().startswith("bearer ") else ""
-        # un <img src=...>/window.open() no puede mandar cabecera Authorization
-        # (a diferencia de descargarUrl()/abrirConToken(), que sí usan fetch()
-        # con la cabecera y no necesitan esto) — acotado a las rutas que de
-        # verdad lo usan así en la SPA, no a cualquier GET: el token en la URL
-        # queda expuesto en logs de acceso, historial del navegador y Referer,
-        # así que no vale la pena ampliar la superficie más de lo necesario
-        _RUTAS_TOKEN_EN_QUERY = ("/facturas-imagen/",)
-        if not token and request.method == "GET" and path.startswith(_RUTAS_TOKEN_EN_QUERY):
-            token = request.query_params.get("token", "")
         try:
             usr = seguridad.usuario_de_token(con, token)
         except seguridad.ErrorSeguridad as e:

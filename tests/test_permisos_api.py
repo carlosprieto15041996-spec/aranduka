@@ -50,13 +50,13 @@ def test_sin_token_es_401(cliente):
     assert cliente.get("/dashboard").status_code == 401
 
 
-def test_token_por_query_string_acotado_a_descargas(cliente):
-    # antes, ?token= en la URL servía para CUALQUIER GET (amplía la
-    # exposición del token vía logs/historial/Referer sin necesidad) — ahora
-    # solo las rutas que de verdad lo necesitan (imágenes, sin fetch) lo aceptan
+def test_token_por_query_string_no_sirve_en_ninguna_ruta(cliente):
+    # el token en la URL queda en logs de acceso, historial y Referer: la SPA
+    # baja las imágenes con fetch() y la cabecera Authorization, así que la
+    # URL no lo acepta en ningún lado (antes sí en /facturas-imagen/)
     tok = cliente.h("admin")["Authorization"].split(" ")[1]
     assert cliente.get(f"/dashboard?token={tok}").status_code == 401
-    assert cliente.get(f"/facturas-imagen/nada.png?token={tok}").status_code != 401
+    assert cliente.get(f"/facturas-imagen/nada.png?token={tok}").status_code == 401
 
 
 def test_rutas_abiertas_no_piden_permiso(cliente):
