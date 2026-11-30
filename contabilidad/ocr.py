@@ -117,22 +117,24 @@ _LIBRES_CATALOGO: dict[str, dict] = {
         "url": "https://api.groq.com/openai/v1/chat/completions",
         "env": ("ARANDUKA_GROQ_API_KEY", "GROQ_API_KEY"),
         "env_modelos": "ARANDUKA_GROQ_MODELOS",
-        "modelos": ["meta-llama/llama-4-scout-17b-16e-instruct",
-                    "meta-llama/llama-4-maverick-17b-128e-instruct"],
+        # docs de Groq (console.groq.com/docs/vision), verificado 2026-11-30
+        "modelos": ["qwen/qwen3.8-27b"],
     },
     "OpenRouter": {
         "url": "https://openrouter.ai/api/v1/chat/completions",
         "env": ("ARANDUKA_OPENROUTER_API_KEY", "OPENROUTER_API_KEY"),
         "env_modelos": "ARANDUKA_OPENROUTER_MODELOS",
-        "modelos": ["qwen/qwen2.5-vl-72b-instruct:free",
-                    "meta-llama/llama-4-maverick:free",
-                    "google/gemma-3-27b-it:free"],
+        # "openrouter/free" elige solo entre los gratis que aceptan imágenes;
+        # después, gratis con visión listados el 2026-11-29
+        "modelos": ["openrouter/free", "google/gemma-4-31b-it:free",
+                    "nvidia/nemotron-3.5-super-vl:free"],
     },
     "Mistral": {
         "url": "https://api.mistral.ai/v1/chat/completions",
         "env": ("ARANDUKA_MISTRAL_API_KEY", "MISTRAL_API_KEY"),
         "env_modelos": "ARANDUKA_MISTRAL_MODELOS",
-        "modelos": ["pixtral-large-latest", "mistral-small-latest"],
+        # mistral-small acepta imágenes; confirmar el nombre vigente en su consola
+        "modelos": ["mistral-small-latest", "pixtral-12b-latest"],
     },
 }
 _LIBRES: dict[str, dict] = {}       # los activos: nombre -> {url, claves, modelos}
@@ -534,10 +536,22 @@ def _prompt(insistir_items: bool) -> str:
 
 
 def _json_de(txt: str, quien: str) -> dict:
-    m = re.search(r"\{.*\}", txt or "", re.S)
-    if not m:
+    """El objeto JSON de la respuesta. Tolera texto alrededor, ```json``` y el
+    razonamiento <think>…</think> de algunos modelos gratis (que puede traer
+    llaves sueltas): se queda con el objeto más grande que se pueda leer."""
+    txt = re.sub(r"<think>.*?</think>", "", txt or "", flags=re.S)
+    dec = json.JSONDecoder()
+    mejor = None
+    for m in re.finditer(r"\{", txt):
+        try:
+            obj, fin = dec.raw_decode(txt, m.start())
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and (mejor is None or fin - m.start() > mejor[0]):
+            mejor = (fin - m.start(), obj)
+    if mejor is None:
         raise ErrorOCR(f"{quien} no devolvió JSON")
-    return _normalizar_vision(json.loads(m.group(0)))
+    return _normalizar_vision(mejor[1])
 
 
 def _con_items(c: dict) -> int:
@@ -978,6 +992,26 @@ def _con_reintento(fn, ruta: str, t_ini: float, **kw) -> dict:
             pass
 
 
+# Cómo trabajan juntas las IA gratis (parámetro ocr_consenso):
+#   "dudosa"  (por defecto): lee UNA (la primera con cupo); solo si su lectura
+#             sale dudosa, opinan hasta 2 más en paralelo y se vota. Cada foto
+#             gasta cupo de una sola IA, así se SUMAN los cupos de todas y entran
+#             más fotos por día.
+#   "siempre": todas leen cada foto a la vez (más controles, pero cada foto
+#             gasta cupo de todas: entran tantas fotos como permita la de menos cupo).
+#   "nunca"  : la primera que responda, sin segunda opinión.
+_CONSENSO = "dudosa"
+
+
+def configurar_consenso(modo: str | None) -> None:
+    global _CONSENSO
+    _CONSENSO = modo if modo in ("dudosa", "siempre", "nunca") else "dudosa"
+
+
+def _pide_segunda_opinion(c: dict) -> bool:
+    return _lectura_dudosa(c) or bool(c.get("monto_dudoso")) or bool(c.get("revisar"))
+
+
 # Tope para esperar a las IAs que leen en paralelo: el endpoint tiene que
 # responder antes de que lo corte el proxy (~100 s). La que no llegó, no cuenta.
 _PLAZO_IAS = float(os.environ.get("ARANDUKA_OCR_PLAZO", "75"))
@@ -1121,7 +1155,19 @@ def _extraer(ruta: str, t_ini: float) -> dict:
         tareas.append(("Gemini", _gemini_campos))
     if not ruta.lower().endswith(".pdf"):
         tareas += [(n, functools.partial(_libre_campos, n)) for n in _LIBRES]
-    lecturas, err = _leer_en_paralelo(tareas, ruta, t_ini)
+    if _CONSENSO == "siempre":
+        lecturas, err = _leer_en_paralelo(tareas, ruta, t_ini)
+    else:
+        # una por vez hasta que alguna lea (la que no tiene cupo falla al instante)
+        lecturas, err, resto = [], None, list(tareas)
+        while resto and not lecturas:
+            una, e = _leer_en_paralelo([resto.pop(0)], ruta, t_ini)
+            lecturas, err = una, e or err
+        if (lecturas and resto and _CONSENSO == "dudosa"
+                and _pide_segunda_opinion(lecturas[0][1]) and time.monotonic() - t_ini < 50):
+            otras, e = _leer_en_paralelo(resto[:2], ruta, t_ini)
+            lecturas += otras
+            err = e or err
     combinado = _combinar(lecturas) if lecturas else None
     if _VISION_KEY and (combinado is None or combinado[0].get("confianza", 0) < 0.5) and (
             not lecturas or time.monotonic() - t_ini < 60):

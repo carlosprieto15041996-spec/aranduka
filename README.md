@@ -409,6 +409,8 @@ En la pestaña **Fiscal y cierre**, sección "Declaración de IVA para Marangat�
 - **Fotos en malas condiciones**: la foto se endereza (orientación del celular) y se achica antes de mandarla a la IA. Si la lectura sale dudosa, se vuelve a leer una versión "escaneada" (sin sombras ni arrugas, texto más oscuro) y se queda con la mejor. Si la foto está movida, muy oscura o es chica, lo avisa para que se saque otra.
 - **Cuenta sugerida** (`cuenta_sugerida` + `cuenta_motivo`): la última usada con ese tercero; si es nuevo, la que el estudio usó en facturas parecidas de la misma empresa (por las palabras del detalle); después la que eligió la IA del plan de cuentas, el rubro, las reglas por palabra clave y, al final, la cuenta por defecto. La pantalla muestra el porqué.
 
+- **Varias IA gratis en equipo**: Gemini, Groq, OpenRouter y Mistral (cada una con `ARANDUKA_<PROVEEDOR>_API_KEY`, varias claves separadas por coma). La que no tiene cupo se saltea sola; si una lectura sale dudosa, otras dos la leen y se vota campo por campo (`ocr_consenso`). Claude (pago) queda de último respaldo.
+- **Hasta 50 fotos a la vez**: se leen de a 2 en segundo plano y al guardar una factura se abre la siguiente.
 - Motor local: `pip install ".[ocr]"` + instalar el binario **tesseract** (con el idioma `spa`).
 - Motor en la nube (Google Vision, AWS Textract, un modelo de visión): implementar `contabilidad.ocr.Extractor` y registrarlo con `ocr.set_extractor(...)`.
 - Sin motor, la imagen igual queda adjunta a la factura y el contador completa los campos a mano.

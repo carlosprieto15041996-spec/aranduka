@@ -1787,7 +1787,7 @@ async function viewFacturas(view){
   const cuentaNombre = cod=>A.cuentaLabel(cuentas, cod);
   view.innerHTML = `
     <div class="cta"><h2><span>Cargar factura</span></h2>
-      <p class="muted" style="margin:0 0 12px">Sacá una foto de la factura y el sistema lee los datos, o cargala a mano.</p>
+      <p class="muted" style="margin:0 0 12px">Sacá una foto de la factura y el sistema lee los datos, o cargala a mano. Podés elegir hasta 50 fotos a la vez.</p>
       <div class="row">
         <button class="act" id="fb-foto">📷 Cargar por foto (OCR)</button>
         <button class="gh" id="fb-compra">Nueva compra</button>
@@ -2124,9 +2124,17 @@ async function viewFacturas(view){
   // Varias fotos de una vez: se leen de a 2 en segundo plano mientras el contador
   // revisa la primera; al guardar (o saltar) se abre la siguiente ya leída.
   const cola = viewFacturas._cola = viewFacturas._cola || [];
-  const leerFoto = f=>{
-    const fd = new FormData(); fd.append("archivo", f);
-    return api("/facturas/ocr", {method:"POST", body:fd});
+  // Si el servidor frena por el límite de fotos cada 5 minutos (429), la cola
+  // espera y reintenta sola en vez de marcar la foto como fallida.
+  const leerFoto = async f=>{
+    for(let intento = 0; ; intento++){
+      const fd = new FormData(); fd.append("archivo", f);
+      try{ return await api("/facturas/ocr", {method:"POST", body:fd}); }
+      catch(err){
+        if(!/^429\b/.test(err.message||"") || intento >= 5) throw err;
+        await new Promise(ok=>setTimeout(ok, 30000));
+      }
+    }
   };
   const encolar = files=>{
     const lim = 2; let activos = 0; const espera = [];
@@ -2161,10 +2169,11 @@ async function viewFacturas(view){
     }
   };
   document.getElementById("fb-file").onchange = async (e)=>{
-    const files = [...e.target.files].slice(0, 50); e.target.value = "";
+    const todas = [...e.target.files]; e.target.value = "";
+    const files = todas.slice(0, 50);
     if(!files.length) return;
     clrErr();
-    if(e.target.files && e.target.files.length > 50) showErr("Se toman las primeras 50 fotos.");
+    if(todas.length > 50) showErr("Se toman las primeras 50 fotos.");
     cola.length = 0;                 // una carga nueva reemplaza a la cola anterior
     encolar(files);
     siguienteOCR();

@@ -41,6 +41,7 @@ Mientras no se configure, todo sigue igual en Render: el paso de Northflank de
    | `ARANDUKA_CRON_TOKEN` | el mismo token que en Render |
    | `ARANDUKA_GEMINI_API_KEY` | la misma de Render |
    | `ARANDUKA_OCR_API_KEY` / `ARANDUKA_OCR_WORKSPACE` | las mismas de Render (si están) |
+   | `ARANDUKA_GROQ_API_KEY` / `ARANDUKA_OPENROUTER_API_KEY` / `ARANDUKA_MISTRAL_API_KEY` | las mismas de Render (si están) |
    | `ARANDUKA_CONFIAR_CF` | `0` (en Northflank no hay Cloudflare delante: el encabezado `CF-Connecting-IP` lo podría inventar cualquiera) |
    | `ARANDUKA_PROXY_SALTOS` | `1` (la IP real del visitante es la última de `X-Forwarded-For`; confirmarlo con `/estudio/diagnostico-ip`) |
 

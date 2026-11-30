@@ -2358,6 +2358,7 @@ async def factura_ocr(archivo: UploadFile = File(...)):
                                   config.get(con, "ocr_gemini_modelo", "gemini-flash-lite-latest"))
         # las demás IA gratis (Groq, OpenRouter, Mistral) que tengan clave en el entorno
         ocr_mod.configurar_libres(_ia)
+        ocr_mod.configurar_consenso(config.get(con, "ocr_consenso", "dudosa"))
         # pasarle el plan de cuentas de la empresa al modelo para que elija el código exacto
         try:
             ocr_mod.configurar_cuentas([

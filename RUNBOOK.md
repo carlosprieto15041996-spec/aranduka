@@ -75,7 +75,9 @@ Ya pasó varias veces (2026-09) — normalmente es Google, no el código:
 3. Si persiste más de un rato: sumar cupo gratis sin tocar código —
    - más claves de Gemini en `ARANDUKA_GEMINI_API_KEY`, separadas por coma
      (se reparten por turno; cada clave tiene su propio cupo);
-   - otras IA gratis que leen en paralelo y votan con Gemini:
+   - otras IA gratis que toman la foto cuando Gemini no tiene cupo y opinan
+     cuando una lectura sale dudosa (`ocr_consenso`: `dudosa` por defecto,
+     `siempre` o `nunca`):
      `ARANDUKA_GROQ_API_KEY`, `ARANDUKA_OPENROUTER_API_KEY`,
      `ARANDUKA_MISTRAL_API_KEY` (también aceptan varias claves con coma; los
      modelos se cambian con `ARANDUKA_<PROVEEDOR>_MODELOS` si alguno se retira);

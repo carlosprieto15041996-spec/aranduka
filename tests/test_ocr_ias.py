@@ -15,6 +15,7 @@ def _limpio():
     ocr.configurar_gemini("")
     ocr.configurar_libres(False)
     ocr.configurar_vision("")
+    ocr.configurar_consenso("dudosa")
     ocr._ENFRIADO.clear()
     ocr._TURNO.clear()
 
@@ -135,13 +136,13 @@ def test_configuracion_de_claves():
     assert ocr._LIBRES["Groq"]["claves"] == ["a", "b"]
     assert ocr._LIBRES["Mistral"]["modelos"] == ["x"]
     est = ocr.estado_ias()
-    assert est["Gemini"]["claves"] == 2 and est["Groq"]["ranuras"] == 4
+    assert est["Gemini"]["claves"] == 2 and est["Groq"]["ranuras"] == 2 * len(ocr._LIBRES_CATALOGO["Groq"]["modelos"])
     ocr.configurar_libres(False, {"GROQ_API_KEY": "a"})
     assert not ocr._LIBRES
 
 
 # ---------------------------------------------------------------- extraer
-def test_extraer_consulta_todas_las_gratis_y_no_la_paga(tmp_path, monkeypatch):
+def test_modo_siempre_consulta_todas_las_gratis_y_no_la_paga(tmp_path, monkeypatch):
     img = tmp_path / "f.jpg"
     img.write_bytes(b"\xff\xd8\xff\xe0 no es un jpeg")
     usadas = []
@@ -164,6 +165,7 @@ def test_extraer_consulta_todas_las_gratis_y_no_la_paga(tmp_path, monkeypatch):
     ocr.configurar_gemini("g")
     ocr.configurar_libres(True, {"GROQ_API_KEY": "a", "OPENROUTER_API_KEY": "b"})
     ocr.configurar_vision("k")
+    ocr.configurar_consenso("siempre")
     r = ocr.extraer(str(img))
     assert sorted(usadas) == ["Gemini", "Groq", "OpenRouter"]
     assert r["campos"]["ias_coinciden"] == 3 and r["campos"]["confianza"] >= 0.95
@@ -192,3 +194,74 @@ def test_foto_mejorada_tiene_nombre_unico(tmp_path):
     Image.new("RGB", (200, 200), "white").save(ruta)
     a, b = ocr._guardar_mejorada(str(ruta)), ocr._guardar_mejorada(str(ruta))
     assert a != b and a.endswith("-mejorada.png")
+
+
+# ---------------------------------------------------------------- modo "dudosa" (por defecto)
+def _motores_falsos(monkeypatch, lecturas, usadas):
+    def gem(ruta, insistir_items=False, plazo=55):
+        usadas.append("Gemini")
+        v = lecturas["Gemini"]
+        if isinstance(v, Exception):
+            raise v
+        return dict(v)
+
+    def libre(nombre, ruta, insistir_items=False, plazo=40):
+        usadas.append(nombre)
+        return dict(lecturas[nombre])
+
+    monkeypatch.setattr(ocr, "_gemini_campos", gem)
+    monkeypatch.setattr(ocr, "_libre_campos", libre)
+    monkeypatch.setattr(ocr, "_guardar_mejorada", lambda r: None)
+    ocr.configurar_gemini("g")
+    ocr.configurar_libres(True, {"GROQ_API_KEY": "a", "OPENROUTER_API_KEY": "b",
+                                 "MISTRAL_API_KEY": "c"})
+
+
+def _foto(tmp_path):
+    img = tmp_path / "f.jpg"
+    img.write_bytes(b"\xff\xd8\xff\xe0 no es un jpeg")
+    return str(img)
+
+
+def test_lectura_segura_gasta_cupo_de_una_sola_ia(tmp_path, monkeypatch):
+    usadas = []
+    _motores_falsos(monkeypatch, {"Gemini": _lectura()}, usadas)
+    r = ocr.extraer(_foto(tmp_path))
+    assert usadas == ["Gemini"] and r["motor"] == "Gemini"
+
+
+def test_lectura_dudosa_pide_dos_opiniones_y_vota(tmp_path, monkeypatch):
+    usadas = []
+    _motores_falsos(monkeypatch, {
+        "Gemini": _lectura(numero="001-001-0000128", conf=0.5),
+        "Groq": _lectura(), "OpenRouter": _lectura(), "Mistral": _lectura(),
+    }, usadas)
+    r = ocr.extraer(_foto(tmp_path))
+    assert sorted(usadas) == ["Gemini", "Groq", "OpenRouter"]        # Mistral no gasta cupo
+    assert r["campos"]["numero"] == "001-001-0000123"
+    assert r["campos"]["ias_coinciden"] == 3
+
+
+def test_sin_cupo_en_gemini_lee_la_siguiente(tmp_path, monkeypatch):
+    usadas = []
+    _motores_falsos(monkeypatch, {"Gemini": ocr.ErrorOCR("Gemini: sin cupo"),
+                                  "Groq": _lectura()}, usadas)
+    r = ocr.extraer(_foto(tmp_path))
+    assert usadas == ["Gemini", "Groq"] and r["motor"] == "Groq"
+
+
+def test_modo_nunca_no_pide_segunda_opinion(tmp_path, monkeypatch):
+    usadas = []
+    _motores_falsos(monkeypatch, {"Gemini": _lectura(conf=0.55)}, usadas)
+    ocr.configurar_consenso("nunca")
+    ocr.extraer(_foto(tmp_path))
+    assert usadas == ["Gemini"]
+
+
+def test_json_con_razonamiento_y_bloque_de_codigo():
+    txt = ('<think>el total {quizá} es 110.000</think>\nAcá va:\n```json\n'
+           '{"total": "110.000", "numero": "001-001-0000123", "confianza": 0.9}\n```')
+    c = ocr._json_de(txt, "Groq")
+    assert c["total"] == 110_000 and c["numero"] == "001-001-0000123"
+    with pytest.raises(ocr.ErrorOCR):
+        ocr._json_de("no hay nada", "Groq")

@@ -79,6 +79,10 @@ DEFAULTS: dict[str, str] = {
     # --- lectura de facturas por foto (OCR + modelo de visión) ---
     "ocr_ia_activo": "1",               # 1 = usar el modelo de visión si hay API key (lee manuscritas)
     "ocr_ia_modelo": "claude-sonnet-5",
+    # cómo trabajan juntas las IA gratis: dudosa = otras opinan solo si la lectura
+    # sale dudosa (suma los cupos: más fotos por día); siempre = todas leen cada
+    # foto; nunca = la primera que responda. Ver contabilidad/ocr.py, _CONSENSO.
+    "ocr_consenso": "dudosa",
     # la API key se toma de la variable de entorno ARANDUKA_OCR_API_KEY / ANTHROPIC_API_KEY
     # --- consulta de padrón RUC (DNIT) ---
     "ruc_lookup_online": "1",            # 1 = consultar un servicio online si el RUC no está en la caché
