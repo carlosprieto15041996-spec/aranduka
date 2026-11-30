@@ -1794,7 +1794,7 @@ async function viewFacturas(view){
         <button class="gh" id="fb-venta">Nueva venta</button>
         <button class="gh" id="fb-nc">Nota de crédito / débito</button>
       </div>
-      <input type="file" id="fb-file" accept="image/*,application/pdf" style="display:none">
+      <input type="file" id="fb-file" accept="image/*,application/pdf" multiple style="display:none">
       <div id="fb-form"></div>
     </div>
     <div class="panel"><h2><span>Facturas registradas (<span id="fb-cuenta">${lista.length}</span>)</span>
@@ -1896,7 +1896,8 @@ async function viewFacturas(view){
       <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:14px">
         <h3>${edit?`Editar factura ${edit.numero}`:(tipo==="VENTA"?"Factura de venta (emitida)":"Factura de compra (recibida)")}</h3>
         ${ocr&&ocr.imagen?`<div class="row"><img id="ff-img" alt="Foto de la factura" title="Clic para ver la factura en grande" style="max-height:160px;border-radius:8px;border:1px solid var(--line);cursor:zoom-in">
-          <span class="badge ${(ocr.aviso||ocr.campos?.monto_dudoso||(ocr.campos?.revisar||[]).length)?'warn':'ok'}" title="${(ocr.aviso||'').replace(/"/g,'')}">${ocr.aviso?'No se pudo leer — completá a mano':((ocr.motor==='ExtractorVision'||ocr.motor==='Gemini')?'Leída con IA':'Datos leídos')+' · confianza '+Math.round((ocr.campos.confianza||0)*100)+'%'}</span>
+          <span class="badge ${(ocr.aviso||ocr.campos?.monto_dudoso||(ocr.campos?.revisar||[]).length)?'warn':'ok'}" title="${(ocr.aviso||'').replace(/"/g,'')}">${ocr.aviso?'No se pudo leer — completá a mano':((ocr.motor && !/^Extractor(PDF|Tesseract)$/.test(ocr.motor))?'Leída con IA':'Datos leídos')+' · confianza '+Math.round((ocr.campos.confianza||0)*100)+'%'}</span>
+          ${(ocr.campos?.ias||[]).length>1?`<span class="badge ${ocr.campos.ias_coinciden>1?'ok':'warn'}" title="${escH(ocr.campos.ias.map(x=>x.motor+(x.modelo?' ('+x.modelo+')':'')).join(', '))}">🤝 ${ocr.campos.ias_coinciden} de ${ocr.campos.ias.length} IAs coinciden</span>`:""}
           <span class="badge mut">Detectado: ${tipo}</span>
           ${ocr.tercero?`<span class="badge ok">${tipo==='VENTA'?'Cliente':'Proveedor'}: ${ocr.tercero.nombre}</span>`:
             (ocr.ruc_tercero?`<span class="badge warn">RUC ${ocr.ruc_tercero} — ${ocr.campos.nombre_tercero_sugerido?('crear «'+ocr.campos.nombre_tercero_sugerido+'»'):'no registrado'}</span>`:"")}
@@ -2120,16 +2121,55 @@ async function viewFacturas(view){
   document.getElementById("fb-compra").onclick = ()=>form("COMPRA");
   document.getElementById("fb-venta").onclick = ()=>form("VENTA");
   document.getElementById("fb-foto").onclick = ()=>document.getElementById("fb-file").click();
-  document.getElementById("fb-file").onchange = async (e)=>{
-    const f = e.target.files[0]; if(!f) return;
-    clrErr();
+  // Varias fotos de una vez: se leen de a 2 en segundo plano mientras el contador
+  // revisa la primera; al guardar (o saltar) se abre la siguiente ya leída.
+  const cola = viewFacturas._cola = viewFacturas._cola || [];
+  const leerFoto = f=>{
     const fd = new FormData(); fd.append("archivo", f);
-    document.getElementById("fb-form").innerHTML = '<p class="muted">Leyendo la factura…</p>';
-    try{
-      const r = await api("/facturas/ocr", {method:"POST", body:fd});
-      form(r.tipo || "COMPRA", r);   // el sistema detecta compra o venta por el RUC del emisor
-    }catch(err){ showErr(err); document.getElementById("fb-form").innerHTML=""; }
+    return api("/facturas/ocr", {method:"POST", body:fd});
   };
+  const encolar = files=>{
+    const lim = 2; let activos = 0; const espera = [];
+    const correr = fn=>new Promise((ok,mal)=>{
+      const go = ()=>{ activos++; fn().then(ok,mal).finally(()=>{ activos--; if(espera.length) espera.shift()(); }); };
+      activos < lim ? go() : espera.push(go);
+    });
+    files.forEach(f=>cola.push({nombre:f.name,
+      res: correr(()=>leerFoto(f)).then(r=>({r}), err=>({err}))}));
+  };
+  const siguienteOCR = async ()=>{
+    const it = cola.shift(); if(!it) return;
+    const box = document.getElementById("fb-form");
+    box.innerHTML = `<p class="muted">Leyendo ${escH(it.nombre)}…${cola.length?` (quedan ${cola.length} en la cola)`:""}</p>`;
+    const {r, err} = await it.res;
+    if(!document.body.contains(box)) { cola.unshift(it); return; }   // el usuario se fue de la pantalla
+    if(err){
+      showErr(`${it.nombre}: ${err.message||err}`);
+      box.innerHTML = cola.length ? `<p class="muted">No se pudo leer ${escH(it.nombre)}.
+        <button class="gh" id="ff-cola-sig" type="button">Seguir con la próxima (${cola.length})</button></p>` : "";
+      const b = document.getElementById("ff-cola-sig"); if(b) b.onclick = ()=>{ clrErr(); siguienteOCR(); };
+      return;
+    }
+    form(r.tipo || "COMPRA", r);   // el sistema detecta compra o venta por el RUC del emisor
+    if(cola.length){
+      const barra = el(`<div class="row"><span class="badge mut">📚 Quedan ${cola.length} foto(s) en la cola: al guardar se abre la siguiente</span>
+        <button class="gh" id="ff-cola-saltar" type="button">Saltar esta</button>
+        <button class="gh" id="ff-cola-cancelar" type="button">Vaciar la cola</button></div>`);
+      box.firstElementChild.prepend(barra);
+      document.getElementById("ff-cola-saltar").onclick = ()=>siguienteOCR();
+      document.getElementById("ff-cola-cancelar").onclick = ()=>{ cola.length = 0; barra.remove(); };
+    }
+  };
+  document.getElementById("fb-file").onchange = async (e)=>{
+    const files = [...e.target.files].slice(0, 50); e.target.value = "";
+    if(!files.length) return;
+    clrErr();
+    if(e.target.files && e.target.files.length > 50) showErr("Se toman las primeras 50 fotos.");
+    cola.length = 0;                 // una carga nueva reemplaza a la cola anterior
+    encolar(files);
+    siguienteOCR();
+  };
+  if(cola.length) siguienteOCR();    // volvimos de guardar: abrir la próxima foto de la cola
 
   function formNota(facturas, terceros){
     const box = document.getElementById("fb-form");

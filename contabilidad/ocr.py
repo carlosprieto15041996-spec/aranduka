@@ -14,13 +14,33 @@ Motores de OCR (se elige el primero disponible):
 
 Si no hay ningún motor, `extraer` avisa y el contador completa los campos a mano
 (la imagen igual queda adjunta a la factura).
+
+IAs en equipo:
+    Todas las IA gratis configuradas (Gemini y las compatibles con OpenAI: Groq,
+    OpenRouter, Mistral) leen la MISMA foto en paralelo. `_combinar` se queda
+    con la lectura más sólida (la que coincide en el total con las demás) y
+    decide RUC, timbrado, número y fecha por mayoría. Si las IAs no coinciden,
+    se avisa qué revisar. Anthropic (pago) solo entra si las gratis no alcanzan.
+
+Cupo (cuántas fotos se pueden leer):
+    Cada proveedor acepta varias claves separadas por coma y se reparten por
+    turno; cada (clave, modelo) tiene su propio cupo. Un modelo que contesta
+    429 (sin cupo) queda "en espera" un rato y se saltea sin perder tiempo,
+    así el resto del cupo se aprovecha entero.
 """
 from __future__ import annotations
 
 import base64
+import copy
+import functools
+import hashlib
 import json
 import os
 import re
+import threading
+import time
+import urllib.error
+import uuid
 from datetime import date
 
 IVA_10, IVA_5 = 0.10, 0.05
@@ -69,12 +89,124 @@ def configurar_vision(api_key: str | None, modelo: str | None = None,
         _VISION_MODELO = modelo
 
 
+_GEMINI_KEYS: list[str] = []
+
+
+def _claves(texto: str | None) -> list[str]:
+    """'k1, k2 k3' -> ['k1', 'k2', 'k3'] (sin repetidas, en orden)."""
+    return list(dict.fromkeys(k for k in re.split(r"[,;\s]+", texto or "") if k))
+
+
 def configurar_gemini(api_key: str | None, modelo: str | None = None) -> None:
-    """Activa la lectura con Google Gemini (tier gratis). `api_key` vacío la desactiva."""
-    global _GEMINI_KEY, _GEMINI_MODELO
-    _GEMINI_KEY = (api_key or "").strip() or None
+    """Activa la lectura con Google Gemini (tier gratis). `api_key` vacío la desactiva.
+    Acepta varias claves separadas por coma: se reparten por turno y cada una suma su cupo."""
+    global _GEMINI_KEY, _GEMINI_KEYS, _GEMINI_MODELO
+    _GEMINI_KEYS = _claves(api_key)
+    _GEMINI_KEY = _GEMINI_KEYS[0] if _GEMINI_KEYS else None
     if modelo:
         _GEMINI_MODELO = modelo
+
+
+# ------------------------------------------------- IAs gratis compatibles con OpenAI
+# Todas reciben la foto como data-URI en el formato de chat de OpenAI. Los
+# modelos son configurables por variable de entorno (lista separada por coma)
+# porque los proveedores cambian los nombres de sus modelos gratis seguido:
+# si uno ya no existe (404) se saltea solo y se prueba el siguiente.
+_LIBRES_CATALOGO: dict[str, dict] = {
+    "Groq": {
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "env": ("ARANDUKA_GROQ_API_KEY", "GROQ_API_KEY"),
+        "env_modelos": "ARANDUKA_GROQ_MODELOS",
+        "modelos": ["meta-llama/llama-4-scout-17b-16e-instruct",
+                    "meta-llama/llama-4-maverick-17b-128e-instruct"],
+    },
+    "OpenRouter": {
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "env": ("ARANDUKA_OPENROUTER_API_KEY", "OPENROUTER_API_KEY"),
+        "env_modelos": "ARANDUKA_OPENROUTER_MODELOS",
+        "modelos": ["qwen/qwen2.5-vl-72b-instruct:free",
+                    "meta-llama/llama-4-maverick:free",
+                    "google/gemma-3-27b-it:free"],
+    },
+    "Mistral": {
+        "url": "https://api.mistral.ai/v1/chat/completions",
+        "env": ("ARANDUKA_MISTRAL_API_KEY", "MISTRAL_API_KEY"),
+        "env_modelos": "ARANDUKA_MISTRAL_MODELOS",
+        "modelos": ["pixtral-large-latest", "mistral-small-latest"],
+    },
+}
+_LIBRES: dict[str, dict] = {}       # los activos: nombre -> {url, claves, modelos}
+
+
+def configurar_libres(activo: bool = True, entorno: dict | None = None) -> None:
+    """Activa las IA gratis compatibles con OpenAI que tengan clave en el entorno."""
+    _LIBRES.clear()
+    if not activo:
+        return
+    env = os.environ if entorno is None else entorno
+    for nombre, p in _LIBRES_CATALOGO.items():
+        claves = _claves(" ".join(env.get(v, "") for v in p["env"]))
+        if not claves:
+            continue
+        modelos = _claves(env.get(p["env_modelos"], "")) or list(p["modelos"])
+        _LIBRES[nombre] = {"url": p["url"], "claves": claves, "modelos": modelos}
+
+
+# ------------------------------------------------- cupo: turnos y espera ante 429
+_ENFRIA_429 = int(os.environ.get("ARANDUKA_OCR_ESPERA_429", "60"))
+_ENFRIADO: dict[str, float] = {}     # ranura -> momento (monotonic) en que vuelve
+_TURNO: dict[str, int] = {}
+_CUPO_LOCK = threading.Lock()
+
+
+def _huella(clave: str) -> str:
+    return hashlib.sha256(clave.encode()).hexdigest()[:10]
+
+
+def _enfriar(ranura: str, segundos: float) -> None:
+    with _CUPO_LOCK:
+        _ENFRIADO[ranura] = time.monotonic() + segundos
+
+
+def _enfriado(ranura: str) -> bool:
+    with _CUPO_LOCK:
+        hasta = _ENFRIADO.get(ranura)
+        if hasta is None:
+            return False
+        if hasta <= time.monotonic():
+            del _ENFRIADO[ranura]
+            return False
+        return True
+
+
+def _en_turno(prov: str, claves: list[str]) -> list[str]:
+    """Las claves rotadas: cada foto arranca por una clave distinta, así el
+    trabajo se reparte y se suman los cupos de todas."""
+    if len(claves) <= 1:
+        return list(claves)
+    with _CUPO_LOCK:
+        i = _TURNO.get(prov, 0)
+        _TURNO[prov] = i + 1
+    i %= len(claves)
+    return claves[i:] + claves[:i]
+
+
+def estado_ias() -> dict:
+    """Para el diagnóstico: qué IAs están activas y cuántas ranuras están en espera."""
+    def _info(prov, claves, modelos):
+        ranuras = [f"{prov}|{_huella(k)}|{m}" for k in claves for m in modelos]
+        espera = sum(1 for r in ranuras if _enfriado(r) or _enfriado(r.rsplit("|", 1)[0]))
+        return {"claves": len(claves), "modelos": len(modelos),
+                "ranuras": len(ranuras), "en_espera": espera}
+    out = {}
+    if _GEMINI_KEYS:
+        out["Gemini"] = _info("Gemini", _GEMINI_KEYS,
+                              [_GEMINI_MODELO] + [m for m in _GEMINI_FALLBACKS if m != _GEMINI_MODELO])
+    for nombre, p in _LIBRES.items():
+        out[nombre] = _info(nombre, p["claves"], p["modelos"])
+    if _VISION_KEY:
+        out["Anthropic (pago, respaldo)"] = {"claves": 1, "modelos": 1}
+    return out
 
 
 # Plan de cuentas de la empresa que se le pasa al modelo para que elija el código
@@ -384,11 +516,120 @@ def _guardar_mejorada(ruta: str) -> str | None:
     if img is None:
         return None
     try:
-        destino = os.path.splitext(ruta)[0] + "-mejorada.png"
+        # nombre único: varias IAs pueden estar reintentando la misma foto a la vez
+        destino = f"{os.path.splitext(ruta)[0]}-{uuid.uuid4().hex[:8]}-mejorada.png"
         _mejorar(img).save(destino)
         return destino
     except Exception:  # noqa: BLE001
         return None
+
+
+def _prompt(insistir_items: bool) -> str:
+    prompt = _PROMPT_VISION + _CUENTAS_HINT
+    if insistir_items:
+        prompt += ("\n\nIMPORTANTE: mirá con atención la TABLA DE DETALLE / RENGLONES "
+                   "de la factura (columnas cantidad, descripción, precio, importe) y "
+                   "cargá CADA fila en 'items'. No devuelvas 'items' vacío si hay renglones.")
+    return prompt
+
+
+def _json_de(txt: str, quien: str) -> dict:
+    m = re.search(r"\{.*\}", txt or "", re.S)
+    if not m:
+        raise ErrorOCR(f"{quien} no devolvió JSON")
+    return _normalizar_vision(json.loads(m.group(0)))
+
+
+def _con_items(c: dict) -> int:
+    return sum(1 for it in (c.get("items") or [])
+               if _num(str(it.get("precio_unitario", 0))) > 0)
+
+
+def _lectura_dudosa(c: dict) -> bool:
+    """La lectura parece incompleta o mal: conviene escalar al modelo siguiente."""
+    if c.get("confianza", 0) < _GEMINI_ESCALA:
+        return True
+    tot = c.get("total") or 0
+    if c.get("numero") and _con_items(c) == 0:
+        return True                       # hay factura pero no sacó renglones con precio
+    if 0 < tot < 5000:
+        return True                       # ninguna factura real cuesta < 5.000 Gs
+    suma = sum(i["cantidad"] * i["precio_unitario"] for i in (c.get("items") or []))
+    if suma > 0 and tot > 0 and abs(suma - tot) > tot * 0.30:
+        return True                       # los renglones no cuadran con el total
+    return False
+
+
+def _cascada(prov: str, modelos: list[str], claves: list[str], pedir, plazo: float) -> dict:
+    """Prueba los modelos de un proveedor en orden (del más rápido al más grande)
+    hasta tener una lectura confiable.
+
+    Por cada modelo se prueban las claves por turno: si una clave no tiene cupo
+    (429) se pasa a la siguiente con el MISMO modelo, porque cada clave tiene su
+    propio cupo. Lo que dio 429 queda en espera `_ENFRIA_429` s y se saltea sin
+    llamar, así no se pierde tiempo golpeando un cupo agotado.
+    """
+    import urllib.error as _ue
+    t_ini = time.monotonic()
+    mejor, ult = None, None
+    for mi, modelo in enumerate(modelos):
+        if mi > 0 and time.monotonic() - t_ini > plazo:
+            break                                    # sin tiempo para escalar
+        campos = None
+        for clave in _en_turno(prov, claves):
+            r_clave = f"{prov}|{_huella(clave)}"
+            ranura = f"{r_clave}|{modelo}"
+            if _enfriado(r_clave) or _enfriado(ranura):
+                continue
+            # Un reintento corto ante 500/503 solo en el primer modelo, y solo si
+            # queda tiempo (el endpoint no puede colgarse).
+            for intento in range(2 if mi == 0 else 1):
+                try:
+                    campos = pedir(modelo, clave)
+                    break
+                except _ue.HTTPError as e:
+                    ult = e
+                    if e.code in (500, 502, 503) and intento == 0 and time.monotonic() - t_ini < 30:
+                        time.sleep(3)
+                        continue
+                    if e.code == 429:
+                        _enfriar(ranura, _ENFRIA_429)       # sin cupo: esta clave+modelo descansa
+                    elif e.code in (401, 403):
+                        _enfriar(r_clave, 600)              # clave inválida o sin permiso
+                    elif e.code == 404:
+                        _enfriar(ranura, 3600)              # el modelo ya no existe
+                    elif e.code in (500, 502, 503, 504):
+                        _enfriar(ranura, 20)
+                    else:
+                        raise ErrorOCR(f"{prov}: HTTP {e.code} "
+                                       f"{e.read()[:120].decode(errors='replace')}") from e
+                    break
+                except Exception as e:  # noqa: BLE001 (timeout / red / JSON)
+                    ult = e
+                    break
+            if campos is not None:
+                break
+            # otra clave solo sirve si el problema era de ESTA clave (cupo / permiso)
+            if not (isinstance(ult, _ue.HTTPError) and ult.code in (429, 401, 403)):
+                break
+        if campos is None:
+            continue
+        campos["modelo_ia"] = modelo
+        # nos quedamos con el "menos dudoso"; entre dos igual de buenos, el de más ítems
+        if mejor is None or (_lectura_dudosa(mejor) and not _lectura_dudosa(campos)) or (
+                _lectura_dudosa(mejor) == _lectura_dudosa(campos)
+                and _con_items(campos) > _con_items(mejor)):
+            mejor = campos
+        if not _lectura_dudosa(campos):
+            return campos                          # lectura confiable: listo
+        # dudosa -> se prueba el modelo siguiente
+    if mejor is None:
+        raise ErrorOCR(f"{prov}: {ult or 'sin cupo por ahora (todos sus modelos en espera)'}")
+    if _lectura_dudosa(mejor):
+        # ningún modelo quedó conforme: bajamos la confianza para que la interfaz
+        # avise "revisá" y no muestre "100%" sobre datos que pueden estar mal
+        mejor["confianza"] = min(mejor.get("confianza", 0), 0.55)
+    return mejor
 
 
 def _gemini_campos(ruta: str, insistir_items: bool = False, plazo: float = 55) -> dict:
@@ -396,92 +637,55 @@ def _gemini_campos(ruta: str, insistir_items: bool = False, plazo: float = 55) -
     import urllib.request
     datos, media = _bytes_y_media(ruta)
     b64 = base64.standard_b64encode(datos).decode()
-    prompt = _PROMPT_VISION + _CUENTAS_HINT
-    if insistir_items:
-        prompt += ("\n\nIMPORTANTE: mirá con atención la TABLA DE DETALLE / RENGLONES "
-                   "de la factura (columnas cantidad, descripción, precio, importe) y "
-                   "cargá CADA fila en 'items'. No devuelvas 'items' vacío si hay renglones.")
     cuerpo = {
         "contents": [{"parts": [
             {"inline_data": {"mime_type": media, "data": b64}},
-            {"text": prompt},
+            {"text": _prompt(insistir_items)},
         ]}],
         "generationConfig": {"temperature": 0, "responseMimeType": "application/json"},
     }
     data = json.dumps(cuerpo).encode()
     modelos = [_GEMINI_MODELO] + [m for m in _GEMINI_FALLBACKS if m != _GEMINI_MODELO]
 
-    def _pedir(modelo: str) -> dict:
+    def _pedir(modelo: str, clave: str) -> dict:
         url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
-               f"{modelo}:generateContent?key={_GEMINI_KEY}")
-        req = urllib.request.Request(url, data=data,
-                                     headers={"Content-Type": "application/json"}, method="POST")
+               f"{modelo}:generateContent")
+        req = urllib.request.Request(url, data=data, method="POST", headers={
+            "Content-Type": "application/json", "x-goog-api-key": clave})
         resp = json.loads(urllib.request.urlopen(req, timeout=_GEMINI_TIMEOUT).read())
-        txt = resp["candidates"][0]["content"]["parts"][0]["text"]
-        m = re.search(r"\{.*\}", txt, re.S)
-        if not m:
-            raise ErrorOCR("Gemini no devolvió JSON")
-        return _normalizar_vision(json.loads(m.group(0)))
+        return _json_de(resp["candidates"][0]["content"]["parts"][0]["text"], "Gemini")
 
-    import time as _t
-    t_ini = _t.monotonic()
-    # El primero (lite) resuelve la mayoría; si falla o queda dudoso se escala al
-    # siguiente y después a Tesseract. Un reintento corto ante 503/500 solo en el
-    # primer modelo, y solo si queda tiempo (el endpoint no puede colgarse).
-    mejor, ult = None, None
-    for mi, modelo in enumerate(modelos):
-        if mi > 0 and _t.monotonic() - t_ini > plazo:
-            break                                    # sin tiempo para escalar
-        campos = None
-        for intento in range(2 if mi == 0 else 1):
-            try:
-                campos = _pedir(modelo)
-                break
-            except urllib.error.HTTPError as e:
-                ult = e
-                if e.code in (500, 503) and intento == 0 and _t.monotonic() - t_ini < 30:
-                    _t.sleep(3)
-                    continue
-                if e.code in (429, 500, 503):
-                    break
-                raise ErrorOCR(f"Gemini: HTTP {e.code} {e.read()[:120].decode(errors='replace')}") from e
-            except Exception as e:  # noqa: BLE001 (timeout / red / JSON)
-                ult = e
-                break
-        if campos is None:
-            continue
-        def _con_items(c):
-            return sum(1 for it in (c.get("items") or [])
-                       if _num(str(it.get("precio_unitario", 0))) > 0)
+    return _cascada("Gemini", modelos, _GEMINI_KEYS or ([_GEMINI_KEY] if _GEMINI_KEY else []),
+                    _pedir, plazo)
 
-        def _dudoso(c):
-            """La lectura parece incompleta o mal: conviene escalar al modelo grande."""
-            if c.get("confianza", 0) < _GEMINI_ESCALA:
-                return True
-            tot = c.get("total") or 0
-            if c.get("numero") and _con_items(c) == 0:
-                return True                       # hay factura pero no sacó renglones con precio
-            if 0 < tot < 5000:
-                return True                       # ninguna factura real cuesta < 5.000 Gs
-            suma = sum(i["cantidad"] * i["precio_unitario"] for i in (c.get("items") or []))
-            if suma > 0 and tot > 0 and abs(suma - tot) > tot * 0.30:
-                return True                       # los renglones no cuadran con el total
-            return False
 
-        # nos quedamos con el "menos dudoso"; entre dos igual de buenos, el de más ítems
-        if mejor is None or (_dudoso(mejor) and not _dudoso(campos)) or (
-                _dudoso(mejor) == _dudoso(campos) and _con_items(campos) > _con_items(mejor)):
-            mejor = campos
-        if not _dudoso(campos):
-            return campos                          # lectura confiable: listo
-        # dudosa -> se prueba el siguiente modelo (flash grande)
-    if mejor is None:
-        raise ErrorOCR(f"Gemini: {ult}")
-    if _dudoso(mejor):
-        # ningún modelo quedó conforme: bajamos la confianza para que la interfaz
-        # avise "revisá" y no muestre "100%" sobre datos que pueden estar mal
-        mejor["confianza"] = min(mejor.get("confianza", 0), 0.55)
-    return mejor
+def _libre_campos(nombre: str, ruta: str, insistir_items: bool = False, plazo: float = 40) -> dict:
+    """Lee la factura con una IA gratis compatible con la API de chat de OpenAI."""
+    import urllib.request
+    p = _LIBRES[nombre]
+    datos, media = _bytes_y_media(ruta)
+    if media == "application/pdf":
+        raise ErrorOCR(f"{nombre} no lee PDF")
+    b64 = base64.standard_b64encode(datos).decode()
+
+    def _pedir(modelo: str, clave: str) -> dict:
+        cuerpo = {
+            "model": modelo, "temperature": 0, "max_tokens": 3000,
+            "messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": f"data:{media};base64,{b64}"}},
+                {"type": "text", "text": _prompt(insistir_items)},
+            ]}],
+        }
+        req = urllib.request.Request(p["url"], data=json.dumps(cuerpo).encode(), method="POST",
+                                     headers={"Content-Type": "application/json",
+                                              "Authorization": f"Bearer {clave}"})
+        resp = json.loads(urllib.request.urlopen(req, timeout=_GEMINI_TIMEOUT).read())
+        contenido = resp["choices"][0]["message"]["content"]
+        if isinstance(contenido, list):          # algunos devuelven partes
+            contenido = "".join(x.get("text", "") for x in contenido if isinstance(x, dict))
+        return _json_de(contenido, nombre)
+
+    return _cascada(nombre, p["modelos"], p["claves"], _pedir, plazo)
 
 
 def _normalizar_vision(d: dict) -> dict:
@@ -758,7 +962,7 @@ def _con_reintento(fn, ruta: str, t_ini: float, **kw) -> dict:
     if not mejorada:
         return campos
     try:
-        if fn is _gemini_campos:
+        if fn is _gemini_campos or isinstance(fn, functools.partial):
             kw["plazo"] = 15                 # solo el primer modelo o dos
         otra = fn(mejorada, insistir_items=True, **kw)
         elegida = _mejor_lectura(campos, otra)
@@ -774,29 +978,166 @@ def _con_reintento(fn, ruta: str, t_ini: float, **kw) -> dict:
             pass
 
 
+# Tope para esperar a las IAs que leen en paralelo: el endpoint tiene que
+# responder antes de que lo corte el proxy (~100 s). La que no llegó, no cuenta.
+_PLAZO_IAS = float(os.environ.get("ARANDUKA_OCR_PLAZO", "75"))
+
+
+def _log(msg: str) -> None:
+    try:
+        print(f"[OCR] {msg}")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _leer_en_paralelo(tareas: list[tuple[str, object]], ruta: str, t_ini: float
+                      ) -> tuple[list[tuple[str, dict]], Exception | None]:
+    """Cada IA lee la misma foto a la vez. Devuelve [(nombre, campos)] de las que
+    respondieron a tiempo, en el orden de `tareas`."""
+    if not tareas:
+        return [], None
+    if len(tareas) == 1:                         # una sola: sin hilos
+        nombre, fn = tareas[0]
+        try:
+            return [(nombre, _con_reintento(fn, ruta, t_ini))], None
+        except Exception as e:  # noqa: BLE001
+            _log(f"{nombre} falló: {type(e).__name__}: {str(e)[:300]}")
+            return [], e
+    from concurrent.futures import ThreadPoolExecutor, wait
+    ex = ThreadPoolExecutor(max_workers=len(tareas), thread_name_prefix="ocr-ia")
+    futuros = [(nombre, ex.submit(_con_reintento, fn, ruta, t_ini)) for nombre, fn in tareas]
+    wait([f for _, f in futuros], timeout=max(5.0, _PLAZO_IAS - (time.monotonic() - t_ini)))
+    # no esperar a las rezagadas: siguen solas y su resultado se descarta
+    ex.shutdown(wait=False, cancel_futures=True)
+    lecturas, err = [], None
+    for nombre, f in futuros:
+        if not f.done():
+            _log(f"{nombre} no respondió a tiempo")
+            continue
+        e = f.exception()
+        if e is not None:
+            err = e
+            _log(f"{nombre} falló: {type(e).__name__}: {str(e)[:300]}")
+            continue
+        lecturas.append((nombre, f.result()))
+    return lecturas, err
+
+
+# campos que se deciden por mayoría entre las IAs
+_VOTO = ("ruc_emisor", "ruc_receptor", "timbrado", "numero", "fecha", "cdc",
+         "condicion", "cuenta_sugerida", "rubro")
+_NOMBRE_CAMPO = {"ruc_emisor": "el RUC del emisor", "ruc_receptor": "el RUC del cliente",
+                 "timbrado": "el timbrado", "numero": "el número de factura",
+                 "fecha": "la fecha", "cdc": "el CDC"}
+
+
+def _norm_voto(v) -> str:
+    s = re.sub(r"[^0-9A-Za-z]", "", str(v)).upper()
+    return s.lstrip("0") or s
+
+
+def _mismo_total(a: dict, b: dict) -> bool:
+    ta, tb = a.get("total") or 0, b.get("total") or 0
+    return ta > 0 and tb > 0 and abs(ta - tb) <= max(ta, tb) * 0.01
+
+
+def _combinar(lecturas: list[tuple[str, dict]]) -> tuple[dict, str]:
+    """Junta las lecturas de varias IAs de la MISMA factura en una sola.
+
+    - Base: la lectura más sólida = sin montos contradictorios, que coincide en
+      el total con más IAs, con más confianza y más renglones. Los importes y
+      renglones salen enteros de esa lectura (mezclar montos de lecturas
+      distintas rompería la aritmética que ya cuadró).
+    - RUC, timbrado, número, fecha, CDC, condición, cuenta y rubro: por mayoría.
+    - Si las IAs no coinciden y no hay mayoría, se avisa qué revisar.
+    - Si dos o más coinciden en el total, la confianza sube (lo confirmaron
+      lectores independientes); si ninguna coincide con otra, baja.
+    """
+    if len(lecturas) == 1:
+        nombre, c = lecturas[0]
+        return c, nombre
+
+    def acuerdo(c):
+        return sum(1 for _, o in lecturas if o is not c and _mismo_total(c, o))
+
+    def puntaje(c):
+        return (not c.get("monto_dudoso"), acuerdo(c), c.get("confianza", 0), _con_items(c),
+                len(c.get("items") or []))
+
+    nombre_base, base0 = max(lecturas, key=lambda x: puntaje(x[1]))
+    base = copy.deepcopy(base0)
+    # los avisos de RUC/CDC/fecha se recalculan sobre los valores votados
+    base["revisar"] = [a for a in (base.get("revisar") or [])
+                       if not a.startswith(("El RUC ", "El CDC ")) and "es futura" not in a]
+    desacuerdos = []
+    for k in _VOTO:
+        votos: dict[str, list] = {}
+        for _, c in lecturas:
+            v = c.get(k)
+            if v not in (None, ""):
+                votos.setdefault(_norm_voto(v), []).append(v)
+        if not votos:
+            continue
+        ganador = max(votos.values(), key=len)
+        actual = votos.get(_norm_voto(base[k])) if base.get(k) else None
+        if len(ganador) >= 2 and len(ganador) > len(actual or []):
+            base[k] = ganador[0]
+        total_votos = sum(len(x) for x in votos.values())
+        if len(votos) > 1 and k in _NOMBRE_CAMPO and len(ganador) * 2 <= total_votos:
+            opciones = " / ".join(str(x[0]) for x in votos.values())
+            desacuerdos.append(f"Las IAs no coinciden en {_NOMBRE_CAMPO[k]} ({opciones}): "
+                               "revisalo contra la factura.")
+    base["ruc"] = base.get("ruc_emisor")
+
+    n_acuerdo = acuerdo(base0)
+    con_total = [c for _, c in lecturas if c.get("total")]
+    if n_acuerdo == 0 and len(con_total) >= 2:
+        tots = " / ".join(f"{c['total']:,.0f}".replace(",", ".") for c in con_total)
+        desacuerdos.append(f"Las IAs leyeron totales distintos ({tots}): revisá el total.")
+        base["confianza"] = min(base.get("confianza", 0), 0.55)
+    elif n_acuerdo >= 1 and not base.get("monto_dudoso") and not base["revisar"]:
+        # confirmado por lectores independientes
+        base["confianza"] = round(max(base.get("confianza", 0), 0.9 if n_acuerdo == 1 else 0.95), 2)
+    base["revisar"].extend(desacuerdos)
+    _controles(base)
+    base["revisar"] = list(dict.fromkeys(base["revisar"]))
+    if base["revisar"]:
+        base["confianza"] = min(base.get("confianza", 0), 0.8)
+    base["ias"] = [{"motor": n, "modelo": c.get("modelo_ia"), "total": c.get("total"),
+                    "confianza": c.get("confianza")} for n, c in lecturas]
+    base["ias_coinciden"] = n_acuerdo + 1
+    otros = [n for n, _ in lecturas if n != nombre_base]
+    return base, f"{nombre_base} + {', '.join(otros)}"
+
+
 def _extraer(ruta: str, t_ini: float) -> dict:
     err = None
     mejor = {"texto": "", "campos": parsear_texto(""), "motor": None}
 
     # 1) modelos de visión: la única vía que lee fotos de celular y manuscritas.
-    #    Gemini primero (tier gratis), después Anthropic.
-    for activo, fn, nombre in ((_GEMINI_KEY, _gemini_campos, "Gemini"),
-                               (_VISION_KEY, _vision_campos, "ExtractorVision")):
-        if not activo:
-            continue
-        try:
-            campos = _con_reintento(fn, ruta, t_ini)
-            r = {"texto": "", "campos": campos, "motor": nombre}
-            if campos.get("confianza", 0) >= 0.5:
-                return r
-            if mejor["motor"] is None:
-                mejor = r
-        except Exception as e:  # noqa: BLE001 — si falla, probamos el siguiente
-            err = e
-            try:
-                print(f"[OCR] {nombre} falló: {type(e).__name__}: {str(e)[:300]}")
-            except Exception:
-                pass
+    #    Todas las gratis a la vez; Anthropic (pago) solo si no alcanzó.
+    tareas: list[tuple[str, object]] = []
+    if _GEMINI_KEY:
+        tareas.append(("Gemini", _gemini_campos))
+    if not ruta.lower().endswith(".pdf"):
+        tareas += [(n, functools.partial(_libre_campos, n)) for n in _LIBRES]
+    lecturas, err = _leer_en_paralelo(tareas, ruta, t_ini)
+    combinado = _combinar(lecturas) if lecturas else None
+    if _VISION_KEY and (combinado is None or combinado[0].get("confianza", 0) < 0.5) and (
+            not lecturas or time.monotonic() - t_ini < 60):
+        pagas, e2 = _leer_en_paralelo([("ExtractorVision", _vision_campos)], ruta, t_ini)
+        err = e2 or err
+        if pagas:
+            lecturas += pagas
+            combinado = _combinar(lecturas)
+    if combinado:
+        campos, motor = combinado
+        _log(f"IAs={[n for n, _ in lecturas]} elegida={motor} "
+             f"coinciden={campos.get('ias_coinciden', 1)} conf={campos.get('confianza')}")
+        r = {"texto": "", "campos": campos, "motor": motor}
+        if campos.get("confianza", 0) >= 0.5:
+            return r
+        mejor = r
 
     # 2) OCR clásico (PDF con capa de texto / Tesseract)
     try:

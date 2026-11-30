@@ -1,0 +1,194 @@
+"""IAs en equipo: lectura en paralelo, voto por mayoría y reparto del cupo."""
+import io
+import urllib.error
+
+import pytest
+
+from contabilidad import ocr
+
+
+@pytest.fixture(autouse=True)
+def _limpio():
+    ocr._ENFRIADO.clear()
+    ocr._TURNO.clear()
+    yield
+    ocr.configurar_gemini("")
+    ocr.configurar_libres(False)
+    ocr.configurar_vision("")
+    ocr._ENFRIADO.clear()
+    ocr._TURNO.clear()
+
+
+def _lectura(total=110_000, numero="001-001-0000123", ruc="80012345-0", conf=0.85, **kw):
+    c = {"total": total, "numero": numero, "ruc_emisor": ruc, "ruc": ruc,
+         "timbrado": "12345678", "fecha": "2026-03-10", "confianza": conf,
+         "monto_dudoso": False, "revisar": [],
+         "items": [{"descripcion": "x", "cantidad": 1, "precio_unitario": total, "iva_tasa": 0.1}]}
+    c.update(kw)
+    return c
+
+
+def _http(code):
+    return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b"{}"))
+
+
+# ---------------------------------------------------------------- combinar
+def test_combinar_elige_la_que_coincide_y_vota_los_campos():
+    lecturas = [
+        ("Gemini", _lectura(total=1_100_000, numero="001-001-0000128", conf=0.95)),  # total mal leído
+        ("Groq", _lectura(numero="001-001-0000123")),
+        ("Mistral", _lectura(numero="001-001-0000123", conf=0.8)),
+    ]
+    c, motor = ocr._combinar(lecturas)
+    assert c["total"] == 110_000                      # gana el total en que coinciden 2
+    assert c["numero"] == "001-001-0000123"
+    assert c["ias_coinciden"] == 2 and len(c["ias"]) == 3
+    assert c["confianza"] >= 0.9                      # confirmado por dos lectores
+    assert motor.startswith("Groq") and "Gemini" in motor
+    assert not c["revisar"]
+
+
+def test_combinar_corrige_un_campo_por_mayoria():
+    lecturas = [
+        ("Gemini", _lectura(ruc="80012345-9", conf=0.99)),   # base (más confianza)…
+        ("Groq", _lectura(ruc="80012345-0")),                # …pero 2 de 3 leen otro RUC
+        ("Mistral", _lectura(ruc="80012345-0")),
+    ]
+    c, _ = ocr._combinar(lecturas)
+    assert c["ruc_emisor"] == "80012345-0" and c["ruc"] == "80012345-0"
+    assert not any(a.startswith("El RUC") for a in c["revisar"])   # el aviso del DV ya no aplica
+
+
+def test_combinar_avisa_si_no_coinciden():
+    lecturas = [("Gemini", _lectura(total=110_000, numero="001-001-0000001")),
+                ("Groq", _lectura(total=250_000, numero="001-001-0000009"))]
+    c, _ = ocr._combinar(lecturas)
+    assert c["confianza"] <= 0.55
+    assert any("totales distintos" in a for a in c["revisar"])
+    assert any("número de factura" in a for a in c["revisar"])
+
+
+def test_combinar_una_sola_lectura_no_la_toca():
+    c0 = {"total": 99_000, "confianza": 0.9}
+    assert ocr._combinar([("ExtractorVision", c0)]) == (c0, "ExtractorVision")
+
+
+# ---------------------------------------------------------------- cupo
+def test_429_pasa_a_la_otra_clave_y_la_deja_en_espera():
+    llamadas = []
+
+    def pedir(modelo, clave):
+        llamadas.append((modelo, clave))
+        if clave == "k1":
+            raise _http(429)
+        return _lectura()
+
+    # primera foto: el turno arranca en k1 -> 429 -> k2 con el MISMO modelo
+    c = ocr._cascada("P", ["m1", "m2"], ["k1", "k2"], pedir, plazo=50)
+    assert c["total"] == 110_000 and llamadas == [("m1", "k1"), ("m1", "k2")]
+    # segunda foto: k1+m1 está en espera -> no se la llama
+    llamadas.clear()
+    ocr._TURNO["P"] = 0
+    ocr._cascada("P", ["m1", "m2"], ["k1", "k2"], pedir, plazo=50)
+    assert llamadas == [("m1", "k2")]
+
+
+def test_claves_por_turno_reparten_la_carga():
+    vistas = []
+
+    def pedir(modelo, clave):
+        vistas.append(clave)
+        return _lectura()
+
+    for _ in range(4):
+        ocr._cascada("P", ["m1"], ["a", "b"], pedir, plazo=50)
+    assert vistas == ["a", "b", "a", "b"]
+
+
+def test_modelo_inexistente_se_saltea():
+    def pedir(modelo, clave):
+        if modelo == "viejo":
+            raise _http(404)
+        return _lectura()
+
+    c = ocr._cascada("P", ["viejo", "nuevo"], ["k"], pedir, plazo=50)
+    assert c["modelo_ia"] == "nuevo"
+    assert ocr._enfriado(f"P|{ocr._huella('k')}|viejo")
+
+
+def test_sin_cupo_en_ningun_lado_avisa():
+    def pedir(modelo, clave):
+        raise _http(429)
+    with pytest.raises(ocr.ErrorOCR):
+        ocr._cascada("P", ["m1"], ["k"], pedir, plazo=50)
+    with pytest.raises(ocr.ErrorOCR, match="sin cupo"):
+        ocr._cascada("P", ["m1"], ["k"], pedir, plazo=50)     # todo en espera: ni llama
+
+
+def test_configuracion_de_claves():
+    ocr.configurar_gemini("g1, g2 ,g1")
+    assert ocr._GEMINI_KEYS == ["g1", "g2"] and ocr._GEMINI_KEY == "g1"
+    ocr.configurar_libres(True, {"ARANDUKA_GROQ_API_KEY": "a,b",
+                                 "ARANDUKA_MISTRAL_MODELOS": "x",
+                                 "MISTRAL_API_KEY": "m"})
+    assert set(ocr._LIBRES) == {"Groq", "Mistral"}
+    assert ocr._LIBRES["Groq"]["claves"] == ["a", "b"]
+    assert ocr._LIBRES["Mistral"]["modelos"] == ["x"]
+    est = ocr.estado_ias()
+    assert est["Gemini"]["claves"] == 2 and est["Groq"]["ranuras"] == 4
+    ocr.configurar_libres(False, {"GROQ_API_KEY": "a"})
+    assert not ocr._LIBRES
+
+
+# ---------------------------------------------------------------- extraer
+def test_extraer_consulta_todas_las_gratis_y_no_la_paga(tmp_path, monkeypatch):
+    img = tmp_path / "f.jpg"
+    img.write_bytes(b"\xff\xd8\xff\xe0 no es un jpeg")
+    usadas = []
+
+    def gem(ruta, insistir_items=False, plazo=55):
+        usadas.append("Gemini")
+        return _lectura(conf=0.8)
+
+    def libre(nombre, ruta, insistir_items=False, plazo=40):
+        usadas.append(nombre)
+        return _lectura(conf=0.8)
+
+    def paga(*a, **k):
+        usadas.append("Anthropic")
+        return _lectura()
+
+    monkeypatch.setattr(ocr, "_gemini_campos", gem)
+    monkeypatch.setattr(ocr, "_libre_campos", libre)
+    monkeypatch.setattr(ocr, "_vision_campos", paga)
+    ocr.configurar_gemini("g")
+    ocr.configurar_libres(True, {"GROQ_API_KEY": "a", "OPENROUTER_API_KEY": "b"})
+    ocr.configurar_vision("k")
+    r = ocr.extraer(str(img))
+    assert sorted(usadas) == ["Gemini", "Groq", "OpenRouter"]
+    assert r["campos"]["ias_coinciden"] == 3 and r["campos"]["confianza"] >= 0.95
+
+
+def test_extraer_usa_la_paga_si_las_gratis_fallan(tmp_path, monkeypatch):
+    img = tmp_path / "f.jpg"
+    img.write_bytes(b"\xff\xd8\xff\xe0 no es un jpeg")
+
+    def falla(*a, **k):
+        raise ocr.ErrorOCR("sin cupo")
+
+    monkeypatch.setattr(ocr, "_gemini_campos", falla)
+    monkeypatch.setattr(ocr, "_libre_campos", falla)
+    monkeypatch.setattr(ocr, "_vision_campos", lambda r, insistir_items=False: _lectura(conf=0.9))
+    ocr.configurar_gemini("g")
+    ocr.configurar_libres(True, {"GROQ_API_KEY": "a"})
+    ocr.configurar_vision("k")
+    r = ocr.extraer(str(img))
+    assert r["motor"] == "ExtractorVision" and r["campos"]["total"] == 110_000
+
+
+def test_foto_mejorada_tiene_nombre_unico(tmp_path):
+    from PIL import Image
+    ruta = tmp_path / "f.png"
+    Image.new("RGB", (200, 200), "white").save(ruta)
+    a, b = ocr._guardar_mejorada(str(ruta)), ocr._guardar_mejorada(str(ruta))
+    assert a != b and a.endswith("-mejorada.png")
