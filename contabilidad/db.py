@@ -356,17 +356,38 @@ def dsn_empresa(slug: str) -> str | None:
     return None
 
 
+def dir_empresas() -> Path:
+    """Carpeta de las bases SQLite de empresa: al lado de la base de control
+    (`CONTABILIDAD_DB`). Antes era siempre <repo>/data/empresas, así que dos
+    instalaciones con distinta CONTABILIDAD_DB compartían las empresas."""
+    if os.environ.get("CONTABILIDAD_DB"):
+        return ruta_db().parent / "empresas"
+    return RAIZ / "data" / "empresas"
+
+
+def ruta_empresa_sqlite(slug: str) -> Path:
+    p = dir_empresas() / f"{slug}.db"
+    vieja = RAIZ / "data" / "empresas" / f"{slug}.db"
+    # instalaciones que ya tenían la empresa en la carpeta de antes
+    return vieja if (not p.exists() and vieja.exists()) else p
+
+
 def conectar_empresa(slug: str):
     dsn = dsn_empresa(slug)
     if dsn:
         return _pool_tomar(dsn) or ConexionPG(dsn, pooled=True)
-    return _conectar_sqlite(RAIZ / "data" / "empresas" / f"{slug}.db")
+    return _conectar_sqlite(ruta_empresa_sqlite(slug))
 
 
 def crear_base_empresa(slug: str) -> None:
     """Crea la base de datos de la empresa (en PostgreSQL) si no existe. SQLite se crea sola."""
     dsn = url_postgres()
     if not dsn:
+        # igual que en PostgreSQL: un archivo sobrante de un borrado anterior
+        # no puede pasarle sus datos a la empresa nueva que reusa el nombre
+        p = ruta_empresa_sqlite(slug)
+        _INICIALIZADAS.discard(str(p))
+        p.unlink(missing_ok=True)
         return
     import psycopg
     base = _nombre_db(dsn)
@@ -400,7 +421,7 @@ def crear_base_empresa(slug: str) -> None:
 def eliminar_base_empresa(slug: str) -> None:
     dsn = url_postgres()
     if not dsn:
-        p = RAIZ / "data" / "empresas" / f"{slug}.db"
+        p = ruta_empresa_sqlite(slug)
         p.unlink(missing_ok=True)
         return
     import psycopg
@@ -456,6 +477,7 @@ _MIGRACIONES = [
     # segundo factor de autenticación (TOTP), solo en la base de control
     ("usuario", "totp_secret", "TEXT"),
     ("usuario", "totp_activo", "INTEGER NOT NULL DEFAULT 0"),
+    ("usuario", "totp_ultimo_paso", "INTEGER"),
     # IVA: exportación (tasa 0%, preserva crédito) vs. exenta genuina; importaciones
     # y servicios del exterior (el IVA no lo factura el proveedor local)
     ("factura", "exportacion", "REAL NOT NULL DEFAULT 0"),

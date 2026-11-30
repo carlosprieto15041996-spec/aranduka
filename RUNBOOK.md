@@ -104,9 +104,16 @@ desplegar — no hay configuración en caliente para esto todavía.
 **Reiniciar el servicio en Render también borra los contadores** (viven en
 memoria): es una salida de emergencia válida si hace falta desbloquear ya.
 
-**Qué IP se usa:** `CF-Connecting-IP` si llega (Cloudflare delante de Render),
-si no la de `ARANDUKA_PROXY_SALTOS` (n-ésima de `X-Forwarded-For` desde la
-derecha), y si no la primera de `X-Forwarded-For` (falsificable). Para ver
+**Qué IP se usa:** `CF-Connecting-IP` si llega (Cloudflare delante de Render;
+donde no hay Cloudflare, como Northflank, poner `ARANDUKA_CONFIAR_CF=0` porque
+el cliente lo puede inventar), si no la de `ARANDUKA_PROXY_SALTOS` (n-ésima de
+`X-Forwarded-For` desde la derecha), y si no la de la conexión. Nunca la
+primera de `X-Forwarded-For` (falsificable).
+
+**Usuario bloqueado por contraseñas malas:** el bloqueo es por usuario **y por
+IP** (8 fallos en 15 min desde la misma IP), así un tercero no puede dejar
+afuera a alguien desde otra IP. Además hay un tope de 50 fallos por usuario
+sumando todas las IPs. Se libera solo a los 15 minutos o con un login correcto. Para ver
 qué llega de verdad en producción: abrir `/estudio/diagnostico-ip` como ADMIN.
 Si `ip_usada` sale igual para todos los usuarios, los límites se comparten:
 ajustar `ARANDUKA_PROXY_SALTOS` en Render.

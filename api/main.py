@@ -83,7 +83,11 @@ def Perm(permiso: str):
         raise RuntimeError(f"Perm(): permiso desconocido '{permiso}'")
 
     def _dep(request: Request):
-        usr = getattr(request.state, "usuario", None)
+        if not hasattr(request.state, "usuario"):
+            # el middleware no autenticó este pedido (ruta de _ABIERTAS): un
+            # Perm() acá no puede tomarse como "seguridad desactivada"
+            raise HTTPException(401, "Iniciá sesión para continuar.")
+        usr = request.state.usuario
         if usr is None:                      # seguridad desactivada -> ADMIN implícito
             return
         if not seguridad.tiene_permiso(usr["rol"], permiso):
@@ -97,23 +101,24 @@ def Perm(permiso: str):
 def _ip_cliente(request: Request) -> str:
     """IP real del que llama, para los límites por IP.
 
-    El primer valor de X-Forwarded-For lo puede poner el propio cliente (Render
-    agrega al final, no limpia lo que llega): mandando uno distinto en cada
-    pedido se esquivaba el límite de intentos. Orden de confianza:
-    1. CF-Connecting-IP: la pone Cloudflare (delante de Render) y pisa la del cliente.
+    Los encabezados X-Forwarded-For / CF-Connecting-IP los puede inventar el
+    propio cliente: mandando uno distinto en cada pedido se esquivaba el límite
+    de intentos. Orden de confianza:
+    1. CF-Connecting-IP: la pone Cloudflare (delante de Render) y pisa la del
+       cliente. Donde no hay Cloudflare delante (Northflank, Docker propio) hay
+       que apagarlo con ARANDUKA_CONFIAR_CF=0, porque ahí llega tal cual.
     2. ARANDUKA_PROXY_SALTOS=n: la n-ésima de X-Forwarded-For contando desde la
        derecha (la que agregó el último proxy propio).
-    3. La conexión TCP, y recién si no hay nada de eso, el primer X-Forwarded-For.
+    3. La conexión TCP. Nunca el primer X-Forwarded-For.
     Para ver qué llega en producción: GET /estudio/diagnostico-ip (solo ADMIN)."""
-    cf = request.headers.get("cf-connecting-ip", "").strip()
-    if cf:
-        return cf
+    if os.environ.get("ARANDUKA_CONFIAR_CF", "1").strip() != "0":
+        cf = request.headers.get("cf-connecting-ip", "").strip()
+        if cf:
+            return cf
     xff = [x.strip() for x in request.headers.get("x-forwarded-for", "").split(",") if x.strip()]
     saltos = os.environ.get("ARANDUKA_PROXY_SALTOS", "").strip()
     if xff and saltos.isdigit() and int(saltos) >= 1:
         return xff[-min(int(saltos), len(xff))]
-    if xff:
-        return xff[0]
     return request.client.host if request.client else "desconocida"
 
 
@@ -174,10 +179,6 @@ async def guardia_seguridad(request: Request, call_next):
     try:
         # empresa activa del request (validada contra el directorio)
         slug = request.headers.get("x-empresa", "").strip()
-        if not slug and request.method == "GET" and path.startswith("/facturas-imagen/"):
-            # un <img src> tampoco puede mandar X-Empresa: la imagen vive en la
-            # base del cliente, así que la empresa viaja en la URL (mismo control de acceso)
-            slug = request.query_params.get("empresa", "").strip()
         if slug and _slug_valido(con, slug):
             tok_e = EMPRESA_ACTUAL.set(slug)
 
@@ -187,15 +188,6 @@ async def guardia_seguridad(request: Request, call_next):
 
         auth = request.headers.get("authorization", "")
         token = auth[7:] if auth.lower().startswith("bearer ") else ""
-        # un <img src=...>/window.open() no puede mandar cabecera Authorization
-        # (a diferencia de descargarUrl()/abrirConToken(), que sí usan fetch()
-        # con la cabecera y no necesitan esto) — acotado a las rutas que de
-        # verdad lo usan así en la SPA, no a cualquier GET: el token en la URL
-        # queda expuesto en logs de acceso, historial del navegador y Referer,
-        # así que no vale la pena ampliar la superficie más de lo necesario
-        _RUTAS_TOKEN_EN_QUERY = ("/facturas-imagen/",)
-        if not token and request.method == "GET" and path.startswith(_RUTAS_TOKEN_EN_QUERY):
-            token = request.query_params.get("token", "")
         try:
             usr = seguridad.usuario_de_token(con, token)
         except seguridad.ErrorSeguridad as e:
@@ -459,20 +451,20 @@ def eliminar_asiento_huerfano(asiento_id: int):
 # ---------- terceros y cartera ----------
 class TerceroIn(BaseModel):
     tipo: str
-    nombre: str
-    nif: Optional[str] = None
-    email: Optional[str] = None
-    cuenta: Optional[str] = None
-    dias_pago: int = 30
+    nombre: str = Field(min_length=1, max_length=200)
+    nif: Optional[str] = Field(None, max_length=30)
+    email: Optional[str] = Field(None, max_length=200)
+    cuenta: Optional[str] = Field(None, max_length=20)
+    dias_pago: int = Field(30, ge=0, le=3650)
     es_exterior: bool = False
 
 
 class TerceroEditIn(BaseModel):
-    nombre: Optional[str] = None
-    nif: Optional[str] = None
-    email: Optional[str] = None
-    cuenta: Optional[str] = None
-    dias_pago: Optional[int] = None
+    nombre: Optional[str] = Field(None, min_length=1, max_length=200)
+    nif: Optional[str] = Field(None, max_length=30)
+    email: Optional[str] = Field(None, max_length=200)
+    cuenta: Optional[str] = Field(None, max_length=20)
+    dias_pago: Optional[int] = Field(None, ge=0, le=3650)
     es_exterior: Optional[bool] = None
 
 
@@ -795,13 +787,22 @@ def crear_banco(c: CuentaBancariaIn):
         con.close()
 
 
+async def _leer_subida(archivo: UploadFile, max_mb: int) -> bytes:
+    """Lee un archivo subido con tope: sin esto, un archivo de varios GB se
+    cargaba entero en memoria y tumbaba el servidor."""
+    datos = await archivo.read(max_mb * 1024 * 1024 + 1)
+    if len(datos) > max_mb * 1024 * 1024:
+        raise HTTPException(413, f"El archivo supera el máximo de {max_mb} MB")
+    return datos
+
+
 @app.post("/bancos/{cb_id}/importar", dependencies=[Perm("banco.conciliar")])
 async def importar_extracto(cb_id: int, archivo: UploadFile = File(...),
                             delimiter: str = ";", decimal: str = ","):
     import tempfile
+    data = await _leer_subida(archivo, 10)
     con = db()
     try:
-        data = await archivo.read()
         with tempfile.NamedTemporaryFile("wb", suffix=".csv", delete=False) as tmp:
             tmp.write(data)
             ruta = tmp.name
@@ -819,9 +820,9 @@ async def importar_extracto(cb_id: int, archivo: UploadFile = File(...),
 @app.post("/bancos/{cb_id}/importar-ofx", dependencies=[Perm("banco.conciliar")])
 async def importar_extracto_ofx_ep(cb_id: int, archivo: UploadFile = File(...)):
     import tempfile
+    data = await _leer_subida(archivo, 10)
     con = db()
     try:
-        data = await archivo.read()
         with tempfile.NamedTemporaryFile("wb", suffix=".ofx", delete=False) as tmp:
             tmp.write(data)
             ruta = tmp.name
@@ -1064,6 +1065,18 @@ _PARAMS_PUBLICOS = ("pais", "moneda", "moneda_simbolo", "moneda_decimales",
 # Claves que /parametros no devuelve nunca, y las que solo ve quien puede editarlas.
 _PARAMS_SECRETOS = ("smtp_pass",)
 _PARAMS_SOLO_EDITOR = ("fe_csc",)
+# Parámetros del servidor (correo, consulta de RUC, seguridad): solo ADMIN. Con
+# parametro.editar un CONTADOR podía redirigir los avisos por correo o la URL
+# de consulta de RUC a un servidor suyo.
+_PARAMS_SOLO_ADMIN = ("seguridad_", "smtp_", "avisos_", "ruc_lookup_", "salud_", "ocr_")
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    """Ícono de la pestaña (antes 404 en cada carga de página)."""
+    datos = (_RAIZ / "contabilidad" / "assets" / "aranduka-logo.png").read_bytes()
+    return Response(datos, media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/version")
@@ -1072,7 +1085,7 @@ def version():
     return {"version": VERSION, "build": _BUILD}
 
 
-@app.get("/salud/ocr")
+@app.get("/estudio/diagnostico-ocr", dependencies=[Perm("*")])
 def salud_ocr():
     """Diagnóstico: qué motores de lectura de facturas están disponibles."""
     out = {}
@@ -1127,6 +1140,7 @@ def config_publico(x_empresa: str = Header("")):
         datos["seguridad_activa"] = "1" if seg else "0"
         datos["motor_bd"] = motor()
         datos["necesita_setup"] = seg and n_users == 0
+        datos["setup_pide_codigo"] = bool(_codigo_setup())
         datos["multiempresa"] = True
         datos["hay_empresas"] = n_emp > 0
         datos["empresa_actual"] = slug
@@ -1759,7 +1773,11 @@ def listar_parametros(request: Request):
 
 
 @app.put("/parametros/{clave}", dependencies=[Perm("parametro.editar")])
-def set_parametro(clave: str, valor: str):
+def set_parametro(clave: str, valor: str, request: Request):
+    usr = getattr(request.state, "usuario", None)
+    if (usr is not None and clave.startswith(_PARAMS_SOLO_ADMIN)
+            and not seguridad.tiene_permiso(usr["rol"], "*")):
+        raise HTTPException(403, f"El parámetro '{clave}' solo lo cambia un administrador")
     con = db()
     try:
         config.set(con, clave, valor)
@@ -2067,10 +2085,13 @@ def abrir_ejercicio(anio: int):
 
 
 # ---------- facturas (compra / venta) ----------
+# topes: un importe absurdo (1e300) daba un 500 al guardar en vez de un 422
+_MONTO_MAX = 1e13       # diez billones de guaraníes por línea
+
 class ItemIn(BaseModel):
-    descripcion: str
-    precio_unitario: float
-    cantidad: float = 1
+    descripcion: str = Field(max_length=500)
+    precio_unitario: float = Field(ge=-_MONTO_MAX, le=_MONTO_MAX)
+    cantidad: float = Field(1, gt=0, le=1e9)
     iva_tasa: float = 0.10
     afectacion_iva: Optional[str] = None   # solo si iva_tasa==0: 'EXENTA' | 'EXPORTACION'
     sku: Optional[str] = None   # si coincide con un producto de inventario, mueve stock
@@ -2079,7 +2100,7 @@ class ItemIn(BaseModel):
 class FacturaIn(BaseModel):
     tipo: str                       # COMPRA / VENTA
     tercero_id: int
-    numero: str
+    numero: str = Field(min_length=1, max_length=50)
     fecha: str
     items: list[ItemIn]
     timbrado: Optional[str] = None
@@ -2400,9 +2421,15 @@ def factura_imagen(nombre: str):
     con = db()
     try:
         r = adjuntos_mod.leer(con, nombre)
+        # la carpeta vieja data/facturas/ es una sola para todas las empresas:
+        # solo se sirve un archivo de ahí si una factura de ESTA empresa lo usa
+        propio = r is None and con.execute(
+            "SELECT 1 FROM factura WHERE imagen = ? LIMIT 1", (nombre,)).fetchone() is not None
     finally:
         con.close()
     if r is None:
+        if not propio:
+            raise HTTPException(404, "Imagen no encontrada")
         # instalaciones viejas: archivos que quedaron en data/facturas/ antes de
         # guardarse en la base. Solo imágenes/PDF, nunca algo que el navegador ejecute.
         tipo = adjuntos_mod.TIPOS.get(".jpg" if nombre.lower().endswith(".jpeg")
@@ -2512,7 +2539,7 @@ async def importar_archivo(tipo: str, archivo: UploadFile = File(...),
                            fecha: Optional[str] = None):
     if tipo not in _IMPORT_TIPOS:
         raise HTTPException(404, f"Tipo desconocido. Opciones: {list(_IMPORT_TIPOS)}")
-    data = await archivo.read()
+    data = await _leer_subida(archivo, 20)
     nombre = (archivo.filename or "").lower()
     try:
         filas = (importar_mod.leer_xlsx(data) if nombre.endswith((".xlsx", ".xlsm"))
@@ -2586,7 +2613,7 @@ def padron_buscar(q: str):
 async def padron_importar(archivos: list[UploadFile] = File(...)):
     """Carga uno o más rucN.zip del padrón oficial de la DNIT."""
     from contabilidad import padron as padron_mod
-    datos = [await a.read() for a in archivos]
+    datos = [await _leer_subida(a, 100) for a in archivos]   # rucN.zip de la DNIT: pocos MB
     con = db_control()
     try:
         return padron_mod.importar_padron(con, datos)
@@ -2877,20 +2904,33 @@ class UsuarioIn(BaseModel):
 def auth_necesita_setup():
     con = db_control()
     try:
-        return {"setup": seguridad.necesita_setup(con)}
+        return {"setup": seguridad.necesita_setup(con),
+                "pide_codigo": bool(_codigo_setup())}
     finally:
         con.close()
+
+
+def _codigo_setup() -> str:
+    """ARANDUKA_SETUP_TOKEN: si está definido, crear el primer ADMIN exige
+    conocerlo. Sin esto, el primero que llegaba a un despliegue nuevo (base
+    vacía) se quedaba con el administrador de todo el estudio."""
+    return os.environ.get("ARANDUKA_SETUP_TOKEN", "").strip()
 
 
 class SetupIn(BaseModel):
     usuario: str
     nombre: str
     clave: str
+    codigo_setup: Optional[str] = None
 
 
 @app.post("/auth/setup", status_code=201)
 def auth_setup(d: SetupIn):
     """Crea el primer administrador. Solo disponible si aún no hay ningún usuario."""
+    esperado = _codigo_setup()
+    if esperado and not hmac.compare_digest((d.codigo_setup or "").strip().encode(),
+                                            esperado.encode()):
+        raise HTTPException(403, "Código de instalación incorrecto")
     con = db_control()
     try:
         seguridad.crear_primer_admin(con, d.usuario, d.nombre, d.clave)
@@ -2902,10 +2942,11 @@ def auth_setup(d: SetupIn):
 
 
 @app.post("/auth/login", dependencies=[LimiteIP("login", 30, 300)])
-def auth_login(d: LoginIn):
+def auth_login(d: LoginIn, request: Request):
     con = db_control()
     try:
-        return seguridad.login(con, d.usuario, d.clave, codigo_totp=d.codigo_totp)
+        return seguridad.login(con, d.usuario, d.clave, codigo_totp=d.codigo_totp,
+                               ip=_ip_cliente(request))
     except seguridad.ErrorMFARequerido as e:
         # 'mfa_requerido' va como campo aparte, no adentro de 'detail': el
         # front (humanizeError) espera que 'detail' sea siempre un string.

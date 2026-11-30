@@ -99,7 +99,8 @@ def calcular_totales(items: list[Item], dec: int = 0, *, iva_incluido: bool = Tr
     NO factura con IVA incluido (no es contribuyente paraguayo), así que
     `precio_unitario` ya es la base y el IVA autoliquidado se suma aparte, en vez
     de extraerse de adentro del bruto."""
-    g10 = i10 = g5 = i5 = ex = exp_ = tot = 0.0
+    g10 = i10 = g5 = i5 = ex = exp_ = 0.0
+    b10 = b5 = 0.0      # bruto (con IVA) por tasa
     for it in items:
         bruto = it.cantidad * it.precio_unitario
         if abs(it.iva_tasa - IVA_10) < 1e-6 or abs(it.iva_tasa - IVA_5) < 1e-6:
@@ -107,27 +108,37 @@ def calcular_totales(items: list[Item], dec: int = 0, *, iva_incluido: bool = Tr
             if iva_incluido:
                 base = bruto / (1 + tasa)
                 iva_it = bruto - base
-                tot += bruto
             else:
                 # el proveedor exterior NO factura IVA: "total" (lo que se le debe)
                 # es la base tal cual; el IVA autoliquidado es un pasivo aparte con
                 # el fisco, no algo que se le sume a lo que se le paga al proveedor.
                 base = bruto
                 iva_it = bruto * tasa
-                tot += base
             if tasa == IVA_10:
-                g10 += base; i10 += iva_it
+                g10 += base; i10 += iva_it; b10 += bruto
             else:
-                g5 += base; i5 += iva_it
+                g5 += base; i5 += iva_it; b5 += bruto
         else:
-            tot += bruto
+            if abs(it.iva_tasa) > 1e-6:
+                # antes una tasa mal tipeada (7%, 10 en vez de 0.10) se tomaba
+                # en silencio como exenta y el IVA desaparecía del asiento
+                raise ErrorFactura(f"Tasa de IVA inválida: {it.iva_tasa!r} (usar 0.10, 0.05 o 0)")
             if _afectacion(it) == "EXPORTACION":
                 exp_ += bruto
             else:
                 ex += bruto
     r = lambda x: round(x, dec)
-    return {"gravado_10": r(g10), "iva_10": r(i10), "gravado_5": r(g5), "iva_5": r(i5),
-            "exento": r(ex), "exportacion": r(exp_), "total": r(tot)}
+    g10, g5, ex, exp_ = r(g10), r(g5), r(ex), r(exp_)
+    if iva_incluido:
+        # el IVA sale por diferencia del bruto redondeado: redondear base e IVA
+        # por separado podía dar 1 Gs más que el total (cantidades con decimales)
+        i10, i5 = r(r(b10) - g10), r(r(b5) - g5)
+        tot = r(b10) + r(b5) + ex + exp_
+    else:
+        i10, i5 = r(i10), r(i5)
+        tot = g10 + g5 + ex + exp_
+    return {"gravado_10": g10, "iva_10": i10, "gravado_5": g5, "iva_5": i5,
+            "exento": ex, "exportacion": exp_, "total": r(tot)}
 
 
 def sugerir_cuenta(con, tipo: str, tercero_id: int | None,
@@ -304,8 +315,13 @@ def _limpiar_documento_huerfano(con, tercero_id: int, numero: str, sentido: str,
     limpieza forme parte de su propia transacción: un commit acá adentro la
     dejaría irreversible aunque el resto de `registrar()` fallara después.
     """
+    # Solo los que dejó una factura a medias: asiento ajeno (el de la factura,
+    # asiento_auto=0). Un documento cargado a mano en cartera (con su propio
+    # asiento o sin asiento, p. ej. un saldo inicial) no se toca nunca: antes se
+    # borraba con su asiento si alguien cargaba una factura con el mismo número.
     docs = con.execute(
-        "SELECT id, asiento_id FROM documento WHERE tercero_id = ? AND sentido = ? AND numero = ?",
+        "SELECT id, asiento_id FROM documento WHERE tercero_id = ? AND sentido = ? "
+        "AND numero = ? AND asiento_auto = 0 AND asiento_id IS NOT NULL",
         (tercero_id, sentido, numero),
     ).fetchall()
     for d in docs:
@@ -318,7 +334,8 @@ def _limpiar_documento_huerfano(con, tercero_id: int, numero: str, sentido: str,
         con.execute("DELETE FROM documento WHERE id = ?", (d["id"],))
         if d["asiento_id"]:
             try:
-                asientos.eliminar_huerfano(con, d["asiento_id"], usuario="sistema")
+                asientos.eliminar_huerfano(con, d["asiento_id"], usuario="sistema",
+                                           commit=False)
             except Exception:  # noqa: BLE001
                 pass
     if commit:
@@ -400,7 +417,33 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
             lineas.append(Linea(CUENTA_IVA_DEBITO, haber=iva, detalle="IVA débito fiscal"))
         sentido = "COBRAR"
     else:
-        lineas = [Linea(cuenta, debe=base, centro=centro_costo)]
+        # ítems con SKU son mercadería que entra al stock: van a la cuenta de
+        # existencias del producto (activo), no a `cuenta` (gasto). Antes todo
+        # iba a `cuenta` y la venta posterior volvía a cargar el costo (6100)
+        # contra 3000: el costo quedaba contado dos veces y 3000 en negativo.
+        por_cuenta: dict[str, float] = {}
+        iva_inc = subtipo != "SERVICIO_EXTERIOR"
+        for it in items:
+            if not it.sku:
+                continue
+            prod = con.execute("SELECT cuenta_existencias FROM producto WHERE sku = ?",
+                               (it.sku,)).fetchone()
+            if prod is None:
+                raise ErrorFactura(f"No existe ningún producto con SKU {it.sku!r}")
+            bruto = it.cantidad * it.precio_unitario
+            b_it = bruto / (1 + it.iva_tasa) if (iva_inc and abs(it.iva_tasa) > 1e-6) else bruto
+            c_exi = prod["cuenta_existencias"] or "3000"
+            por_cuenta[c_exi] = por_cuenta.get(c_exi, 0) + b_it
+        por_cuenta = {k: round(v, dec) for k, v in por_cuenta.items()}
+        resto = round(base - sum(por_cuenta.values()), dec)
+        if por_cuenta and not any(not it.sku for it in items) and resto:
+            # todo es mercadería: la diferencia de redondeo va al stock
+            k = next(iter(por_cuenta))
+            por_cuenta[k] = round(por_cuenta[k] + resto, dec)
+            resto = 0
+        lineas = [Linea(c, debe=v, detalle="Mercadería a stock") for c, v in por_cuenta.items() if v]
+        if resto:
+            lineas.insert(0, Linea(cuenta, debe=resto, centro=centro_costo))
         if iva:
             lineas.append(Linea(CUENTA_IVA_CREDITO, debe=iva, detalle="IVA crédito fiscal"))
         lineas.append(Linea(cta_tercero, haber=tot["total"], detalle=t["nombre"]))
@@ -476,15 +519,11 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
             # son dos hechos económicos distintos en un inventario perpetuo,
             # no una doble contabilización.
             #
-            # COMPRA: se registra con generar_asiento=False -- si no, se
-            # duplicaría el asiento de la propia factura (que ya debitó
-            # `cuenta`, la que haya elegido/sugerido el usuario, por el total
-            # de la compra). Acá solo se actualiza cantidad/costo de stock
-            # (kardex, lotes FIFO) para que las próximas salidas calculen bien
-            # el costo; si `cuenta` no es 3000 (Existencias), cuadre_contable()
-            # reflejará honestamente que este ítem se imputó como gasto
-            # directo, no como activo de inventario -- decisión del usuario,
-            # no un descuadre a esconder.
+            # COMPRA: se registra con generar_asiento=False -- el asiento de
+            # la propia factura ya debitó la cuenta de existencias del
+            # producto por la base de estos ítems. Acá solo se actualiza
+            # cantidad/costo de stock (kardex, lotes FIFO) para que las
+            # próximas salidas calculen bien el costo.
             for it in items:
                 if not it.sku:
                     continue

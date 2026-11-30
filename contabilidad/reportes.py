@@ -330,7 +330,7 @@ def flujo_efectivo(con: sqlite3.Connection, desde: str, hasta: str) -> dict:
     """
     apertura = (date.fromisoformat(desde) - timedelta(days=1)).isoformat()
 
-    resultado_neto = estado_resultados(con, desde, hasta)["resultado"]
+    resultado_neto = estado_resultados(con, desde, hasta, sin_regularizacion=True)["resultado"]
     dep = con.execute(
         "SELECT COALESCE(SUM(importe), 0) AS s FROM depreciacion WHERE periodo BETWEEN ? AND ?",
         (desde[:7], hasta[:7]),
@@ -396,7 +396,7 @@ def estado_patrimonio(con: sqlite3.Connection, desde: str, hasta: str) -> dict:
         "componentes": componentes,
         "total_inicial": round(total_ini, 2),
         "total_final": round(total_fin, 2),
-        "resultado_periodo": estado_resultados(con, desde, hasta)["resultado"],
+        "resultado_periodo": estado_resultados(con, desde, hasta, sin_regularizacion=True)["resultado"],
     }
 
 

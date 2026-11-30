@@ -39,6 +39,7 @@ PLAN_BASE = [
     ("4100", "Acreedores por servicios", "PASIVO", "41"),
     ("4110", "Documentos a pagar", "PASIVO", "41"),
     ("4650", "Remuneraciones a pagar", "PASIVO", None),
+    ("4660", "Retenciones al personal a pagar (embargos, cuotas)", "PASIVO", None),
     ("4750", "IVA débito fiscal", "PASIVO", None),
     ("4751", "Retenciones IRP a pagar", "PASIVO", None),
     ("4752", "Retenciones de IVA a pagar", "PASIVO", None),

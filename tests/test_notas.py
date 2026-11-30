@@ -56,6 +56,30 @@ def test_nc_no_supera_factura(con, venta):
                         [Item("x", 20_000_000, 1, 0.10)], factura_id=fid)
 
 
+def test_varias_nc_juntas_no_superan_la_factura(con, venta):
+    """Regresión: cada NC se comparaba sola contra la factura; dos NC de 6M
+    sobre una factura de 11M pasaban y la venta quedaba negativa."""
+    cli, fid = venta
+    notas.registrar(con, "NC", "VENTA", cli, "N1", "2026-01-20",
+                    [Item("x", 6_000_000, 1, 0.10)], factura_id=fid)
+    with pytest.raises(ErrorNota, match="superarían"):
+        notas.registrar(con, "NC", "VENTA", cli, "N2", "2026-01-21",
+                        [Item("x", 6_000_000, 1, 0.10)], factura_id=fid)
+    # lo que queda sí se puede acreditar
+    notas.registrar(con, "NC", "VENTA", cli, "N3", "2026-01-21",
+                    [Item("x", 5_000_000, 1, 0.10)], factura_id=fid)
+
+
+def test_nota_sobre_factura_anulada_se_rechaza(con, venta):
+    """Regresión: una ND sobre una factura anulada volvía a poner el documento
+    de cartera en PENDIENTE (deuda resucitada)."""
+    cli, fid = venta
+    facturas.anular(con, fid)
+    with pytest.raises(ErrorNota, match="anulada"):
+        notas.registrar(con, "ND", "VENTA", cli, "N9", "2026-01-25",
+                        [Item("Intereses", 550_000, 1, 0.10)], factura_id=fid)
+
+
 def test_nc_compra(con):
     prov = terceros.crear(con, "PROVEEDOR", "Sur SRL", nif="80055555-1")
     fid = facturas.registrar(con, "COMPRA", prov, "002-001-0000010", "2026-01-10",

@@ -730,17 +730,39 @@ def test_compra_con_sku_carga_stock_sin_duplicar_asiento(con):
     pid = inventario.crear_producto(con, "SKU-2", "Producto 2", "PROMEDIO")
     prov = terceros.crear(con, "PROVEEDOR", "Prov SKU", nif="80098765-4")
     facturas.registrar(con, "COMPRA", prov, "C-SKU-1", "2026-02-01",
-                       [Item("Producto 2", 110_000, 5, 0.10, sku="SKU-2")],
+                       [Item("Producto 2", 110_000, 5, 0.10, sku="SKU-2"),
+                        Item("Flete", 55_000, 1, 0.10)],
                        condicion="CONTADO", cuenta="6000")
     v = inventario.valoracion(con, pid)["productos"][0]
     assert v["cantidad"] == 5
     assert v["valor"] == 500_000   # 5 * 100.000 (neto de IVA)
-    # la compra se imputó a 6000 (gasto): inventario.entrada() con
-    # generar_asiento=False solo actualizó cantidad/costo, sin duplicar el
-    # débito en la cuenta de existencias (3000)
-    existencias_tocada = con.execute(
-        "SELECT COUNT(*) FROM movimiento WHERE cuenta = '3000'").fetchone()[0]
-    assert existencias_tocada == 0
+    # la mercadería va al activo (una sola vez) y el flete a la cuenta elegida
+    assert _saldo(con, "3000") == 500_000
+    assert _saldo(con, "6000") == 50_000
+    assert inventario.cuadre_contable(con)["diferencia"] == 0
+
+
+def test_comprar_y_vender_con_sku_no_cuenta_el_costo_dos_veces(con):
+    """Regresión: la compra iba a 6000 (gasto) y la venta volvía a cargar el
+    costo en 6100 contra 3000 -> costo duplicado y existencias negativas."""
+    from contabilidad import inventario
+    inventario.crear_producto(con, "A1", "Art", "PROMEDIO")
+    prov = terceros.crear(con, "PROVEEDOR", "Prov", nif="80000002-2")
+    cli = terceros.crear(con, "CLIENTE", "Cli", nif="80000003-3")
+    facturas.registrar(con, "COMPRA", prov, "001-001-0000010", "2026-03-01",
+                       [Item("Art", 11_000, 10, 0.10, sku="A1")])
+    facturas.registrar(con, "VENTA", cli, "001-001-0000020", "2026-03-02",
+                       [Item("Art", 22_000, 10, 0.10, sku="A1")])
+    assert _saldo(con, "3000") == 0
+    assert _saldo(con, "6100") == 100_000
+    assert _saldo(con, "6000") == 0
+
+
+@pytest.mark.parametrize("tasa", [0.07, 10, -0.1])
+def test_tasa_de_iva_invalida_se_rechaza(tasa):
+    """Antes una tasa distinta de 10%/5%/0 se tomaba como exenta sin avisar."""
+    with pytest.raises(ErrorFactura, match="Tasa de IVA"):
+        facturas.calcular_totales([Item("x", 1000, 1, tasa)])
 
 
 def test_sku_inexistente_rechaza_la_factura_entera(con):
@@ -856,3 +878,46 @@ def test_ocr_lectura_limpia_no_avisa():
     c = ocr._normalizar_vision({**_BASE_OCR, "gravado_10": "100.000", "iva_10": "10.000",
                                 "total": "110.000"})
     assert c["revisar"] == [] and c["confianza"] == 1.0
+
+
+def test_factura_no_borra_documento_de_cartera_cargado_a_mano(con):
+    """Un documento cargado a mano en cartera, con el mismo número que una
+    factura nueva, se borraba (con su asiento) en silencio."""
+    from contabilidad import cartera
+    cli = terceros.crear(con, "CLIENTE", "Cli", "80000003-3")
+    cartera.registrar_documento(con, cli, "001-001-0000099", "2026-03-01", 50000)
+    with pytest.raises(Exception, match="Ya existe"):
+        facturas.registrar(con, "VENTA", cli, "001-001-0000099", "2026-03-02",
+                           [Item("x", 11000, 1, 0.10)], condicion="CREDITO")
+    assert con.execute("SELECT COUNT(*) FROM documento").fetchone()[0] == 1
+
+
+def test_edicion_fallida_no_borra_la_factura_original(con):
+    """La limpieza de huérfanos comiteaba por dentro: si la edición fallaba
+    después, la factura original ya estaba borrada para siempre."""
+    from contabilidad.asientos import Linea
+    cli = terceros.crear(con, "CLIENTE", "Cli", "80000003-3")
+    fid = facturas.registrar(con, "VENTA", cli, "001-001-0000001", "2026-03-02",
+                             [Item("x", 11000, 1, 0.10)], condicion="CREDITO")
+    # un huérfano viejo con el número destino (asiento ajeno, sin factura)
+    aid = asientos.registrar(con, "2026-03-01", "viejo", [Linea("4300", debe=1000),
+                                                         Linea("7000", haber=1000)])
+    con.execute("INSERT INTO documento (tercero_id, sentido, numero, fecha, vencimiento, "
+                "importe, asiento_id, asiento_auto) VALUES (?, 'COBRAR', '001-001-0000099', "
+                "'2026-03-01', '2026-03-01', 1000, ?, 0)", (cli, aid))
+    con.commit()
+    with pytest.raises(Exception):
+        facturas.editar(con, fid, tercero_id=cli, numero="001-001-0000099",
+                        fecha="2026-03-02", condicion="CREDITO",
+                        items=[{"descripcion": "x", "precio_unitario": 11000, "sku": "NOEXISTE"}])
+    assert facturas.obtener(con, fid) is not None
+    assert con.execute("SELECT COUNT(*) FROM documento").fetchone()[0] == 2
+
+
+def test_cantidades_con_decimales_cuadran_al_guarani():
+    """Regresión: base e IVA redondeados por separado sumaban 1 Gs más que el
+    total con cantidades fraccionarias."""
+    its = [Item("a", 1000, 2.5, 0.10), Item("b", 1007, 2.5, 0.05), Item("c", 1003, 2.5, 0)]
+    t = facturas.calcular_totales(its, 0)
+    assert (t["gravado_10"] + t["iva_10"] + t["gravado_5"] + t["iva_5"]
+            + t["exento"] + t["exportacion"]) == t["total"]

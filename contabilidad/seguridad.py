@@ -31,6 +31,9 @@ SESION_HORAS = 8
 # la ventana, el login queda bloqueado hasta que la ventana pase. Se apoya en la
 # tabla `auditoria` (evento `login_fallido`), así no hace falta cambiar el esquema.
 LOGIN_MAX_INTENTOS = 8
+# tope por usuario sumando todas las IPs: frena el ataque repartido en muchas
+# IPs sin que una sola IP alcance para dejar afuera a la dueña de la cuenta
+LOGIN_MAX_INTENTOS_TOTAL = 50
 LOGIN_VENTANA_MIN = 15
 
 ROLES: dict[str, set[str]] = {
@@ -189,9 +192,14 @@ def _ahora() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _intentos_recientes(con, usuario: str) -> int:
+def _intentos_recientes(con, usuario: str, ip: str | None = None) -> int:
     """Intentos fallidos del usuario dentro de la ventana, contando sólo los
-    posteriores al último login exitoso (un acceso correcto limpia el bloqueo)."""
+    posteriores al último login exitoso (un acceso correcto limpia el bloqueo).
+
+    Con `ip`, cuenta solo los fallos desde esa IP: si no, cualquiera que supiera
+    el nombre de usuario lo dejaba afuera mandando contraseñas malas cada 15
+    minutos. El límite por IP de la API (LimiteIP) frena el barrido desde una
+    misma IP contra muchos usuarios."""
     usuario = (usuario or "").strip()
     desde = (_ahora() - timedelta(minutes=LOGIN_VENTANA_MIN)).isoformat(timespec="seconds")
     ok = con.execute(
@@ -200,18 +208,20 @@ def _intentos_recientes(con, usuario: str) -> int:
     ).fetchone()[0]
     if ok and ok > desde:
         desde = ok
-    return con.execute(
-        "SELECT COUNT(*) FROM auditoria WHERE accion = 'login_fallido' "
-        "AND lower(detalle) = lower(?) AND ts >= ?",
-        (usuario, desde),
-    ).fetchone()[0]
+    sql = ("SELECT COUNT(*) FROM auditoria WHERE accion = 'login_fallido' "
+           "AND lower(detalle) = lower(?) AND ts >= ?")
+    params: list = [usuario, desde]
+    if ip:
+        sql += " AND entidad_id = ?"
+        params.append(ip)
+    return con.execute(sql, params).fetchone()[0]
 
 
 _LOGIN_LOCK = threading.Lock()
 
 
 def login(con: sqlite3.Connection, usuario: str, clave: str,
-         codigo_totp: str | None = None) -> dict:
+         codigo_totp: str | None = None, ip: str | None = None) -> dict:
     # el nombre de usuario no distingue mayúsculas ni espacios al costado
     usuario = (usuario or "").strip()
     # el chequeo de "¿ya se pasó del límite?" y el registro del intento
@@ -221,7 +231,8 @@ def login(con: sqlite3.Connection, usuario: str, clave: str,
     # Alcanza con un lock en memoria del proceso porque el servicio corre en
     # una sola instancia sin --workers (mismo supuesto que ratelimit.py).
     with _LOGIN_LOCK:
-        if _intentos_recientes(con, usuario) >= LOGIN_MAX_INTENTOS:
+        if (_intentos_recientes(con, usuario, ip) >= LOGIN_MAX_INTENTOS
+                or _intentos_recientes(con, usuario) >= LOGIN_MAX_INTENTOS_TOTAL):
             raise ErrorSeguridad(
                 f"Demasiados intentos fallidos. Esperá {LOGIN_VENTANA_MIN} minutos "
                 "y volvé a probar.")
@@ -239,11 +250,13 @@ def login(con: sqlite3.Connection, usuario: str, clave: str,
         if clave_ok and u["totp_activo"]:
             if not codigo_totp:
                 raise ErrorMFARequerido("Ingresá el código de tu app de autenticación.")
-            mfa_ok = _totp_verificar(u["totp_secret"], codigo_totp)
+            paso = _totp_paso(u["totp_secret"], codigo_totp)
+            # un código ya usado no vuelve a servir dentro de su ventana (~90 s)
+            mfa_ok = paso is not None and paso > (u["totp_ultimo_paso"] or 0)
         if not clave_ok or not mfa_ok:
-            auditar(con, "login_fallido", "usuario", None, usuario, usuario)
+            auditar(con, "login_fallido", "usuario", ip, usuario, usuario)
             con.commit()
-            restantes = LOGIN_MAX_INTENTOS - _intentos_recientes(con, usuario)
+            restantes = LOGIN_MAX_INTENTOS - _intentos_recientes(con, usuario, ip)
             if not clave_ok:
                 msg = "Usuario o contraseña incorrectos."
             else:
@@ -260,6 +273,8 @@ def login(con: sqlite3.Connection, usuario: str, clave: str,
                 (token, u["id"], expira))
     con.execute("UPDATE usuario SET ultimo_acceso = ? WHERE id = ?",
                 (_ahora().isoformat(timespec="seconds"), u["id"]))
+    if u["totp_activo"]:
+        con.execute("UPDATE usuario SET totp_ultimo_paso = ? WHERE id = ?", (paso, u["id"]))
     auditar(con, "login", "usuario", u["id"], u["usuario"], u["usuario"])
     con.commit()
     return {"token": token, "expira_en": expira, "usuario": u["usuario"],
@@ -267,6 +282,25 @@ def login(con: sqlite3.Connection, usuario: str, clave: str,
 
 
 # --------------------------------------------------------------- MFA (TOTP)
+def _totp_paso(secreto: str | None, codigo: str) -> int | None:
+    """Paso de 30 s al que corresponde `codigo` (tolera uno de desfasaje para
+    cada lado), o None si no es válido. Sirve para no aceptar dos veces el
+    mismo código."""
+    if not secreto or not codigo:
+        return None
+    import pyotp
+    totp = pyotp.TOTP(secreto)
+    actual = totp.timecode(_ahora())
+    try:
+        codigo = codigo.strip()
+        for paso in (actual - 1, actual, actual + 1):
+            if hmac.compare_digest(totp.generate_otp(paso), codigo):
+                return paso
+    except Exception:  # noqa: BLE001 - código con formato raro = inválido
+        return None
+    return None
+
+
 def _totp_verificar(secreto: str | None, codigo: str) -> bool:
     if not secreto or not codigo:
         return False

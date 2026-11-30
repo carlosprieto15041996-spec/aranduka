@@ -1,5 +1,9 @@
 """Carga datos de ejemplo (Paraguay, guaraníes) para probar el sistema.
 
+Crea (o reusa) la empresa «Demo SA» y carga los datos en SU base, que es la
+que muestra la interfaz web al elegirla. Antes iban a la base de control y en
+la web no aparecían en ningún lado.
+
 Las facturas, cobros/pagos, movimientos de inventario y nóminas generan sus
 asientos automáticamente. IVA general de Paraguay: 10%.
 """
@@ -22,8 +26,31 @@ from contabilidad.facturas import Item
 from contabilidad.asientos import Linea, registrar, asegurar_ejercicio
 
 
+EMPRESA_DEMO = "Demo SA"
+
+
+def _empresa_demo() -> str:
+    """slug de la empresa demo; la crea si no existe."""
+    from contabilidad import empresas, inicializar
+    ctl = conectar()
+    try:
+        inicializar(ctl)
+        fila = ctl.execute("SELECT slug FROM empresa WHERE nombre = ?", (EMPRESA_DEMO,)).fetchone()
+        if fila:
+            return fila[0]
+        return empresas.crear(ctl, EMPRESA_DEMO, usuario="demo")["slug"]
+    finally:
+        ctl.close()
+
+
 def main() -> None:
-    con = conectar()
+    from contabilidad.db import conectar_empresa
+    slug = _empresa_demo()
+    con = conectar_empresa(slug)
+    if con.execute("SELECT COUNT(*) FROM factura").fetchone()[0]:
+        print(f"La empresa {EMPRESA_DEMO} ya tiene datos de ejemplo; no se cargan de nuevo.")
+        con.close()
+        return
     y = date.today().year
     asegurar_ejercicio(con, y)
 
@@ -163,7 +190,9 @@ def main() -> None:
     print("Resultado por centro: " + " · ".join(
         f"{c['centro']} {c['resultado']:,.0f}" for c in rc["centros"]))
 
-    print("Datos de ejemplo cargados (moneda: guaraníes).")
+    print(f"Datos de ejemplo cargados en la empresa «{EMPRESA_DEMO}» (moneda: guaraníes). "
+          f"En la web, elegila en la lista de empresas. Por consola: "
+          f"python -m scripts.reportes --empresa {slug} balance-general")
     con.close()
 
 
