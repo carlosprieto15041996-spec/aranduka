@@ -5,6 +5,7 @@ Docs:      http://127.0.0.1:8000/docs
 """
 from __future__ import annotations
 
+import hmac
 import os
 import re
 from pathlib import Path
@@ -12,7 +13,7 @@ from typing import Optional
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.responses import (HTMLResponse, JSONResponse, PlainTextResponse,
-                               RedirectResponse)
+                               RedirectResponse, Response)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -94,11 +95,25 @@ def Perm(permiso: str):
 
 
 def _ip_cliente(request: Request) -> str:
-    """IP real del que llama. Render (y cualquier proxy delante) manda la IP
-    original en X-Forwarded-For; sin proxy, la de la conexión TCP."""
-    xff = request.headers.get("x-forwarded-for", "")
+    """IP real del que llama, para los límites por IP.
+
+    El primer valor de X-Forwarded-For lo puede poner el propio cliente (Render
+    agrega al final, no limpia lo que llega): mandando uno distinto en cada
+    pedido se esquivaba el límite de intentos. Orden de confianza:
+    1. CF-Connecting-IP: la pone Cloudflare (delante de Render) y pisa la del cliente.
+    2. ARANDUKA_PROXY_SALTOS=n: la n-ésima de X-Forwarded-For contando desde la
+       derecha (la que agregó el último proxy propio).
+    3. La conexión TCP, y recién si no hay nada de eso, el primer X-Forwarded-For.
+    Para ver qué llega en producción: GET /estudio/diagnostico-ip (solo ADMIN)."""
+    cf = request.headers.get("cf-connecting-ip", "").strip()
+    if cf:
+        return cf
+    xff = [x.strip() for x in request.headers.get("x-forwarded-for", "").split(",") if x.strip()]
+    saltos = os.environ.get("ARANDUKA_PROXY_SALTOS", "").strip()
+    if xff and saltos.isdigit() and int(saltos) >= 1:
+        return xff[-min(int(saltos), len(xff))]
     if xff:
-        return xff.split(",")[0].strip()
+        return xff[0]
     return request.client.host if request.client else "desconocida"
 
 
@@ -115,7 +130,7 @@ def LimiteIP(bucket: str, maximo: int, ventana_seg: float):
 
 _ABIERTAS = ("/ui", "/docs", "/openapi.json", "/redoc", "/auth/login", "/",
              "/favicon.ico", "/config/publico", "/version", "/salud",
-             "/auth/necesita-setup", "/auth/setup", "/cron/avisos")
+             "/auth/necesita-setup", "/auth/setup", "/cron/avisos", "/cron/latido", "/cron/sifen")
 
 
 _SIN_DB = ("/ui", "/version", "/docs", "/openapi.json", "/redoc", "/favicon.ico")
@@ -133,7 +148,14 @@ def _slug_valido(con, slug: str) -> bool:
             _SLUGS_CACHE["t"] = _t.monotonic()
         except Exception:
             return empresas_mod.existe(con, slug)
-    return slug in _SLUGS_CACHE["set"]
+    if slug in _SLUGS_CACHE["set"]:
+        return True
+    # no está en la caché: puede ser una empresa recién creada (la caché dura
+    # 30 s y antes la empresa nueva daba "Elegí una empresa" hasta que vencía)
+    if con.execute("SELECT 1 FROM empresa WHERE slug = ? AND activa = 1", (slug,)).fetchone():
+        _SLUGS_CACHE["t"] = 0.0
+        return True
+    return False
 
 
 @app.middleware("http")
@@ -152,6 +174,10 @@ async def guardia_seguridad(request: Request, call_next):
     try:
         # empresa activa del request (validada contra el directorio)
         slug = request.headers.get("x-empresa", "").strip()
+        if not slug and request.method == "GET" and path.startswith("/facturas-imagen/"):
+            # un <img src> tampoco puede mandar X-Empresa: la imagen vive en la
+            # base del cliente, así que la empresa viaja en la URL (mismo control de acceso)
+            slug = request.query_params.get("empresa", "").strip()
         if slug and _slug_valido(con, slug):
             tok_e = EMPRESA_ACTUAL.set(slug)
 
@@ -202,16 +228,39 @@ async def guardia_seguridad(request: Request, call_next):
 
 
 # Content-Security-Policy de la interfaz: propio + Google Fonts, sin marcos.
-# (el HTML usa estilos y scripts inline, de ahí 'unsafe-inline'.)
-_CSP = (
+# JS inline: SOLO el <script> de index.html, autorizado por su hash. Sin
+# 'unsafe-inline', un texto inyectado en la página (nombre de proveedor,
+# concepto...) no puede ejecutar código ni robar el token de la sesión.
+_CSP_BASE = (
     "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline'; "
+    "script-src 'self' {hashes}; "
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
     "font-src 'self' https://fonts.gstatic.com; "
     "img-src 'self' data: blob:; "
     "connect-src 'self'; "
-    "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
 )
+_CSP_CACHE: dict = {"mtime": None, "csp": ""}
+
+
+def _csp() -> str:
+    """CSP con el hash de cada <script> inline de index.html (se recalcula si el archivo cambia)."""
+    import base64
+    import hashlib
+    p = WEB_DIR / "index.html"
+    try:
+        mtime = p.stat().st_mtime
+    except OSError:
+        mtime = None
+    if _CSP_CACHE["mtime"] != mtime or not _CSP_CACHE["csp"]:
+        hashes = []
+        if mtime is not None:
+            html = p.read_text(encoding="utf-8")
+            for js in re.findall(r"<script>(.*?)</script>", html, flags=re.S):
+                h = base64.b64encode(hashlib.sha256(js.encode("utf-8")).digest()).decode()
+                hashes.append(f"'sha256-{h}'")
+        _CSP_CACHE.update(mtime=mtime, csp=_CSP_BASE.format(hashes=" ".join(hashes)))
+    return _CSP_CACHE["csp"]
 
 
 # Registrado DESPUÉS de guardia_seguridad para que envuelva también sus respuestas
@@ -229,7 +278,7 @@ async def cabeceras_seguridad(request: Request, call_next):
     # /docs y /redoc cargan Swagger/ReDoc desde un CDN: sin la CSP estricta
     p = request.url.path
     if not (p.startswith("/docs") or p.startswith("/redoc")):
-        resp.headers.setdefault("Content-Security-Policy", _CSP)
+        resp.headers.setdefault("Content-Security-Policy", _csp())
     return resp
 
 
@@ -1009,7 +1058,12 @@ def inventario_cuadre(cuenta_existencias: str = "3000", a_fecha: Optional[str] =
 _PARAMS_PUBLICOS = ("pais", "moneda", "moneda_simbolo", "moneda_decimales",
                     "moneda_sep_miles", "seguridad_activa", "fe_ambiente",
                     "fe_razon_social", "es_agente_retencion", "py_ret_iva_tasa",
-                    "py_ret_renta_tasa", "fe_ruc", "fe_timbrado", "fe_csc")
+                    "py_ret_renta_tasa", "fe_ruc", "fe_timbrado")
+# fe_csc NO va acá: /config/publico responde sin login, y el CSC es el código
+# con el que la SET valida el QR de las facturas electrónicas del cliente.
+# Claves que /parametros no devuelve nunca, y las que solo ve quien puede editarlas.
+_PARAMS_SECRETOS = ("smtp_pass",)
+_PARAMS_SOLO_EDITOR = ("fe_csc",)
 
 
 @app.get("/version")
@@ -1428,15 +1482,106 @@ def estudio_avisos_enviar(forzar: bool = True):
         con.close()
 
 
+@app.get("/estudio/diagnostico-ip", dependencies=[Perm("*")])
+def diagnostico_ip(request: Request):
+    """Qué cabeceras de IP llegan detrás del proxy y cuál usan los límites por IP."""
+    h = request.headers
+    return {"ip_usada": _ip_cliente(request),
+            "cf_connecting_ip": h.get("cf-connecting-ip"),
+            "true_client_ip": h.get("true-client-ip"),
+            "x_forwarded_for": h.get("x-forwarded-for"),
+            "conexion": request.client.host if request.client else None,
+            "proxy_saltos": os.environ.get("ARANDUKA_PROXY_SALTOS") or None}
+
+
+def _token_cron_ok(x_cron_token: str) -> None:
+    import hmac
+    esperado = os.environ.get("ARANDUKA_CRON_TOKEN", "")
+    if not esperado or not hmac.compare_digest(x_cron_token.encode(), esperado.encode()):
+        raise HTTPException(401, "token de cron inválido")
+
+
+@app.post("/cron/sifen")
+def cron_sifen(x_cron_token: str = Header("")):
+    """Reintenta, en cada empresa, los DE que quedaron pendientes porque la SET
+    no respondió (la SET da 72 h desde la firma para transmitir)."""
+    _token_cron_ok(x_cron_token)
+    control = db_control()
+    try:
+        slugs = [r["slug"] for r in control.execute("SELECT slug FROM empresa WHERE activa = 1")]
+    finally:
+        control.close()
+    resultado = {}
+    for slug in slugs:
+        try:
+            con = conectar_empresa(slug)
+            inicializar(con)
+        except Exception as e:      # base de una empresa caída: seguir con las demás
+            resultado[slug] = {"error": str(e)[:200]}
+            continue
+        try:
+            if fe.pendientes(con):
+                resultado[slug] = fe.reintentar_pendientes(con, usuario="cron")
+        except Exception as e:
+            resultado[slug] = {"error": str(e)[:200]}
+        finally:
+            con.close()
+    return {"empresas": resultado}
+
+
 @app.post("/cron/avisos")
 def cron_avisos(x_cron_token: str = Header("")):
-    esperado = os.environ.get("ARANDUKA_CRON_TOKEN", "")
-    if not esperado or x_cron_token != esperado:
-        raise HTTPException(401, "token de cron inválido")
-    from contabilidad import notificaciones
+    _token_cron_ok(x_cron_token)
+    from contabilidad import notificaciones, salud
     con = db_control()
     try:
-        return notificaciones.enviar_avisos(con)
+        r = notificaciones.enviar_avisos(con)
+        salud.registrar_latido(con, "avisos")     # el trabajo corrió (haya o no mail que mandar)
+        return r
+    finally:
+        con.close()
+
+
+@app.post("/cron/latido/{trabajo}")
+def cron_latido(trabajo: str, x_cron_token: str = Header("")):
+    """Lo llama cada trabajo diario de GitHub Actions al terminar bien (ver contabilidad/salud.py)."""
+    _token_cron_ok(x_cron_token)
+    from contabilidad import salud
+    con = db_control()
+    try:
+        return {"trabajo": trabajo, "latido": salud.registrar_latido(con, trabajo)}
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/salud")
+def salud_general():
+    """Chequeo de salud que SÍ toca la base (a diferencia de /version, que es el
+    que usa Render: uno con base cada pocos segundos no dejaría dormir a Neon y
+    gastaría las horas de cómputo del plan gratis)."""
+    try:
+        con = db_control()
+        try:
+            con.execute("SELECT 1").fetchone()
+        finally:
+            con.close()
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"ok": False, "base": f"error: {type(e).__name__}"}, status_code=503)
+    return {"ok": True, "base": "ok", "version": VERSION}
+
+
+@app.get("/estudio/salud", dependencies=[Perm("*")])
+def estudio_salud():
+    """Estado de los trabajos diarios para el ADMIN; si alguno no corre, avisa por correo (1/día)."""
+    from contabilidad import salud
+    con = db_control()
+    try:
+        filas = salud.estado(con)
+        alerta = salud.alertar(con) if any(f["ok"] is False for f in filas) else None
+        return {"trabajos": filas, "problemas": [f["texto"] for f in filas if f["ok"] is False],
+                "alerta": alerta}
     finally:
         con.close()
 
@@ -1601,10 +1746,14 @@ def empresas_eliminar(slug: str, confirmar: str = ""):
 
 
 @app.get("/parametros", dependencies=[Perm("lectura")])
-def listar_parametros():
+def listar_parametros(request: Request):
+    usr = getattr(request.state, "usuario", None)
+    editor = usr is None or seguridad.tiene_permiso(usr["rol"], "parametro.editar")
     con = db()
     try:
-        return {r["clave"]: r["valor"] for r in con.execute("SELECT clave, valor FROM parametro")}
+        return {r["clave"]: r["valor"] for r in con.execute("SELECT clave, valor FROM parametro")
+                if r["clave"] not in _PARAMS_SECRETOS
+                and (editor or r["clave"] not in _PARAMS_SOLO_EDITOR)}
     finally:
         con.close()
 
@@ -1863,7 +2012,7 @@ def r_balance_general(hasta: Optional[str] = None):
 def r_estado_resultados(desde: Optional[str] = None, hasta: Optional[str] = None):
     con = db()
     try:
-        return reportes.estado_resultados(con, desde, hasta)
+        return reportes.estado_resultados(con, desde, hasta, sin_regularizacion=True)
     finally:
         con.close()
 
@@ -1943,6 +2092,7 @@ class FacturaIn(BaseModel):
     imagen: Optional[str] = None
     subtipo: str = "LOCAL"                 # LOCAL | IMPORTACION | SERVICIO_EXTERIOR
     autoliquidar_iva: bool = False         # autofactura de servicio del exterior (opt-in)
+    centro_costo: Optional[str] = None     # centro de la línea de ingreso/gasto
 
 
 FACTURAS_DIR = WEB_DIR.parent / "data" / "facturas"
@@ -1988,7 +2138,8 @@ def crear_factura(f: FacturaIn):
             timbrado=f.timbrado, condicion=f.condicion, cuenta=f.cuenta,
             pagar_inmediato=f.pagar_inmediato, cuenta_tesoreria=f.cuenta_tesoreria,
             emitir_de=f.emitir_de, origen=f.origen, imagen=f.imagen,
-            subtipo=f.subtipo, autoliquidar_iva=f.autoliquidar_iva)
+            subtipo=f.subtipo, autoliquidar_iva=f.autoliquidar_iva,
+            centro_costo=f.centro_costo)
         return facturas_mod.obtener(con, fid)
     except ErrorFactura as e:
         raise HTTPException(400, str(e))
@@ -2089,7 +2240,9 @@ def editar_factura(factura_id: int, f: FacturaIn):
         fid = facturas_mod.editar(
             con, factura_id, tercero_id=f.tercero_id, numero=f.numero, fecha=f.fecha,
             items=[Item(**i.model_dump()) for i in f.items], timbrado=f.timbrado,
-            condicion=f.condicion, cuenta=f.cuenta, emitir_de=f.emitir_de)
+            condicion=f.condicion, cuenta=f.cuenta, emitir_de=f.emitir_de,
+            # si el pedido no trae el campo, la factura conserva su centro
+            centro_costo=f.centro_costo if "centro_costo" in f.model_fields_set else "")
         return facturas_mod.obtener(con, fid)
     except ErrorFactura as e:
         raise HTTPException(400, str(e))
@@ -2113,6 +2266,22 @@ def reimputar_factura(factura_id: int, c: CuentaFacturaIn):
         con.close()
 
 
+class CentroFacturaIn(BaseModel):
+    centro_costo: Optional[str] = None
+
+
+@app.patch("/facturas/{factura_id}/centro", dependencies=[Perm("cartera.documento")])
+def centro_factura(factura_id: int, c: CentroFacturaIn):
+    con = db()
+    try:
+        facturas_mod.asignar_centro(con, factura_id, c.centro_costo)
+        return {"ok": True, "centro_costo": c.centro_costo or None}
+    except ErrorFactura as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
 @app.delete("/facturas/{factura_id}", dependencies=[Perm("cartera.documento")])
 def eliminar_factura(factura_id: int):
     con = db()
@@ -2128,13 +2297,22 @@ def eliminar_factura(factura_id: int):
 @app.post("/facturas/ocr", dependencies=[Perm("cartera.documento"), LimiteIP("ocr", 20, 300)])
 async def factura_ocr(archivo: UploadFile = File(...)):
     """Sube la foto de una factura y devuelve un borrador con los datos leídos."""
-    FACTURAS_DIR.mkdir(parents=True, exist_ok=True)
-    ext = os.path.splitext(archivo.filename or "factura.jpg")[1] or ".jpg"
-    import time
-    destino = FACTURAS_DIR / f"ocr-{int(time.time()*1000)}{ext}"
-    destino.write_bytes(await archivo.read())
-    con = db()
+    from contabilidad import adjuntos as adjuntos_mod
+    import tempfile
+    crudo = await archivo.read(adjuntos_mod.MAX_BYTES + 1)
     try:
+        guardado, ext = adjuntos_mod.preparar(crudo)
+    except adjuntos_mod.ErrorAdjunto as e:
+        raise HTTPException(400, str(e))
+    con = db()
+    # el OCR lee el original (más resolución) desde un temporal que se borra al final
+    fd, tmp = tempfile.mkstemp(suffix=ext if ext == ".pdf" else os.path.splitext(
+        archivo.filename or "")[1].lower() or ".jpg")
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(crudo)
+    destino = Path(tmp)
+    try:
+        nombre_adjunto = adjuntos_mod.guardar(con, guardado, ext)
         _ia = config.get(con, "ocr_ia_activo", "1") == "1"
         _ocr_key = (os.environ.get("ARANDUKA_OCR_API_KEY") or os.environ.get("ANTHROPIC_API_KEY") or "")
         _gem_key = (os.environ.get("ARANDUKA_GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY") or "")
@@ -2199,40 +2377,45 @@ async def factura_ocr(archivo: UploadFile = File(...)):
             campos["nombre_tercero_sugerido"] = nom_ocr
         texto_ocr = " ".join(str(campos.get(k) or "") for k in ("nombre_emisor", "nombre_receptor",
                              "nombre_tercero_sugerido", "detalle", "concepto"))
-        # cuenta habitual del proveedor/cliente (correcciones previas) -> tiene prioridad
-        cta_tercero = None
-        if tercero:
-            row = con.execute("SELECT cuenta_resultado FROM tercero WHERE id = ?",
-                              (tercero["id"],)).fetchone()
-            cta_tercero = row["cuenta_resultado"] if row else None
-        cta_ia = campos.get("cuenta_sugerida")
-        # la cuenta de la IA solo sirve si la naturaleza cuadra con el tipo de
-        # factura: compra -> gasto/activo/pasivo ; venta -> ingreso
-        _nat_ok = {"VENTA": ("INGRESO",)}.get(campos["tipo"], ("GASTO", "ACTIVO", "PASIVO"))
-        cta_ia_ok = bool(cta_ia and con.execute(
-            "SELECT 1 FROM cuenta WHERE codigo = ? AND activa = 1 AND imputable = 1 "
-            f"AND naturaleza IN ({','.join('?' * len(_nat_ok))})",
-            (cta_ia, *_nat_ok)).fetchone())
-        if not cta_tercero and cta_ia_ok:
-            cuenta_sugerida = cta_ia          # tercero nuevo: gana el código que eligió la IA
-        else:
-            cuenta_sugerida = facturas_mod.sugerir_cuenta(
-                con, campos["tipo"], tercero["id"] if tercero else None,
-                campos.get("items"), texto_ocr, campos.get("rubro"))
-        return {"imagen": destino.name, "campos": campos, "motor": motor,
+        cuenta_sugerida, cuenta_motivo = facturas_mod.sugerir_cuenta_detalle(
+            con, campos["tipo"], tercero["id"] if tercero else None,
+            campos.get("items"), texto_ocr, campos.get("rubro"),
+            cuenta_ia=campos.get("cuenta_sugerida"))
+        return {"imagen": nombre_adjunto, "campos": campos, "motor": motor,
                 "tipo": campos["tipo"], "rol": rol, "ruc_tercero": ruc_tercero,
-                "tercero": tercero, "aviso": aviso, "cuenta_sugerida": cuenta_sugerida}
+                "tercero": tercero, "aviso": aviso, "cuenta_sugerida": cuenta_sugerida,
+                "cuenta_motivo": cuenta_motivo}
     finally:
         con.close()
+        try:
+            destino.unlink()
+        except OSError:
+            pass
 
 
 @app.get("/facturas-imagen/{nombre}", dependencies=[Perm("lectura")])
 def factura_imagen(nombre: str):
-    from fastapi.responses import FileResponse
-    p = FACTURAS_DIR / os.path.basename(nombre)
-    if not p.exists():
-        raise HTTPException(404, "Imagen no encontrada")
-    return FileResponse(p)
+    from contabilidad import adjuntos as adjuntos_mod
+    nombre = os.path.basename(nombre)
+    con = db()
+    try:
+        r = adjuntos_mod.leer(con, nombre)
+    finally:
+        con.close()
+    if r is None:
+        # instalaciones viejas: archivos que quedaron en data/facturas/ antes de
+        # guardarse en la base. Solo imágenes/PDF, nunca algo que el navegador ejecute.
+        tipo = adjuntos_mod.TIPOS.get(".jpg" if nombre.lower().endswith(".jpeg")
+                                      else os.path.splitext(nombre)[1].lower())
+        p = FACTURAS_DIR / nombre
+        if not tipo or not p.is_file():
+            raise HTTPException(404, "Imagen no encontrada")
+        r = (p.read_bytes(), tipo)
+    datos, tipo = r
+    cab = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"}
+    if tipo != "application/pdf":       # el visor de PDF de Chrome no anda en sandbox
+        cab["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    return Response(datos, media_type=tipo, headers=cab)
 
 
 # ---------- notas de crédito / débito ----------
@@ -2474,8 +2657,56 @@ def emitir_de(data: EmitirDEIn):
         else:
             raise HTTPException(400, "Indique cartera_documento_id o items")
         if data.transmitir:
-            fe.transmitir(con, de_id)
+            try:
+                fe.transmitir(con, de_id)
+            except fe.DEPendiente:
+                pass        # queda pendiente; el KuDE lo muestra así
         return fe.kude(con, de_id)
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/facturacion-electronica/certificado", dependencies=[Perm("lectura")])
+def certificado_fe():
+    con = db()
+    try:
+        r = fe.estado_certificado()
+        try:
+            r["faltan_emisor"] = fe.faltantes_sifen(fe.emisor_config(con))
+        except ErrorFE as e:
+            r["faltan_emisor"] = [str(e)]
+        return r
+    finally:
+        con.close()
+
+
+@app.get("/facturacion-electronica/pendientes", dependencies=[Perm("lectura")])
+def de_pendientes():
+    con = db()
+    try:
+        return fe.pendientes(con)
+    finally:
+        con.close()
+
+
+@app.post("/facturacion-electronica/reintentar", dependencies=[Perm("de.transmitir")])
+def de_reintentar():
+    con = db()
+    try:
+        return fe.reintentar_pendientes(con, usuario=USUARIO_ACTUAL.get() or "sistema")
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/facturacion-electronica/{de_id}/consultar", dependencies=[Perm("de.transmitir")])
+def de_consultar(de_id: int):
+    con = db()
+    try:
+        return fe.consultar(con, de_id, usuario=USUARIO_ACTUAL.get() or "sistema")
     except ErrorFE as e:
         raise HTTPException(400, str(e))
     finally:
@@ -2516,11 +2747,35 @@ def ver_de_kude(de_id: int):
         con.close()
 
 
+@app.post("/facturacion-electronica/{de_id}/firmar", dependencies=[Perm("de.transmitir")])
+def firmar_de(de_id: int):
+    con = db()
+    try:
+        return fe.firmar(con, de_id)
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
 @app.post("/facturacion-electronica/{de_id}/transmitir", dependencies=[Perm("de.transmitir")])
 def transmitir_de(de_id: int):
     con = db()
     try:
         return fe.transmitir(con, de_id)
+    except fe.DEPendiente as e:
+        return {"de_id": de_id, "estado": "PENDIENTE", "mensaje": str(e)}
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/facturacion-electronica/inutilizar", dependencies=[Perm("de.cancelar")])
+def inutilizar_de(tipo_de: str, desde: int, hasta: int, motivo: str):
+    con = db()
+    try:
+        return fe.inutilizar(con, tipo_de, desde, hasta, motivo)
     except ErrorFE as e:
         raise HTTPException(400, str(e))
     finally:
@@ -2531,8 +2786,7 @@ def transmitir_de(de_id: int):
 def cancelar_de(de_id: int, motivo: str):
     con = db()
     try:
-        fe.cancelar(con, de_id, motivo)
-        return {"ok": True}
+        return {"ok": True, **fe.cancelar(con, de_id, motivo)}
     except ErrorFE as e:
         raise HTTPException(400, str(e))
     finally:
@@ -2698,16 +2952,19 @@ def auth_mfa_confirmar(d: MFACodigoIn, request: Request):
         con.close()
 
 
-@app.post("/auth/mfa/desactivar", dependencies=[Perm("lectura")])
-def auth_mfa_desactivar(request: Request):
-    """Autoservicio: el propio usuario apaga su segundo factor."""
+@app.post("/auth/mfa/desactivar", dependencies=[Perm("lectura"), LimiteIP("mfa", 10, 300)])
+def auth_mfa_desactivar(d: MFACodigoIn, request: Request):
+    """Autoservicio: el propio usuario apaga su segundo factor, con un código de la app."""
     usr = getattr(request.state, "usuario", None)
     if usr is None:
         raise HTTPException(400, "La seguridad de acceso está desactivada")
     con = db_control()
     try:
-        seguridad.mfa_desactivar(con, usr["usuario_id"], actor=usr["usuario"])
+        seguridad.mfa_desactivar(con, usr["usuario_id"], actor=usr["usuario"],
+                                 codigo=d.codigo, exigir_codigo=True)
         return {"ok": True}
+    except seguridad.ErrorSeguridad as e:
+        raise HTTPException(400, str(e))
     finally:
         con.close()
 
@@ -3101,10 +3358,10 @@ class CentroIn(BaseModel):
 
 
 @app.get("/centros", dependencies=[Perm("lectura")])
-def listar_centros():
+def listar_centros(todos: bool = False):
     con = db()
     try:
-        return centros.listar(con)
+        return centros.listar(con, solo_activos=not todos)
     finally:
         con.close()
 
@@ -3126,6 +3383,75 @@ def resultado_centros(desde: Optional[str] = None, hasta: Optional[str] = None):
     con = db()
     try:
         return centros.resultado_por_centro(con, desde, hasta)
+    finally:
+        con.close()
+
+
+@app.get("/centros/mensual", dependencies=[Perm("lectura")])
+def centros_mensual(anio: int):
+    con = db()
+    try:
+        return centros.resultado_mensual(con, anio)
+    finally:
+        con.close()
+
+
+@app.get("/centros/comparativo", dependencies=[Perm("lectura")])
+def centros_comparativo(anio: int, hasta_mes: int = 12):
+    con = db()
+    try:
+        return centros.comparativo(con, anio, hasta_mes)
+    except ErrorCentro as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/centros/presupuesto", dependencies=[Perm("lectura")])
+def centros_presupuesto(anio: int):
+    con = db()
+    try:
+        return centros.presupuesto(con, anio)
+    finally:
+        con.close()
+
+
+class PresupuestoIn(BaseModel):
+    centro: str
+    ingresos: float = 0
+    gastos: float = 0
+    periodo: Optional[str] = None     # 'AAAA-MM' para un mes...
+    anio: Optional[int] = None        # ...o el año entero, repartido en 12
+
+
+@app.put("/centros/presupuesto", dependencies=[Perm("cuenta.crear")])
+def centros_fijar_presupuesto(p: PresupuestoIn):
+    con = db()
+    usuario = USUARIO_ACTUAL.get() or "sistema"
+    try:
+        if p.anio:
+            centros.fijar_presupuesto_anual(con, p.centro, p.anio, ingresos=p.ingresos,
+                                            gastos=p.gastos, usuario=usuario)
+        elif p.periodo:
+            centros.fijar_presupuesto(con, p.centro, p.periodo, ingresos=p.ingresos,
+                                      gastos=p.gastos, usuario=usuario)
+        else:
+            raise HTTPException(400, "Indicá el período (AAAA-MM) o el año")
+        return {"ok": True}
+    except ErrorCentro as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/centros/{codigo}/activo", dependencies=[Perm("cuenta.crear")])
+def centro_activo(codigo: str, activo: bool):
+    con = db()
+    try:
+        centros.desactivar(con, codigo, activo, usuario=USUARIO_ACTUAL.get() or "sistema")
+        return {"ok": True}
+    except ErrorCentro as e:
+        raise HTTPException(400, str(e))
     finally:
         con.close()
 
@@ -3153,6 +3479,17 @@ class ActivoIn(BaseModel):
     centro_costo: Optional[str] = None
     contrapartida: Optional[str] = None
     generar_asiento: bool = False
+    metodo: str = "LINEAL"          # LINEAL | SALDO_DECRECIENTE | SUMA_DIGITOS
+
+
+@app.get("/activos/cuadro", dependencies=[Perm("lectura")])
+def activos_cuadro(valor_alta: float, vida_util_meses: int, valor_residual: float = 0,
+                   metodo: str = "LINEAL"):
+    try:
+        return activos.cuadro_depreciacion(valor_alta, vida_util_meses,
+                                           valor_residual=valor_residual, metodo=metodo)
+    except ErrorActivo as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/activos", dependencies=[Perm("lectura")])
@@ -3172,7 +3509,8 @@ def alta_activo(a: ActivoIn):
                                   categoria=a.categoria, valor_residual=a.valor_residual,
                                   cuenta_activo=a.cuenta_activo, cuenta_dep_acum=a.cuenta_dep_acum,
                                   cuenta_gasto=a.cuenta_gasto, centro_costo=a.centro_costo,
-                                  contrapartida=a.contrapartida, generar_asiento=a.generar_asiento)
+                                  contrapartida=a.contrapartida, generar_asiento=a.generar_asiento,
+                                  metodo=a.metodo)
         return {"id": aid}
     except ErrorActivo as e:
         raise HTTPException(400, str(e))

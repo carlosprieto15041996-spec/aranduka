@@ -61,7 +61,7 @@ def _prerequisitos_cierre(con, anio: int) -> list[str]:
 def estado_cierre(con: sqlite3.Connection, anio: int) -> dict:
     e = _ejercicio(con, anio)
     ini, fin = f"{anio}-01-01", f"{anio}-12-31"
-    er = reportes.estado_resultados(con, ini, fin)
+    er = reportes.estado_resultados(con, ini, fin, sin_regularizacion=True)
     return {
         "anio": anio,
         "cerrado": bool(e["cerrado"]),

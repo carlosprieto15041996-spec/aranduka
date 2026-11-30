@@ -32,6 +32,33 @@ def _ejercicio_de(con: sqlite3.Connection, fecha: str) -> int:
     return fila["id"]
 
 
+def verificar_ejercicio_abierto(con: sqlite3.Connection, fecha: str, que: str = "modificar") -> None:
+    """Lo registrado en un ejercicio cerrado no se toca: anular, borrar o
+    reimputar cambiaría balances que ya se cerraron (y quizá se presentaron)."""
+    try:
+        anio = int(str(fecha)[:4])
+    except ValueError:
+        return
+    r = con.execute("SELECT cerrado FROM ejercicio WHERE anio = ?", (anio,)).fetchone()
+    if r and r["cerrado"]:
+        raise ErrorAsiento(f"El ejercicio {anio} está cerrado: no se puede {que} lo registrado en él. "
+                           f"Hacé un asiento de ajuste en el ejercicio abierto.")
+
+
+def verificar_iva_abierto(con: sqlite3.Connection, fecha: str, que: str = "modificar") -> None:
+    """Un comprobante de un mes con la declaración de IVA confirmada no se toca
+    hasta reabrir ese período (si no, el libro IVA deja de coincidir con lo presentado)."""
+    periodo = str(fecha)[:7]
+    try:
+        r = con.execute("SELECT 1 FROM declaracion_iva WHERE periodo = ? AND confirmado = 1",
+                        (periodo,)).fetchone()
+    except Exception:       # base vieja sin la tabla
+        r = None
+    if r:
+        raise ErrorAsiento(f"El IVA de {periodo} ya está confirmado: para {que} un comprobante de ese mes, "
+                           f"primero reabrí el período en Fiscal y cierre.")
+
+
 def asegurar_ejercicio(con: sqlite3.Connection, anio: int, commit: bool = True) -> int:
     fila = con.execute("SELECT id FROM ejercicio WHERE anio = ?", (anio,)).fetchone()
     if fila:
@@ -142,6 +169,9 @@ def anular(con: sqlite3.Connection, asiento_id: int, fecha: str | None = None,
         raise ErrorAsiento(f"El asiento {asiento_id} no existe")
     if original["anulado"]:
         raise ErrorAsiento("El asiento ya está anulado")
+    # anular marca el original como anulado=1: aunque la reversión vaya fechada
+    # en el año siguiente, el asiento desaparece de los saldos del año cerrado
+    verificar_ejercicio_abierto(con, original["fecha"], "anular")
     inverso = [
         Linea(cuenta=m["cuenta"], debe=m["haber"], haber=m["debe"], detalle=m["detalle"],
               centro=m.get("centro_costo"))

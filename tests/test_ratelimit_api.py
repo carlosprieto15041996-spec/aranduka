@@ -9,22 +9,18 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-_PG = os.environ.get("ARANDUKA_TEST_PG") == "1" and os.environ.get("DATABASE_URL")
-pytestmark = pytest.mark.skipif(bool(_PG), reason="usa una base SQLite temporal dedicada")
+# usa el fixture `control` de conftest.py: SQLite temporal, o PostgreSQL real en
+# el leg de CI con ARANDUKA_TEST_PG=1 (antes estos tests se salteaban ahí)
 
 
 @pytest.fixture
-def cliente(tmp_path, monkeypatch):
+def cliente(control, monkeypatch):
     monkeypatch.setenv("ARANDUKA_SEGURIDAD_ACTIVA", "1")
-    monkeypatch.setenv("CONTABILIDAD_DB", str(tmp_path / "rl.db"))
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    from contabilidad import conectar, inicializar, seguridad, ratelimit
-    from contabilidad import db as _db
-    _db._INICIALIZADAS.clear()
+    from contabilidad import seguridad, ratelimit
     ratelimit.reiniciar()
-    c = conectar(); inicializar(c)
+    c = control
     seguridad.crear_usuario(c, "u1", "U", "clave-larga-123", rol="AUDITOR", actor="setup")
-    c.commit(); c.close()
+    c.commit()
     from fastapi.testclient import TestClient
     from api import main
     with TestClient(main.app) as cli:
@@ -39,4 +35,27 @@ def test_login_bloquea_por_ip_tras_el_maximo(cliente):
         r = cliente.post("/auth/login", json={"usuario": f"nadie{i}", "clave": "x"})
         assert r.status_code == 401
     r = cliente.post("/auth/login", json={"usuario": "u1", "clave": "clave-larga-123"})
+    assert r.status_code == 429
+
+
+def test_x_forwarded_for_inventado_no_esquiva_el_limite(cliente):
+    """Regresión: el límite tomaba el PRIMER valor de X-Forwarded-For, que lo pone
+    el propio cliente -> mandando uno distinto en cada intento no había límite."""
+    for i in range(30):
+        r = cliente.post("/auth/login", json={"usuario": f"nadie{i}", "clave": "x"},
+                         headers={"X-Forwarded-For": f"10.0.0.{i}, 1.2.3.4",
+                                  "CF-Connecting-IP": "1.2.3.4"})
+        assert r.status_code == 401
+    r = cliente.post("/auth/login", json={"usuario": "u1", "clave": "clave-larga-123"},
+                     headers={"X-Forwarded-For": "10.9.9.9, 1.2.3.4", "CF-Connecting-IP": "1.2.3.4"})
+    assert r.status_code == 429
+
+
+def test_proxy_saltos_toma_la_ip_que_agrego_el_proxy(cliente, monkeypatch):
+    monkeypatch.setenv("ARANDUKA_PROXY_SALTOS", "1")
+    for i in range(30):
+        cliente.post("/auth/login", json={"usuario": f"nadie{i}", "clave": "x"},
+                     headers={"X-Forwarded-For": f"10.0.0.{i}, 5.6.7.8"})
+    r = cliente.post("/auth/login", json={"usuario": "u1", "clave": "clave-larga-123"},
+                     headers={"X-Forwarded-For": "10.9.9.9, 5.6.7.8"})
     assert r.status_code == 429

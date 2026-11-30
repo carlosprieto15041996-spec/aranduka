@@ -21,11 +21,11 @@ Este README explica **qué hace** cada módulo, con ejemplos de uso. Para **cóm
 | 9 | Seguridad: usuarios y roles con segregación de funciones, sesiones con token, guardia de permisos en la API (opt-in), log de auditoría encadenado por hash (a prueba de manipulación) y copias de seguridad en caliente | ✅ implementado |
 
 | 10 | Cierre contable y libros fiscales (PY): regularización de resultados, cierre de ejercicio (traspaso a resultados acumulados), libro IVA compras/ventas, resumen del formulario 120, libro diario formal y flujo de caja | ✅ implementado |
-| 11 | Contabilidad analítica y activos fijos: centros de costo por línea de asiento con resultado por centro; alta de bienes de uso, depreciación lineal mensual automática, baja con reconocimiento de resultado y libro de activos | ✅ implementado |
+| 11 | Contabilidad analítica y activos fijos: centros de costo por línea de asiento y por factura, resultado por centro, presupuesto con comparativo real vs. presupuesto y resultado mes a mes; alta de bienes de uso, depreciación mensual automática (lineal, suma de dígitos o doble saldo decreciente), baja con reconocimiento de resultado y libro de activos | ✅ implementado |
 
 **Fases 1–11 completas.** Además: cierre de ejercicio y libros fiscales, vacaciones / liquidación final / IRP anual, centros de costo y activos fijos, interfaz web con login y formularios de alta, empaquetado (`pyproject.toml`, Docker) y copias programadas.
 
-Pendientes conocidos (ver `docs/requisitos.md` y `docs/despliegue.md`): firma digital XAdES + web service de la SET para producción de la factura electrónica; informes por centro de coste; deducciones de IRP y formularios oficiales; plan de cuentas con codificación paraguaya propia.
+Pendientes conocidos (ver `docs/requisitos.md` y `docs/despliegue.md`): factura electrónica: probarla contra el ambiente de pruebas de la SET con un certificado real (XML v150, firma, QR, envío, consulta por CDC y reintento ya están; autofactura y nota de remisión todavía no se envían); deducciones de IRP con comprobante y formularios oficiales (falta el formato oficial de cada uno); plan de cuentas con codificación paraguaya propia.
 
 Ver [docs/requisitos.md](docs/requisitos.md) para el detalle priorizado.
 
@@ -404,6 +404,9 @@ En la pestaña **Fiscal y cierre**, sección "Declaración de IVA para Marangat�
 - **Detecta si es compra o venta** comparando el RUC del emisor con el de la empresa (`fe_ruc`): si el emisor somos nosotros → venta; si no → compra.
 - **Identifica el tercero** por RUC (busca el cliente o proveedor ya registrado y lo preselecciona).
 - El contador revisa el borrador y confirma; recién ahí se registra la factura.
+- **Avisa qué revisar** (`campos.revisar`): RUC o CDC con dígito verificador inválido, fecha futura, o desglose de IVA que no se pudo leer y se supuso al 10%. Si el desglose no cuadra con el total se ajusta respetando las tasas leídas (no pasa una factura al 5% a 10%). Con avisos la confianza queda en 80% como máximo.
+- **Fotos en malas condiciones**: la foto se endereza (orientación del celular) y se achica antes de mandarla a la IA. Si la lectura sale dudosa, se vuelve a leer una versión "escaneada" (sin sombras ni arrugas, texto más oscuro) y se queda con la mejor. Si la foto está movida, muy oscura o es chica, lo avisa para que se saque otra.
+- **Cuenta sugerida** (`cuenta_sugerida` + `cuenta_motivo`): la última usada con ese tercero; si es nuevo, la que el estudio usó en facturas parecidas de la misma empresa (por las palabras del detalle); después la que eligió la IA del plan de cuentas, el rubro, las reglas por palabra clave y, al final, la cuenta por defecto. La pantalla muestra el porqué.
 
 - Motor local: `pip install ".[ocr]"` + instalar el binario **tesseract** (con el idioma `spa`).
 - Motor en la nube (Google Vision, AWS Textract, un modelo de visión): implementar `contabilidad.ocr.Extractor` y registrarlo con `ocr.set_extractor(...)`.
@@ -453,7 +456,7 @@ fe.kude(con, de_id)                   # datos para la representación gráfica +
 
 - El **CDC** (Código de Control, 44 dígitos) se calcula según el manual técnico de SIFEN: tipo DE + RUC + DV + establecimiento + punto + número + tipo contribuyente + fecha + tipo emisión + código de seguridad + DV del CDC.
 - El **XML** generado sigue la estructura de SIFEN (subconjunto representativo).
-- `TransmisorSimulado` aprueba localmente. Para producción hay que implementar un `Transmisor` real: **firma digital XAdES** con el certificado del emisor + envío al **web service de la SET** + KuDE definitivo (requiere certificado y credenciales, fuera de este módulo).
+- `TransmisorSimulado` aprueba localmente y es el que se usa mientras no haya certificado. Con el certificado del emisor en `ARANDUKA_FE_CERT_P12` (ruta al .p12 o base64) y `ARANDUKA_FE_CERT_PASS`, `transmitir` usa `TransmisorSIFEN`: firma el DE (XMLDSig RSA-SHA256 sobre `<DE>`, `firmar`), agrega el QR definitivo (`gCamFuFD`, con el `DigestValue` real) y lo envía a `siRecepDE` con TLS mutuo. `POST /facturacion-electronica/{id}/firmar` firma sin enviar. Cancelar un DE aprobado (`/cancelar`) e inutilizar un rango de números (`/facturacion-electronica/inutilizar`) mandan el evento firmado a `siRecepEvento`; el estado local solo cambia si la SET lo aprueba. El XML sigue el esquema `siRecepDE_v150` (factura y notas de crédito/débito, con la factura asociada); los datos del emisor que pide la SET (dirección, departamento/distrito/ciudad, actividad económica, inicio del timbrado) se cargan en la pantalla Factura electrónica y, con certificado cargado, no se emite un DE si falta alguno. Pendiente: probar contra el ambiente de test de la SET; autofactura (04) y nota de remisión (07) todavía no se envían.
 
 ### Integraciones (e-commerce, TPV, CRM)
 

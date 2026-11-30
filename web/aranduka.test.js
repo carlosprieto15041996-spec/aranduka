@@ -161,3 +161,12 @@ test("saludo según la hora, con fecha inyectada", () => {
   assert.equal(A.saludo(new Date("2026-09-03T15:00:00")), "Buenas tardes");
   assert.equal(A.saludo(new Date("2026-09-03T21:00:00")), "Buenas noches");
 });
+
+test("tableHTML escapa los datos de las columnas k (XSS almacenado)", () => {
+  const html = A.tableHTML([{ t: "Nombre", k: "nombre" }],
+    [{ nombre: '<img src=x onerror="alert(1)">' }]);
+  assert.ok(!html.includes("<img"));
+  assert.ok(html.includes("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;"));
+  assert.equal(A.escapeHTML(null), "");
+  assert.equal(A.escapeHTML("A & B 'x'"), "A &amp; B &#39;x&#39;");
+});

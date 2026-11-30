@@ -95,8 +95,10 @@ def resumen(con: sqlite3.Connection, hasta: str | None = None) -> dict:
 
     anio_actual = int(tope[:4])
     tope_anterior = _tope_hace_un_anio(tope)
-    er_actual = reportes.estado_resultados(con, f"{anio_actual}-01-01", tope)
-    er_anterior = reportes.estado_resultados(con, f"{anio_actual - 1}-01-01", tope_anterior)
+    er_actual = reportes.estado_resultados(con, f"{anio_actual}-01-01", tope,
+                                          sin_regularizacion=True)
+    er_anterior = reportes.estado_resultados(con, f"{anio_actual - 1}-01-01", tope_anterior,
+                                            sin_regularizacion=True)
     comparacion_anual = {
         "hasta_anterior": tope_anterior,
         "resultado_actual": _redondear(con, er_actual["resultado"]),

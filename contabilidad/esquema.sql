@@ -31,6 +31,15 @@ CREATE TABLE IF NOT EXISTS centro_costo (
     activo  INTEGER NOT NULL DEFAULT 1
 );
 
+-- presupuesto mensual por centro de costo (centros.comparativo: real vs. presupuesto)
+CREATE TABLE IF NOT EXISTS presupuesto_centro (
+    centro    TEXT NOT NULL REFERENCES centro_costo(codigo),
+    periodo   TEXT NOT NULL,                 -- 'YYYY-MM'
+    ingresos  REAL NOT NULL DEFAULT 0,
+    gastos    REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (centro, periodo)
+);
+
 CREATE TABLE IF NOT EXISTS asiento (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     ejercicio_id INTEGER NOT NULL REFERENCES ejercicio(id),
@@ -398,6 +407,7 @@ CREATE TABLE IF NOT EXISTS factura (
     origen        TEXT NOT NULL DEFAULT 'MANUAL' CHECK (origen IN ('MANUAL','OCR','INTEGRACION')),
     imagen        TEXT,
     estado        TEXT NOT NULL DEFAULT 'REGISTRADA' CHECK (estado IN ('REGISTRADA','ANULADA')),
+    centro_costo  TEXT REFERENCES centro_costo(codigo),   -- de la línea de ingreso/gasto
     creado_en     TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ix_factura_num ON factura(tipo, tercero_id, numero);
@@ -582,7 +592,9 @@ CREATE TABLE IF NOT EXISTS activo_fijo (
     valor_alta        REAL NOT NULL CHECK (valor_alta > 0),
     valor_residual    REAL NOT NULL DEFAULT 0,
     vida_util_meses   INTEGER NOT NULL CHECK (vida_util_meses > 0),
-    metodo            TEXT NOT NULL DEFAULT 'LINEAL' CHECK (metodo IN ('LINEAL')),
+    metodo            TEXT NOT NULL DEFAULT 'LINEAL' CHECK (metodo IN ('LINEAL')),   -- en desuso: ver metodo_depreciacion
+    metodo_depreciacion TEXT NOT NULL DEFAULT 'LINEAL'
+                      CHECK (metodo_depreciacion IN ('LINEAL','SALDO_DECRECIENTE','SUMA_DIGITOS')),
     cuenta_activo     TEXT NOT NULL REFERENCES cuenta(codigo),
     cuenta_dep_acum   TEXT NOT NULL REFERENCES cuenta(codigo),
     cuenta_gasto      TEXT NOT NULL REFERENCES cuenta(codigo),
@@ -772,5 +784,14 @@ CREATE TABLE IF NOT EXISTS feriado (
     nombre     TEXT NOT NULL,
     laborable  INTEGER NOT NULL DEFAULT 0,   -- 1 = ese día NO es feriado (anula el calculado)
     fuente     TEXT NOT NULL DEFAULT 'manual',  -- 'ley' | 'decreto' | 'manual'
+    creado_en  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Fotos y PDF de facturas subidos por OCR. Van en la base de la empresa (no en
+-- disco): el disco del contenedor se borra en cada deploy y no entra al backup.
+CREATE TABLE IF NOT EXISTS adjunto (
+    nombre     TEXT PRIMARY KEY,             -- aleatorio, p. ej. 'f-3k9...e.jpg'
+    tipo       TEXT NOT NULL,                -- image/jpeg | image/png | application/pdf
+    datos      BLOB NOT NULL,
     creado_en  TEXT NOT NULL DEFAULT (datetime('now'))
 );

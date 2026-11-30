@@ -68,7 +68,7 @@ def test_qr_y_kude(con):
                                    "precio_unitario": 3_300_000, "iva": 0.10}],
                       ruc_receptor="80012345-6", nombre_receptor="Cliente SA")
     k = fe.kude(con, de_id)
-    assert k["qr"].startswith("https://ekuatia.set.gov.py/consultas/qr?")
+    assert k["qr"].startswith("https://ekuatia.set.gov.py/consultas-test/qr?")  # ambiente test
     assert "cHashQR=" in k["qr"] and "IdCSC=0001" in k["qr"]
     assert k["csc_configurado"] is True and k["qr_firmado"] is False
     html_ = fe.kude_html(con, de_id)

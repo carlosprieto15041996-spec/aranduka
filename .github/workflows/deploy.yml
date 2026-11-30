@@ -68,3 +68,25 @@ jobs:
           else
             echo "Sin secret RENDER_DEPLOY_HOOK: el redeploy hay que dispararlo a mano en Render."
           fi
+
+      - name: Desplegar en Northflank (si está configurado)
+        # Alternativa gratuita a Render que no se duerme (plan Sandbox). Ver docs/northflank.md.
+        # Se usa el tag inmutable del commit: al cambiar la imagen, Northflank redespliega.
+        env:
+          NF_TOKEN: ${{ secrets.NORTHFLANK_TOKEN }}
+          NF_PROJECT: ${{ vars.NORTHFLANK_PROJECT }}
+          NF_SERVICE: ${{ vars.NORTHFLANK_SERVICE }}
+          NF_CREDENTIALS: ${{ vars.NORTHFLANK_REGISTRY_CREDENTIALS }}
+          IMAGE: ${{ steps.img.outputs.ref }}:${{ env.SHA }}
+        run: |
+          if [ -z "$NF_TOKEN" ] || [ -z "$NF_PROJECT" ] || [ -z "$NF_SERVICE" ]; then
+            echo "Northflank no configurado (falta NORTHFLANK_TOKEN / NORTHFLANK_PROJECT / NORTHFLANK_SERVICE): se omite."
+            exit 0
+          fi
+          body=$(jq -n --arg img "$IMAGE" --arg cred "$NF_CREDENTIALS" \
+            '{external: ({imagePath: $img} + (if $cred == "" then {} else {credentials: $cred} end)), docker: {configType: "default"}}')
+          curl -fsS -X POST \
+            -H "Authorization: Bearer $NF_TOKEN" -H "Content-Type: application/json" \
+            -d "$body" \
+            "https://api.northflank.com/v1/projects/$NF_PROJECT/services/$NF_SERVICE/deployment"
+          echo " -> Northflank desplegando $IMAGE"

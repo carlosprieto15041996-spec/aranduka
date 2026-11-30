@@ -8,23 +8,19 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-_PG = os.environ.get("ARANDUKA_TEST_PG") == "1" and os.environ.get("DATABASE_URL")
-pytestmark = pytest.mark.skipif(bool(_PG), reason="usa una base SQLite temporal dedicada")
+# usa el fixture `control` de conftest.py: SQLite temporal, o PostgreSQL real en
+# el leg de CI con ARANDUKA_TEST_PG=1 (antes estos tests se salteaban ahí)
 
 
 @pytest.fixture
-def cliente(tmp_path, monkeypatch):
+def cliente(control, monkeypatch):
     monkeypatch.setenv("ARANDUKA_SEGURIDAD_ACTIVA", "1")
-    monkeypatch.setenv("CONTABILIDAD_DB", str(tmp_path / "mfa.db"))
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    from contabilidad import conectar, inicializar, seguridad, ratelimit
-    from contabilidad import db as _db
-    _db._INICIALIZADAS.clear()
+    from contabilidad import seguridad, ratelimit
     ratelimit.reiniciar()   # los contadores por IP son globales al proceso: no arrastrar entre tests
-    c = conectar(); inicializar(c)
+    c = control
     seguridad.crear_primer_admin(c, "admin", "Jefa", "clave-larga-123")
     seguridad.crear_usuario(c, "cont", "C", "clave-larga-123", rol="CONTADOR", actor="admin")
-    c.commit(); c.close()
+    c.commit()
     from fastapi.testclient import TestClient
     from api import main
     with TestClient(main.app) as cli:
@@ -93,7 +89,21 @@ def test_totp_activo_en_auth_me_y_en_usuarios(cliente):
     fila = next(u for u in cliente.get("/usuarios", headers=tok_admin).json() if u["usuario"] == "cont")
     assert fila["totp_activo"] is True
     # se autoservicio-desactiva y vuelve a falso
-    assert cliente.post("/auth/mfa/desactivar", headers=tok_cont2).status_code == 200
+    assert cliente.post("/auth/mfa/desactivar", headers=tok_cont2,
+                        json={"codigo": _codigo(secreto)}).status_code == 200
     assert cliente.get("/auth/me", headers=tok_cont2).json()["totp_activo"] is False
     fila = next(u for u in cliente.get("/usuarios", headers=tok_admin).json() if u["usuario"] == "cont")
     assert fila["totp_activo"] is False
+
+
+def test_desactivar_mfa_exige_codigo(cliente):
+    """Regresión: con una sesión abierta (p. ej. robada) se apagaba el MFA sin
+    código, y también generando un QR nuevo con /auth/mfa/iniciar."""
+    tok = cliente.h("cont")
+    secreto = cliente.post("/auth/mfa/iniciar", headers=tok).json()["secreto"]
+    cliente.post("/auth/mfa/confirmar", headers=tok, json={"codigo": _codigo(secreto)})
+    tok2 = cliente.h("cont", codigo_totp=_codigo(secreto))
+    assert cliente.post("/auth/mfa/desactivar", headers=tok2, json={"codigo": "000000"}).status_code == 400
+    assert cliente.post("/auth/mfa/desactivar", headers=tok2, json={}).status_code == 422
+    assert cliente.post("/auth/mfa/iniciar", headers=tok2).status_code == 400
+    assert cliente.get("/auth/me", headers=tok2).json()["totp_activo"] is True

@@ -241,6 +241,8 @@ Puntos que no son obvios mirando un workflow suelto:
 | QR de MFA con `segno` (ya usado para el KuDE de SIFEN) | Una librería de QR nueva | Reutilizar una dependencia ya presente en vez de sumar otra para lo mismo. |
 | SPA de un archivo sin build | React/Vue + bundler | El equipo es de una persona y el sistema es de uso interno de un estudio contable, no un producto con equipo de frontend — un paso de build es costo sin beneficio claro hoy. Se está extrayendo lógica pura a `web/aranduka.js` como paso intermedio, sin comprometerse a un framework. |
 | Aislamiento multiempresa por base de datos física (§2) | Columna `empresa_id` compartida | Un bug de filtrado no puede filtrar datos entre clientes de un estudio contable — el costo es una base más por cliente, aceptable a esta escala. |
+| Fotos/PDF de facturas en la tabla `adjunto` de la base de cada empresa (`contabilidad/adjuntos.py`) | Disco del contenedor (`data/facturas/`) | El disco de Render se borra en cada deploy y no entra al backup; además era común a todas las empresas. En la base se respaldan con `backup.yml` y quedan aisladas por cliente. Costo: ocupan lugar en Neon (se guardan achicadas a 2400 px, ~300-600 KB por foto). |
+| CSP sin `'unsafe-inline'` para scripts: solo el `<script>` de `index.html`, autorizado por su hash (`api/main.py:_csp`) | Escapar a mano cada `${}` de la SPA | Son cientos de interpolaciones; con un solo descuido un nombre de proveedor podía robar la sesión de un ADMIN. Con la CSP, aunque se cuele HTML, no ejecuta código. Por eso **no se usan `onclick=""` en el HTML**: los botones llevan `data-xlsx` / `data-tok` / `data-dl` / `data-fn` y un único listener. |
 
 ## 10. Deuda técnica conocida (no es "no se sabe", es "se decidió no ahora")
 

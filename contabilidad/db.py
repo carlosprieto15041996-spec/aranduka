@@ -123,6 +123,7 @@ def _a_postgres(esquema: str) -> str:
     sql = re.sub(r"\bAUTOINCREMENT\b", "", sql, flags=re.I)
     sql = re.sub(r"datetime\('now'\)", _PG_AHORA, sql, flags=re.I)
     sql = re.sub(r"\bREAL\b", "DOUBLE PRECISION", sql)
+    sql = re.sub(r"\bBLOB\b", "BYTEA", sql)
     return sql + "\n\n-- claves foráneas (diferidas para permitir referencias adelantadas)\n" + "\n".join(fks)
 
 
@@ -468,6 +469,11 @@ _MIGRACIONES = [
     # vida útil fiscal (tabla de SET), si distinta de la contable: alimenta
     # activos.reconciliacion_fiscal() para el ajuste de IRE
     ("activo_fijo", "vida_util_fiscal_meses", "INTEGER"),
+    # depreciación acelerada (la columna vieja `metodo` tiene un CHECK que solo
+    # admite LINEAL y SQLite no deja cambiarlo sin recrear la tabla)
+    ("activo_fijo", "metodo_depreciacion", "TEXT NOT NULL DEFAULT 'LINEAL'"),
+    # centro de costo de la línea de ingreso/gasto de la factura
+    ("factura", "centro_costo", "TEXT"),
 ]
 
 
@@ -491,6 +497,8 @@ _CHECKS_PG = [
      "afectacion_iva IS NULL OR afectacion_iva IN ('GRAVADA','EXENTA','EXPORTACION')", "afectacion_iva"),
     ("nota_item", "chk_nota_item_afectacion",
      "afectacion_iva IS NULL OR afectacion_iva IN ('GRAVADA','EXENTA','EXPORTACION')", "afectacion_iva"),
+    ("activo_fijo", "chk_activo_metodo_dep",
+     "metodo_depreciacion IN ('LINEAL','SALDO_DECRECIENTE','SUMA_DIGITOS')", "metodo_depreciacion"),
 ]
 
 

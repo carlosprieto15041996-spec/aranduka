@@ -29,6 +29,8 @@ Modales: `panelSeguridad` (MFA), `panelDocumento` (cobros/pagos)
 - `asientos.anular()` marca original Y reversión como `anulado=1` — es CORRECTO, no "arreglarlo".
 - En PostgreSQL los ids (SEQUENCE) tienen huecos por rollbacks legítimos — no usarlos como detector de carreras.
 - Cada ruta nueva declara `dependencies=[Perm("...")]` o la app no arranca.
+- SPA: nada de `onclick=""` ni JS inline nuevo fuera del `<script>` principal: la CSP solo autoriza ese script por hash y bloquea el resto. Botones: `data-xlsx`/`data-tok`/`data-dl`/`data-fn` (listener único) o `.onclick=` desde JS.
+- Liquidaciones de impuestos y estado de resultados de un año: `estado_resultados(..., sin_regularizacion=True)`; si no, un año ya regularizado da 0. El balance general NO lo usa (el resultado ya está en 1290).
 - `.bat` deben ir en CRLF (Write escribe LF → convertir antes de commitear).
 - Antes de "arreglar" un hallazgo de revisión, verificarlo uno mismo; reproducir el bug sin el fix (`git stash`) antes de dar el fix por bueno.
 - Aranduka NO se conecta a la DNIT por API (no existe): genera archivos que el contador sube a Marangatú/Tesakã/REI/REOP.

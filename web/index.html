@@ -340,6 +340,18 @@
     .burger{display:block}
     .scrim{position:fixed;inset:0;background:rgba(15,21,38,.4);z-index:55;display:none}
     .scrim.on{display:block}
+    /* celular: la barra de arriba no puede pasarse del ancho (antes "Salir"
+       quedaba ~400px fuera de la pantalla) */
+    .topbar{padding:10px 12px;gap:8px;min-width:0}
+    .topbar .pt{font-size:15px;flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .topbar .sp{display:none}
+    .topbar .pill{padding:5px 9px}
+    .topbar .lbl,#pill-pais,#pill-fecha{display:none}
+    #emp-btn{max-width:34vw;overflow:hidden;flex-shrink:1}
+    #emp-lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+    main{padding-left:12px;padding-right:12px}
+    /* tablas anchas: se desplazan dentro de su caja en vez de cortarse */
+    main table{display:block;overflow-x:auto;max-width:100%}
   }
   @media print{
     .sidebar,.topbar,.periodo,.err,.tools,.cierra,.burger{display:none!important}
@@ -463,6 +475,21 @@ async function abrirConToken(path, tipo){
   }catch(e){ showErr(e); }
 }
 function el(html){ const t=document.createElement("template"); t.innerHTML=html.trim(); return t.content.firstChild; }
+// Botones de descarga/acciones: data-* + un solo listener, sin onclick="" en el HTML
+// (la CSP no permite JS inline: así un texto inyectado no puede ejecutar código).
+const _ACCIONES = {panelSeguridad: ()=>panelSeguridad(), cerrarSesion: ()=>cerrarSesion(),
+                   recargar: ()=>location.reload()};
+document.addEventListener("click", e=>{
+  const b = e.target.closest("[data-xlsx],[data-tok],[data-dl],[data-fn]");
+  if(!b) return;
+  const d = b.dataset;
+  if(d.xlsx!==undefined) descargarXlsx(d.xlsx);
+  else if(d.tok!==undefined) abrirConToken(d.tok, d.tokTipo);
+  else if(d.dl!==undefined) descargarUrl(d.dl, d.dlNombre);
+  else if(_ACCIONES[d.fn]) _ACCIONES[d.fn]();
+  else return;
+  e.preventDefault();
+});
 
 /* ---------- visor de imagen (factura escaneada) con zoom ---------- */
 function verImagen(src){
@@ -532,13 +559,13 @@ async function verComprobante(id){
     <div class="hdr"><h2 style="margin:0">Comprobante Nº ${a.id}${a.anulado?' <span class="bad">(ANULADO)</span>':''}</h2>
       <span class="tools"><button class="gh" data-print>Imprimir</button><button class="cierra">×</button></span></div>
     <div class="kv"><b>Fecha</b><span>${a.fecha}</span>
-      <b>Concepto</b><span>${a.concepto}</span>
-      <b>Referencia</b><span>${a.referencia||"—"}</span>
-      <b>Registrado por</b><span>${a.creado_por||"—"} · ${a.creado_en||""}</span></div>
+      <b>Concepto</b><span>${escH(a.concepto)}</span>
+      <b>Referencia</b><span>${escH(a.referencia||"—")}</span>
+      <b>Registrado por</b><span>${escH(a.creado_por||"—")} · ${escH(a.creado_en||"")}</span></div>
     <table><thead><tr><th>Código</th><th>Cuenta</th><th>Centro</th><th class="num">Debe</th><th class="num">Haber</th></tr></thead>
       <tbody>${a.movimientos.map(m=>`<tr><td>${m.cuenta}</td>
-        <td>${m.cuenta_nombre||m.cuenta}${m.detalle?`<span class="muted"> · ${m.detalle}</span>`:""}</td>
-        <td>${m.centro_costo||""}</td><td class="num">${fmtc(m.debe)}</td><td class="num">${fmtc(m.haber)}</td></tr>`).join("")}
+        <td>${escH(m.cuenta_nombre||m.cuenta)}${m.detalle?`<span class="muted"> · ${escH(m.detalle)}</span>`:""}</td>
+        <td>${escH(m.centro_costo||"")}</td><td class="num">${fmtc(m.debe)}</td><td class="num">${fmtc(m.haber)}</td></tr>`).join("")}
       <tr class="total"><td colspan="3">TOTALES</td><td class="num">${num(td)}</td><td class="num">${num(th)}</td></tr>
       </tbody></table></div></div>`);
   bg.querySelector(".cierra").onclick = ()=>bg.remove();
@@ -547,6 +574,7 @@ async function verComprobante(id){
   document.body.appendChild(bg);
 }
 function tbl(cols, rows){ return A.tableHTML(cols, rows); }
+const escH = A.escapeHTML;   // datos -> HTML seguro en las plantillas
 
 /* ---------- confirmación (modal propio; window.confirm no siempre funciona embebido) ---------- */
 function confirmar(msg, textoSi, onSi){
@@ -678,11 +706,11 @@ function renderShell(){
           <span class="pt" id="pt">Panel</span>
           <button class="pill btn" id="emp-btn" title="Cambiar de empresa" style="display:none">🏢 <span id="emp-lbl">—</span> ▾</button>
           <span class="sp"></span>
-          <span class="pill btn" id="cmdk-btn" title="Buscar sección">🔎 Ir a… <kbd>Ctrl K</kbd></span>
+          <span class="pill btn" id="cmdk-btn" title="Buscar sección">🔎<span class="lbl"> Ir a… <kbd>Ctrl K</kbd></span></span>
           <button class="pill btn" id="avisos-btn" title="Vencimientos" style="display:none">🔔 <span id="avisos-n">0</span></button>
           <span class="pill" id="pill-pais">—</span>
           <span class="pill" id="pill-fecha">—</span>
-          <button class="pill btn danger" id="logout-btn" title="Cerrar sesión y volver al inicio">⏻ Salir</button>
+          <button class="pill btn danger" id="logout-btn" title="Cerrar sesión y volver al inicio">⏻<span class="lbl"> Salir</span></button>
         </div>
         <div class="periodo" id="periodo" style="display:none">
           <label>Ejercicio</label><select id="pe-ej"></select>
@@ -692,6 +720,7 @@ function renderShell(){
           <span id="pe-lbl"></span>
         </div>
         <main>
+          <div class="err" id="salud-alerta"></div>
           <div class="err" id="err"></div>
           <div id="view"></div>
         </main>
@@ -712,6 +741,19 @@ function renderShell(){
     document.getElementById("avisos-btn").onclick = panelAvisos;
     cargarAvisos();
   }
+  if(USR && USR.rol==="ADMIN") cargarSalud();
+}
+
+// el backup / los recordatorios dejan de correr y nadie se entera -> cartel al ADMIN
+async function cargarSalud(){
+  let r;
+  try{ r = await api("/estudio/salud"); }catch(e){ return; }
+  const box = document.getElementById("salud-alerta");
+  if(!box || !r.problemas || !r.problemas.length) return;
+  box.innerHTML = "⚠ <b>Atención:</b> " + r.problemas.map(escH).join(". ") +
+    ". Revisá la pestaña Actions del repositorio en GitHub." +
+    (r.alerta && r.alerta.enviado ? " (También te lo mandamos por correo.)" : "");
+  box.style.display = "block";
 }
 
 let AVISOS = null;
@@ -766,6 +808,8 @@ function panelSeguridad(){
       <p style="margin:0 0 10px"><span class="badge ok">Activada</span></p>
       <p style="margin:0 0 18px;color:var(--muted);font-size:13px">Tu cuenta pide un código de tu app de autenticación además de la contraseña al iniciar sesión.</p>
       <div class="err" id="ms-err"></div>
+      <label for="ms-cod" style="font-size:13px">Para desactivarla, ingresá el código de 6 dígitos de tu app</label>
+      <input id="ms-cod" inputmode="numeric" autocomplete="one-time-code" maxlength="6" style="width:100%;margin:6px 0 12px">
       <div class="row" style="justify-content:flex-end;margin:0">
         <button class="gh" data-cerrar>Cerrar</button>
         <button class="gh" id="ms-desactivar">Desactivar</button>
@@ -800,12 +844,14 @@ function panelSeguridad(){
   }
 
   function onDesactivar(){
+    const codigo = (car.querySelector("#ms-cod").value||"").trim();
+    if(!/^\d{6}$/.test(codigo)){ mostrarErr("Ingresá el código de 6 dígitos de tu app."); return; }
     confirmar(
       "Vas a desactivar la verificación en dos pasos. Tu cuenta va a quedar protegida solo con la contraseña. ¿Confirmás?",
       "Desactivar",
       async ()=>{
         try{
-          await api("/auth/mfa/desactivar", {method:"POST"});
+          await apiJson("/auth/mfa/desactivar", {codigo});
           USR = await api("/auth/me");
           activo = false;
           pintar();
@@ -1635,7 +1681,7 @@ function renderNav(){
   const rol = USR ? USR.rol : (CFG.pais||"") + " · " + (CFG.moneda||"");
   su.innerHTML = `<div class="who"><span class="av">${(nombre[0]||"?").toUpperCase()}</span>
     <div><div style="font-weight:600;color:#fff">${nombre}</div><div style="color:var(--side-muted)">${rol}</div></div></div>
-    ${USR?'<button onclick="panelSeguridad()">Seguridad</button><button onclick="cerrarSesion()">Cerrar sesión</button>':''}`;
+    ${USR?'<button data-fn="panelSeguridad">Seguridad</button><button data-fn="cerrarSesion">Cerrar sesión</button>':''}`;
 }
 async function route(){
   clrErr();
@@ -1720,9 +1766,13 @@ function barChart(rows, labelKey, valKey){
 async function viewFacturas(view){
   viewFacturas._orden = viewFacturas._orden || "asc";
   const orden = viewFacturas._orden;
-  const [lista, terceros, notas, cuentas] = await Promise.all([
+  const [lista, terceros, notas, cuentas, centrosCC] = await Promise.all([
     api("/facturas"+qsPer("orden="+orden)), api("/terceros"), api("/notas"+qsPer("orden="+orden)),
-    api("/cuentas")]);
+    api("/cuentas"), api("/centros").catch(()=>[])]);
+  // centro de costo de la línea de ingreso/gasto (solo si la empresa usa centros)
+  const centroOptions = sel=>`<option value="">— sin centro —</option>`+centrosCC.map(c=>
+    `<option value="${escH(c.codigo)}" ${c.codigo===sel?'selected':''}>${escH(c.codigo)} · ${escH(c.nombre)}</option>`).join("")+
+    (sel && !centrosCC.some(c=>c.codigo===sel)?`<option value="${escH(sel)}" selected>${escH(sel)} (inactivo)</option>`:"");
   // desplegable de cuenta de resultado: ingresos para venta, gastos+activo+pasivo para compra
   const cuentaOptions = (sel, tipo)=>A.cuentaOptionsHTML(cuentas, sel, tipo);
   const cuentaSelect = (id, sel, tipo)=>`<select id="${id}">${cuentaOptions(sel, tipo)}</select>`;
@@ -1760,23 +1810,33 @@ async function viewFacturas(view){
     {t:"IVA",num:1,f:r=>num(r.iva_10+r.iva_5)},{t:"Total",num:1,f:r=>num(r.total)},
     {t:"Cuenta",f:r=>r.estado==='ANULADA'?cuentaNombre(r.cuenta)
       :`<select class="fac-cta" data-id="${r.id}" data-actual="${r.cuenta||''}" style="max-width:150px;font-size:12px;padding:3px 4px">${cuentaOptions(r.cuenta, r.tipo)}</select>`},
+    ...(centrosCC.length?[{t:"Centro",f:r=>r.estado==='ANULADA'?escH(r.centro_costo||'')
+      :`<select class="fac-cc" data-id="${r.id}" data-actual="${escH(r.centro_costo||'')}" style="max-width:130px;font-size:12px;padding:3px 4px">${centroOptions(r.centro_costo)}</select>`}]:[]),
     {t:"Estado",f:r=>r.estado==='ANULADA'?'<span class="badge bad">ANULADA</span>':(r.de_id?'<span class="badge ok">e-Factura</span>':'')},
     {t:"",f:r=>`<span class="tools">
-      ${r.imagen?`<button class="gh" data-verimg="${r.imagen}" title="Ver la foto/PDF de la factura">🖼️</button>`:''}
+      ${r.imagen?`<button class="gh" data-verimg="${escH(r.imagen)}" title="Ver la foto/PDF de la factura">🖼️</button>`:''}
       ${r.estado==='ANULADA'?'':`<button class="gh" data-edit="${r.id}">Editar</button>
       <button class="gh" data-del="${r.id}">Borrar</button>`}</span>`},
   ], lista) : '<p class="muted">Sin facturas en el período.</p>';
 
   document.querySelectorAll("#fb-lista [data-verimg]").forEach(b=>b.onclick=()=>{
     const n = b.dataset.verimg;
-    if(/\.pdf$/i.test(n)) window.open(`${API}/facturas-imagen/${n}?token=${encodeURIComponent(TOKEN||'')}`, "_blank");
-    else verImagen(`${API}/facturas-imagen/${n}?token=${encodeURIComponent(TOKEN||'')}`);
+    if(/\.pdf$/i.test(n)) window.open(`${API}/facturas-imagen/${n}?token=${encodeURIComponent(TOKEN||'')}&empresa=${encodeURIComponent(EMPRESA||'')}`, "_blank");
+    else verImagen(`${API}/facturas-imagen/${n}?token=${encodeURIComponent(TOKEN||'')}&empresa=${encodeURIComponent(EMPRESA||'')}`);
   });
 
   document.querySelectorAll("#fb-lista .fac-cta").forEach(s=>s.onchange = async ()=>{
     clrErr();
     try{
       await apiJson("/facturas/"+s.dataset.id+"/cuenta", {cuenta: s.value}, "PATCH");
+      s.dataset.actual = s.value;
+    }catch(e){ s.value = s.dataset.actual; showErr(e); }
+  });
+
+  document.querySelectorAll("#fb-lista .fac-cc").forEach(s=>s.onchange = async ()=>{
+    clrErr();
+    try{
+      await apiJson("/facturas/"+s.dataset.id+"/centro", {centro_costo: s.value||null}, "PATCH");
       s.dataset.actual = s.value;
     }catch(e){ s.value = s.dataset.actual; showErr(e); }
   });
@@ -1825,13 +1885,16 @@ async function viewFacturas(view){
     box.innerHTML = `
       <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:14px">
         <h3>${edit?`Editar factura ${edit.numero}`:(tipo==="VENTA"?"Factura de venta (emitida)":"Factura de compra (recibida)")}</h3>
-        ${ocr&&ocr.imagen?`<div class="row"><img id="ff-img" src="${API}/facturas-imagen/${ocr.imagen}?token=${encodeURIComponent(TOKEN||'')}" title="Clic para ver la factura en grande" style="max-height:160px;border-radius:8px;border:1px solid var(--line);cursor:zoom-in">
-          <span class="badge ${ocr.aviso?'warn':'ok'}" title="${(ocr.aviso||'').replace(/"/g,'')}">${ocr.aviso?'No se pudo leer — completá a mano':((ocr.motor==='ExtractorVision'||ocr.motor==='Gemini')?'Leída con IA':'Datos leídos')+' · confianza '+Math.round((ocr.campos.confianza||0)*100)+'%'}</span>
+        ${ocr&&ocr.imagen?`<div class="row"><img id="ff-img" src="${API}/facturas-imagen/${encodeURIComponent(ocr.imagen)}?token=${encodeURIComponent(TOKEN||'')}&empresa=${encodeURIComponent(EMPRESA||'')}" title="Clic para ver la factura en grande" style="max-height:160px;border-radius:8px;border:1px solid var(--line);cursor:zoom-in">
+          <span class="badge ${(ocr.aviso||ocr.campos?.monto_dudoso||(ocr.campos?.revisar||[]).length)?'warn':'ok'}" title="${(ocr.aviso||'').replace(/"/g,'')}">${ocr.aviso?'No se pudo leer — completá a mano':((ocr.motor==='ExtractorVision'||ocr.motor==='Gemini')?'Leída con IA':'Datos leídos')+' · confianza '+Math.round((ocr.campos.confianza||0)*100)+'%'}</span>
           <span class="badge mut">Detectado: ${tipo}</span>
           ${ocr.tercero?`<span class="badge ok">${tipo==='VENTA'?'Cliente':'Proveedor'}: ${ocr.tercero.nombre}</span>`:
             (ocr.ruc_tercero?`<span class="badge warn">RUC ${ocr.ruc_tercero} — ${ocr.campos.nombre_tercero_sugerido?('crear «'+ocr.campos.nombre_tercero_sugerido+'»'):'no registrado'}</span>`:"")}
           <button class="gh" id="ff-reanalizar" type="button" title="Volver a leer la misma foto">↻ Analizar de nuevo</button>
-          <button class="gh" id="ff-otrafoto" type="button">📷 Otra foto</button></div>`:""}
+          <button class="gh" id="ff-otrafoto" type="button">📷 Otra foto</button></div>
+          ${(()=>{ const av=[...(ocr.campos?.monto_dudoso?["Los importes leídos no cuadran entre sí (total, desglose y renglones): revisalos contra la factura."]:[]), ...(ocr.campos?.revisar||[])];
+            const h=t=>String(t).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+            return av.length?`<div class="row"><div class="badge warn" style="white-space:normal;text-align:left;line-height:1.5">⚠ Revisá antes de guardar:<br>${av.map(h).join("<br>")}</div></div>`:""; })()}`:""}
         <div class="row">
           <label>${tipo==="VENTA"?"Cliente":"Proveedor"}
             <select id="ff-t">${(!ocr?.tercero && ocr?.ruc_tercero && !edit)?`<option value="" selected>— Creá / elegí el ${tipo==='VENTA'?'cliente':'proveedor'} detectado (RUC ${ocr.ruc_tercero}) —</option>`:""}${opts.map(o=>`<option value="${o.id}" ${(ocr?.tercero&&ocr.tercero.id===o.id)||(edit&&edit.tercero_id===o.id)?'selected':''}>${o.nombre}${o.nif?" · "+o.nif:""}</option>`).join("")}</select></label>
@@ -1847,8 +1910,10 @@ async function viewFacturas(view){
           <label style="flex:1;min-width:280px">${tipo==="VENTA"?"Cuenta de ingreso":"Cuenta de gasto / imputación"}
             ${cuentaSelect("ff-cuenta", edit?.cuenta || ocr?.cuenta_sugerida || (tipo==="VENTA"?"7000":"6000"), tipo)}</label>
           <button class="gh" id="ff-cuenta-new" type="button">+ Nueva cuenta</button>
-          <span class="muted" id="ff-cuenta-hint" style="align-self:center">${edit?"":"Sugerida automáticamente — se recuerda para la próxima factura de este "+(tipo==="VENTA"?"cliente":"proveedor")+"."}</span>
+          <span class="muted" id="ff-cuenta-hint" style="align-self:center">${edit?"":(ocr?.cuenta_motivo?"Sugerida: "+String(ocr.cuenta_motivo).replace(/[&<>"]/g,"")+". ":"Sugerida automáticamente. ")+"Se recuerda para la próxima factura de este "+(tipo==="VENTA"?"cliente":"proveedor")+"."}</span>
         </div>
+        ${centrosCC.length?`<div class="row"><label>Centro de costo
+          <select id="ff-cc">${centroOptions(edit?.centro_costo||"")}</select></label></div>`:""}
         ${tipo==="COMPRA"&&!edit?`<div class="row" style="align-items:center">
           <label>Es un caso especial? <select id="ff-subtipo">
             <option value="LOCAL">No — compra local</option>
@@ -1938,7 +2003,7 @@ async function viewFacturas(view){
     if(reanal) reanal.onclick = async ()=>{
       reanal.textContent = "↻ Analizando…"; reanal.disabled = true;
       try{
-        const blob = await fetch(`${API}/facturas-imagen/${ocr.imagen}?token=${encodeURIComponent(TOKEN||'')}`).then(r=>r.blob());
+        const blob = await fetch(`${API}/facturas-imagen/${encodeURIComponent(ocr.imagen)}?token=${encodeURIComponent(TOKEN||'')}&empresa=${encodeURIComponent(EMPRESA||'')}`).then(r=>r.blob());
         const fd = new FormData(); fd.append("archivo", blob, ocr.imagen);
         const r = await api("/facturas/ocr", {method:"POST", body:fd});
         form(r.tipo || tipo, r);
@@ -2026,6 +2091,7 @@ async function viewFacturas(view){
         timbrado:document.getElementById("ff-timb").value||null,
         condicion:document.getElementById("ff-cond").value,
         cuenta:document.getElementById("ff-cuenta").value||null,
+        ...(document.getElementById("ff-cc")?{centro_costo: document.getElementById("ff-cc").value||null}:{}),
         items, origen: ocr?"OCR":"MANUAL", imagen: ocr?.imagen||null,
         emitir_de: tipo==="VENTA" && !edit,
         subtipo, autoliquidar_iva: subtipo==="SERVICIO_EXTERIOR" &&
@@ -2309,7 +2375,7 @@ async function viewCartera(view){
   view.innerHTML = `<div class="row">
     <button class="gh" data-s="COBRAR">Por cobrar</button>
     <button class="gh" data-s="PAGAR">Por pagar</button>
-    <button class="act" style="margin-left:auto" onclick="descargarXlsx('cartera-aging')">⬇ Excel · Antigüedad de saldos</button>
+    <button class="act" style="margin-left:auto" data-xlsx="cartera-aging">⬇ Excel · Antigüedad de saldos</button>
     </div><div id="cx"></div>`;
   const load = async (s)=>{
     const [pend, aging] = await Promise.all([
@@ -2373,8 +2439,8 @@ async function viewCartera(view){
   const per = (PER.hasta||A.todayISO()).slice(0,7);
   const p = el(`<div class="panel"><h2><span>Retenciones de IVA / renta (${rets.length})</span>
     <span class="tools">
-      <button class="gh" onclick="abrirConToken('/retenciones/${per}/archivo?sentido=PRACTICADA','text/plain')">⬇ Archivo Marangatú (practicadas)</button>
-      <button class="act" onclick="descargarXlsx('libro-retenciones')">⬇ Libro de retenciones</button></span></h2>
+      <button class="gh" data-tok="/retenciones/${per}/archivo?sentido=PRACTICADA" data-tok-tipo="text/plain">⬇ Archivo Marangatú (practicadas)</button>
+      <button class="act" data-xlsx="libro-retenciones">⬇ Libro de retenciones</button></span></h2>
     <p class="muted" style="margin:0 0 10px">${cf.es_agente_retencion==='1'?'La empresa es <b>agente de retención</b> (tasa IVA '+Math.round((+cf.py_ret_iva_tasa||0)*100)+'%). Las retenciones practicadas se numeran y se les emite comprobante.':'La empresa no está designada agente de retención — se registran solo las retenciones que <i>sufre</i>.'}</p>`);
   p.innerHTML += rets.length ? tbl([
     {t:"Fecha",k:"fecha"},
@@ -2385,7 +2451,7 @@ async function viewCartera(view){
     {t:"",f:r=>r.estado==='ANULADA'?'<span class="badge bad">ANULADA</span>':
       (r.sentido==='PRACTICADA'
         ? (r.numero
-            ? `<a href="#" onclick="abrirConToken('/retenciones/${r.numero}/comprobante');return false">comprobante</a>`
+            ? `<a href="#" data-tok="/retenciones/${r.numero}/comprobante">comprobante</a>`
             : `<button class="gh" data-num="${r.id}">numerar</button>`)
         : '')},
   ], rets) : '<p class="muted">Sin retenciones en el período. Se generan al registrar un cobro/pago con retención.</p>';
@@ -2406,7 +2472,7 @@ async function viewInventario(view){
       <div class="card"><div class="label">Bajo mínimo</div><div class="value ${bajo.length?'warn':''}">${bajo.length}</div></div>
     </div>
     <div class="panel"><h2><span>Existencias</span>
-      <span class="tools"><button class="act" onclick="descargarXlsx('inventario-valoracion')">⬇ Excel · Valoración</button></span></h2>` + tbl(
+      <span class="tools"><button class="act" data-xlsx="inventario-valoracion">⬇ Excel · Valoración</button></span></h2>` + tbl(
       [{t:"ID",k:"producto_id"},{t:"SKU",k:"sku"},{t:"Producto",k:"nombre"},{t:"Método",k:"metodo"},
        {t:"Cantidad",num:1,f:r=>num(r.cantidad,2)},{t:"Coste medio",num:1,f:r=>num(r.coste_medio,2)},
        {t:"Valor",num:1,f:r=>num(r.valor)}], val.productos) + "</div>";
@@ -2509,7 +2575,15 @@ async function viewNomina(view){
 
 /* ---------------- Factura electrónica ---------------- */
 async function viewFE(view){
-  const [des, par] = await Promise.all([api("/facturacion-electronica"), api("/parametros")]);
+  const [des, par, cert, pend] = await Promise.all([api("/facturacion-electronica"), api("/parametros"),
+    api("/facturacion-electronica/certificado").catch(()=>({cargado:false})),
+    api("/facturacion-electronica/pendientes").catch(()=>[])]);
+  const esc = s=>String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;");
+  const DEPARTAMENTOS_SIFEN = [["1","Capital"],["2","Concepción"],["3","San Pedro"],["4","Cordillera"],
+    ["5","Guairá"],["6","Caaguazú"],["7","Caazapá"],["8","Itapúa"],["9","Misiones"],["10","Paraguarí"],
+    ["11","Alto Paraná"],["12","Central"],["13","Ñeembucú"],["14","Amambay"],["15","Presidente Hayes"],
+    ["16","Boquerón"],["17","Alto Paraguay"],["18","Canindeyú"]];
+  const faltanSet = cert.faltan_emisor || [];
   const emisorOk = par.fe_ruc && par.fe_ruc!=="80000000" && par.fe_timbrado && par.fe_timbrado!=="12345678";
   const cscOk = !!par.fe_csc;
   const inp = (k,label,hint)=>`<div class="fe-field"><label for="fe-${k}">${label}${hint?` <span class="mut">${hint}</span>`:""}</label>`+
@@ -2521,10 +2595,18 @@ async function viewFE(view){
       <ul style="margin:6px 0 0;padding-left:18px;line-height:1.9">
         <li>${emisorOk?'✓':'○'} Datos del emisor (RUC, timbrado, establecimiento)</li>
         <li>${cscOk?'✓':'○'} Código de Seguridad del Contribuyente (CSC) — lo entrega la SET</li>
-        <li>○ Certificado digital cualificado del emisor — necesario para <b>firmar</b> y <b>transmitir</b> a SIFEN</li>
+        <li>${cert.cargado?'✓':'○'} Certificado digital cualificado del emisor — necesario para <b>firmar</b> y <b>transmitir</b> a SIFEN${cert.cargado?` <span class="mut">(${esc(cert.titular)}, vence ${cert.vence})</span>`:""}${cert.error?` <span class="warn">${esc(cert.error)}</span>`:""}</li>
       </ul>
-      <p class="muted" style="font-size:12px;margin-top:8px">Con lo cargado ya se genera el DE (XML + CDC de 44 dígitos + QR y KuDE imprimible). Falta el certificado para la firma XAdES y el envío al web service.</p>
+      <p class="muted" style="font-size:12px;margin-top:8px">${cert.cargado
+        ? "Al transmitir, cada DE se firma con el certificado y se envía al web service de SIFEN del ambiente elegido."
+        : "Con lo cargado ya se genera el DE (XML + CDC de 44 dígitos + QR y KuDE imprimible). Para firmar y enviar a SIFEN, el administrador del servidor carga el certificado (.p12) en ARANDUKA_FE_CERT_P12 y su contraseña en ARANDUKA_FE_CERT_PASS; mientras tanto, la transmisión es simulada."}</p>
     </div>
+    ${pend.length?`<div class="panel" style="border-left:4px solid var(--warn,#d97706)"><h2><span>⚠ ${pend.length} documento${pend.length>1?"s":""} sin enviar a la SET</span>
+      <span class="tools"><button class="act" id="fe-reintentar">Reenviar pendientes</button></span></h2>
+      <p class="muted" style="margin:0 0 8px">La SET no respondió cuando se intentó enviarlos. Quedaron firmados y se reenvían solos cada 6 horas; antes de reenviar se le pregunta a la SET si ya los tenía, para no duplicarlos. La SET da 72 horas desde la firma.</p>` + tbl(
+      [{t:"Nº",k:"numero"},{t:"Total",num:1,f:r=>num(r.total)},{t:"Intentos",k:"intentos"},
+       {t:"Primer intento",k:"primer_intento"},{t:"Último error",f:r=>`<span class="muted" style="font-size:12px">${esc((r.error||"").slice(0,120))}</span>`}], pend) +
+      `<p id="fe-reint-res" class="muted"></p></div>`:""}
     <div class="panel"><h2>Datos del emisor</h2>
       <div class="fe-form">
         ${inp("fe_razon_social","Razón social")}
@@ -2540,6 +2622,25 @@ async function viewFE(view){
         ${inp("fe_csc","CSC","(Código de Seguridad del Contribuyente)")}
         ${inp("fe_id_csc","ID del CSC")}
       </div>
+      <h3 style="margin:16px 0 4px;font-size:14px">Datos para enviar a la SET</h3>
+      <p class="muted" style="font-size:12px;margin:0 0 8px">Los pide SIFEN en cada documento. Están en la constancia de RUC y en la autorización del timbrado.${faltanSet.length?` <span class="warn">Faltan: ${esc(faltanSet.join(", "))}.</span>`:""}</p>
+      <div class="fe-form">
+        <div class="fe-field"><label for="fe-fe_timbrado_inicio">Inicio de vigencia del timbrado</label>
+          <input id="fe-fe_timbrado_inicio" type="date" value="${par.fe_timbrado_inicio||''}"></div>
+        ${inp("fe_nombre_fantasia","Nombre de fantasía","(opcional)")}
+        ${inp("fe_direccion","Dirección")}
+        ${inp("fe_num_casa","N° de casa")}
+        ${sel("fe_departamento","Departamento",[["","— elegir —"],...DEPARTAMENTOS_SIFEN])}
+        ${inp("fe_distrito","Código de distrito")}
+        ${inp("fe_distrito_desc","Distrito")}
+        ${inp("fe_ciudad","Código de ciudad")}
+        ${inp("fe_ciudad_desc","Ciudad")}
+        ${inp("fe_telefono","Teléfono")}
+        ${inp("fe_email","Email")}
+        ${inp("fe_actividad_codigo","Código de actividad económica")}
+        ${inp("fe_actividad_desc","Actividad económica")}
+        ${sel("fe_tipo_transaccion","Tipo de operación",[["1","Venta de mercadería"],["2","Prestación de servicios"],["3","Mixto"]])}
+      </div>
       <div style="margin-top:12px;display:flex;align-items:center;gap:10px">
         <button class="act" id="fe-guardar" style="padding:7px 14px">Guardar datos del emisor</button>
         <span id="fe-guardado" class="ok"></span>
@@ -2549,13 +2650,52 @@ async function viewFE(view){
     [{t:"Nº",f:r=>r.establecimiento+"-"+r.punto+"-"+r.numero},{t:"Tipo",k:"tipo_de"},
      {t:"Fecha",k:"fecha_emision"},{t:"Estado",f:r=>`<span class="${r.estado==='APROBADO'?'ok':r.estado==='RECHAZADO'?'bad':'muted'}">${r.estado}</span>`},
      {t:"Total",num:1,f:r=>num(r.total)},{t:"CDC",f:r=>`<code style="font-size:11px">${r.cdc}</code>`},
-     {t:"",f:r=>`<a href="#" onclick="abrirConToken('/facturacion-electronica/${r.id}/kude');return false">KuDE</a> ·
-        <a href="#" onclick="abrirConToken('/facturacion-electronica/${r.id}/xml','application/xml');return false">XML</a>`}], des)
+     {t:"",f:r=>`<a href="#" data-tok="/facturacion-electronica/${r.id}/kude">KuDE</a> ·
+        <a href="#" data-tok="/facturacion-electronica/${r.id}/xml" data-tok-tipo="application/xml">XML</a>${
+        r.estado==='APROBADO'?` · <a href="#" data-cancelar="${r.id}">Cancelar</a>`:""}${
+        cert.cargado && ['FIRMADO','RECHAZADO'].includes(r.estado)?` · <a href="#" data-consultar="${r.id}" title="Preguntar a la SET si ya tiene este documento">Consultar en la SET</a>`:""}`}], des)
     : '<p class="muted">Sin documentos electrónicos. Se generan al facturar una venta o desde una integración.</p>') + "</div>";
+
+  const btnR = view.querySelector("#fe-reintentar");
+  if(btnR) btnR.onclick = async ()=>{
+    clrErr(); btnR.disabled = true; btnR.textContent = "Reenviando…";
+    try{
+      const r = await api("/facturacion-electronica/reintentar", {method:"POST"});
+      view.querySelector("#fe-reint-res").textContent = r.motivo ||
+        `Aprobados: ${r.aprobados} · rechazados: ${r.rechazados} · siguen pendientes: ${r.siguen_pendientes}`;
+      setTimeout(()=>viewFE(view), 1500);
+    }catch(err){ showErr(err); btnR.disabled = false; btnR.textContent = "Reenviar pendientes"; }
+  };
+  view.querySelectorAll("[data-consultar]").forEach(a=>a.onclick = async (e)=>{
+    e.preventDefault(); clrErr();
+    try{
+      const r = await api(`/facturacion-electronica/${a.dataset.consultar}/consultar`, {method:"POST"});
+      a.textContent = r.encontrado ? "✓ La SET lo tiene" : "La SET no lo tiene";
+      if(r.encontrado) setTimeout(()=>viewFE(view), 1200);
+    }catch(err){ showErr(err); }
+  });
+  view.querySelectorAll("[data-cancelar]").forEach(a=>a.onclick = async (e)=>{
+    e.preventDefault();
+    const motivo = prompt("Motivo de la cancelación (se envía a la SET, 5 a 500 caracteres):");
+    if(!motivo) return;
+    try{
+      await api(`/facturacion-electronica/${a.dataset.cancelar}/cancelar?motivo=${encodeURIComponent(motivo)}`, {method:"POST"});
+      viewFE(view);
+    }catch(err){ showErr(err); }
+  });
+  view.appendChild(miniForm("Inutilizar numeración", [
+    {k:"tipo_de",label:"Tipo",type:"select",options:[{v:"01",t:"Factura"},{v:"05",t:"Nota de crédito"},{v:"06",t:"Nota de débito"}]},
+    {k:"desde",label:"Desde el número",type:"number"},
+    {k:"hasta",label:"Hasta el número",type:"number"},
+    {k:"motivo",label:"Motivo"},
+  ], d=>api(`/facturacion-electronica/inutilizar?tipo_de=${d.tipo_de}&desde=${d.desde}&hasta=${d.hasta}&motivo=${encodeURIComponent(d.motivo||"")}`, {method:"POST"})));
 
   document.getElementById("fe-guardar").onclick = async ()=>{
     const claves = ["fe_razon_social","fe_ruc","fe_dv","fe_timbrado","fe_timbrado_vence",
-      "fe_establecimiento","fe_punto","fe_tipo_contribuyente","fe_ambiente","fe_csc","fe_id_csc"];
+      "fe_establecimiento","fe_punto","fe_tipo_contribuyente","fe_ambiente","fe_csc","fe_id_csc",
+      "fe_timbrado_inicio","fe_nombre_fantasia","fe_direccion","fe_num_casa","fe_departamento",
+      "fe_distrito","fe_distrito_desc","fe_ciudad","fe_ciudad_desc","fe_telefono","fe_email",
+      "fe_actividad_codigo","fe_actividad_desc","fe_tipo_transaccion"];
     try{
       for(const k of claves){
         const v = document.getElementById("fe-"+k).value.trim();
@@ -2598,16 +2738,16 @@ async function viewFiscal(view){
             Object.entries(flujo.salidas).map(([k,v])=>({c:k,v:-v})));
   view.innerHTML = `
     <div class="cta"><h2><span>Cierre e impuestos</span>
-      <span class="tools"><button class="gh" onclick="descargarXlsx('declaracion-iva')">⬇ Declaración IVA · Marangatú</button>
-        <button class="gh" onclick="descargarXlsx('libro-iva')">⬇ Libro IVA</button>
-        <button class="gh" onclick="descargarXlsx('flujo-caja')">⬇ Flujo de caja</button>
-        <button class="gh" onclick="descargarXlsx('cierre-mensual')">⬇ Cierre mensual</button></span></h2></div>
+      <span class="tools"><button class="gh" data-xlsx="declaracion-iva">⬇ Declaración IVA · Marangatú</button>
+        <button class="gh" data-xlsx="libro-iva">⬇ Libro IVA</button>
+        <button class="gh" data-xlsx="flujo-caja">⬇ Flujo de caja</button>
+        <button class="gh" data-xlsx="cierre-mensual">⬇ Cierre mensual</button></span></h2></div>
     ${decl&&decl.formulario_120?(()=>{const f=decl.formulario_120;const val=decl.validacion||{ok:true,errores:[]};return `
     <div class="panel"><h2><span>Declaración de IVA para Marangatú · ${periodo}</span>
       <span class="tools">
-        <button class="gh" onclick="descargarUrl('/marangatu/${periodo}/paquete.zip','marangatu_${periodo}.zip')">⬇ Paquete SET (ZIP)</button>
-        <button class="gh" onclick="descargarUrl('/marangatu/${periodo}/archivo/ventas','ventas_${periodo}.txt')">Ventas .txt</button>
-        <button class="gh" onclick="descargarUrl('/marangatu/${periodo}/archivo/compras','compras_${periodo}.txt')">Compras .txt</button>
+        <button class="gh" data-dl="/marangatu/${periodo}/paquete.zip" data-dl-nombre="marangatu_${periodo}.zip">⬇ Paquete SET (ZIP)</button>
+        <button class="gh" data-dl="/marangatu/${periodo}/archivo/ventas" data-dl-nombre="ventas_${periodo}.txt">Ventas .txt</button>
+        <button class="gh" data-dl="/marangatu/${periodo}/archivo/compras" data-dl-nombre="compras_${periodo}.txt">Compras .txt</button>
       </span></h2>
       <p class="muted">${decl.empresa.razon_social} · RUC ${decl.empresa.ruc} · ${decl.comprobantes.ventas} ventas · ${decl.comprobantes.compras} compras</p>
       <p>${val.ok?'<span class="badge ok">✓ Sin observaciones — listo para presentar</span>':
@@ -2789,6 +2929,7 @@ async function renderIRE(anio, over){
         {c:"RENTA NETA IMPONIBLE", v:g(r.renta_neta_imponible)},
       ];
   el.innerHTML = `<h2><span>IRE anual — formulario ${r.formulario} · ${anio}</span></h2>
+    ${(r.avisos||[]).map(a=>`<div class="err" style="display:block;margin:6px 0">⚠ ${escH(a)}</div>`).join("")}
     <p class="muted">${r.contribuyente}${r.ruc?" · RUC "+r.ruc:""} — <span class="badge">${tag}</span>
       ${r.supera_umbral_simple && simple?`<span class="badge bad">supera el tope de IRE SIMPLE (${g(r.umbral_simple)})</span>`:""}</p>
     <p class="muted" style="font-size:12px">Estimación. ${simple?"El IRE SIMPLE toma la renta neta menor entre (ingresos − gastos) y el 30% de los ingresos.":"Los ajustes fiscales (gastos no deducibles, ingresos no gravados) los definís vos."}</p>
@@ -2824,6 +2965,7 @@ async function renderIRP(anio, over){
   catch(e){ el.innerHTML = `<h2>IRP anual</h2><p class="bad">${e.message||e}</p>`; return; }
   const g = n => "Gs " + Number(n||0).toLocaleString("es-PY",{maximumFractionDigits:0});
   el.innerHTML = `<h2><span>IRP anual — formulario 515 · ${anio}</span></h2>
+    ${(r.avisos||[]).map(a=>`<div class="err" style="display:block;margin:6px 0">⚠ ${escH(a)}</div>`).join("")}
     <p class="muted">${r.contribuyente}${r.ruc?" · RUC "+r.ruc:""} —
       ${r.es_contribuyente?'<span class="badge ok">contribuyente de IRP</span>':
         `<span class="badge mut">ingresos por debajo del umbral (${g(r.umbral)})</span>`}</p>
@@ -2906,31 +3048,101 @@ async function renderDDJJ(anio){
 
 /* ---------------- Analítica y activos ---------------- */
 async function viewAnalitica(view){
-  const [rc, lib] = await Promise.all([api("/centros/resultado"+qsPer()), api("/activos"+qsPer("a_fecha="+(PER.hasta||"")))]);
+  // año del período elegido arriba; el comparativo acumula hasta el mes de "hasta"
+  const anio = +(PER.anio || (PER.hasta||A.todayISO()).slice(0,4));
+  const hastaMes = PER.hasta && +PER.hasta.slice(0,4)===anio ? +PER.hasta.slice(5,7) : 12;
+  const [rc, lib, cp, rm, centrosTodos] = await Promise.all([
+    api("/centros/resultado"+qsPer()), api("/activos"+qsPer("a_fecha="+(PER.hasta||""))),
+    api(`/centros/comparativo?anio=${anio}&hasta_mes=${hastaMes}`),
+    api(`/centros/mensual?anio=${anio}`), api("/centros?todos=true")]);
+  const centros = centrosTodos.filter(c=>c.activo);
+  const MESES = ["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"];
+  const pct = v=>v===null||v===undefined?'<span class="muted">—</span>':(v>0?"+":"")+v.toFixed(1)+"%";
+  const conPpto = cp.centros.some(c=>c.tiene_presupuesto);
+  const METODO = {LINEAL:"Lineal", SUMA_DIGITOS:"Suma de dígitos", SALDO_DECRECIENTE:"Saldo decreciente"};
   view.innerHTML = `
     <div class="panel"><h2><span>Resultado por centro de costo (${rc.desde} a ${rc.hasta})</span>
-      <span class="tools"><button class="act" onclick="descargarXlsx('resultado-centros')">⬇ Excel</button></span></h2>` + tbl(
+      <span class="tools"><button class="act" data-xlsx="resultado-centros">⬇ Excel</button></span></h2>` + tbl(
       [{t:"Centro",k:"centro"},{t:"Nombre",k:"nombre"},
        {t:"Ingresos",num:1,f:r=>num(r.ingresos)},{t:"Gastos",num:1,f:r=>num(r.gastos)},
        {t:"Resultado",num:1,f:r=>`<span class="${r.resultado>=0?'ok':'bad'}">${num(r.resultado)}</span>`}],
       rc.centros) + `<p class="num">Total resultado: <b>${fmt(rc.total.resultado)}</b></p></div>
+    <div class="panel"><h2><span>Real vs. presupuesto ${anio} (enero a ${MESES[hastaMes-1].toLowerCase()})</span>
+      <span class="tools"><button class="act" data-xlsx="comparativo-centros">⬇ Excel · Comparativo y mensual</button></span></h2>
+      ${conPpto?"":'<p class="muted">Todavía no hay presupuesto cargado para este año. Cargalo abajo, en «Presupuesto por centro».</p>'}` + tbl(
+      [{t:"Centro",f:r=>escH(r.centro)+(r.alerta?' <span class="badge bad" title="El gasto real superó lo presupuestado">se pasó</span>':'')},
+       {t:"Nombre",k:"nombre"},
+       {t:"Ingresos",num:1,f:r=>num(r.ingresos.real)},{t:"Ppto.",num:1,f:r=>num(r.ingresos.presupuesto)},
+       {t:"Desvío",num:1,f:r=>`<span class="${r.ingresos.desvio>=0?'ok':'bad'}">${pct(r.ingresos.desvio_pct)}</span>`},
+       {t:"Gastos",num:1,f:r=>num(r.gastos.real)},{t:"Ppto.",num:1,f:r=>num(r.gastos.presupuesto)},
+       {t:"Desvío",num:1,f:r=>`<span class="${r.gastos.desvio<=0?'ok':'bad'}">${pct(r.gastos.desvio_pct)}</span>`},
+       {t:"Resultado",num:1,f:r=>`<span class="${r.resultado.real>=0?'ok':'bad'}">${num(r.resultado.real)}</span>`},
+       {t:"Ppto.",num:1,f:r=>num(r.resultado.presupuesto)}],
+      cp.centros) + `</div>
+    <div class="panel"><h2><span>Resultado mensual por centro · ${anio}</span></h2><div style="overflow-x:auto">` + tbl(
+      [{t:"Centro",k:"centro"}].concat(MESES.map((m,i)=>({t:m,num:1,f:r=>num(r.meses[i])})),
+        [{t:"Total",num:1,f:r=>`<b class="${r.total>=0?'ok':'bad'}">${num(r.total)}</b>`}]),
+      rm.centros) + `</div></div>
     <div class="panel"><h2><span>Activos fijos · valor neto ${fmt(lib.total_neto)}</span>
-      <span class="tools"><button class="act" onclick="descargarXlsx('libro-activos')">⬇ Excel · Libro de bienes de uso</button></span></h2>` + tbl(
+      <span class="tools"><button class="act" data-xlsx="libro-activos">⬇ Excel · Libro de bienes de uso</button></span></h2>` + tbl(
       [{t:"ID",k:"id"},{t:"Nombre",k:"nombre"},{t:"Categoría",k:"categoria"},{t:"Alta",k:"fecha_alta"},
+       {t:"Método",f:r=>METODO[r.metodo]||escH(r.metodo||"")},
        {t:"Estado",k:"estado"},{t:"Origen",num:1,f:r=>num(r.valor_origen)},
        {t:"Dep. acum.",num:1,f:r=>num(r.depreciacion_acumulada)},{t:"Neto",num:1,f:r=>num(r.valor_neto)}],
-      lib.activos) + `</div>`;
+      lib.activos) + `</div>
+    <div class="panel"><h2><span>Centros de costo (${centrosTodos.length})</span></h2>
+      ${centrosTodos.length?tbl([{t:"Código",k:"codigo"},{t:"Nombre",k:"nombre"},
+        {t:"Estado",f:c=>c.activo?'<span class="ok">activo</span>':'<span class="muted">inactivo</span>'},
+        {t:"",f:c=>`<button class="gh" data-cc-act="${escH(c.codigo)}" data-v="${c.activo?0:1}">${c.activo?'desactivar':'activar'}</button>`}],
+        centrosTodos):'<p class="muted">Creá un centro (sucursal, área, obra, proyecto…) para repartir ingresos y gastos. Después elegilo al cargar cada factura.</p>'}</div>`;
 
-  const centros = await api("/centros");
+  view.querySelectorAll("[data-cc-act]").forEach(b=>b.onclick = async ()=>{
+    clrErr();
+    try{ await api(`/centros/${encodeURIComponent(b.dataset.ccAct)}/activo?activo=${b.dataset.v==="1"}`, {method:"POST"}); route(); }
+    catch(e){ showErr(e); }
+  });
+
+  const optsCentro = centros.map(c=>({v:escH(c.codigo),t:escH(c.codigo+" · "+c.nombre)}));
   view.appendChild(miniForm("Nuevo centro de costo", [
     {k:"codigo",label:"Código"}, {k:"nombre",label:"Nombre"},
   ], d=>apiJson("/centros", d)));
+  if(centros.length) view.appendChild(miniForm("Presupuesto por centro (anual, se reparte en 12 meses)", [
+    {k:"centro",label:"Centro",type:"select",options:optsCentro},
+    {k:"anio",label:"Año",type:"number",value:anio},
+    {k:"ingresos",label:"Ingresos del año",type:"number",value:0},
+    {k:"gastos",label:"Gastos del año",type:"number",value:0},
+  ], d=>apiJson("/centros/presupuesto", d, "PUT")));
   view.appendChild(miniForm("Alta de activo fijo", [
     {k:"nombre",label:"Nombre"}, {k:"fecha_alta",label:"Fecha de alta",type:"date"},
     {k:"valor_alta",label:"Valor",type:"number"}, {k:"vida_util_meses",label:"Vida útil (meses)",type:"number"},
+    {k:"metodo",label:"Método",type:"select",options:Object.entries(METODO).map(([v,t])=>({v,t}))},
     {k:"cuenta_activo",label:"Cuenta activo",value:"2170"},
-    {k:"centro_costo",label:"Centro de costo",type:"select",options:[{v:"",t:"—"}].concat(centros.map(c=>({v:c.codigo,t:c.nombre})))},
+    {k:"centro_costo",label:"Centro de costo",type:"select",options:[{v:"",t:"—"}].concat(optsCentro)},
   ], d=>apiJson("/activos", d)));
+
+  // comparar métodos antes de dar de alta: proyección año por año
+  const cmp = el(`<div class="panel"><div class="row"><button class="gh" data-t>+ Comparar métodos de depreciación</button></div>
+    <div style="display:none" id="cmp-box"><h3>Comparar métodos de depreciación</h3>
+      <div class="row"><label>Valor <input id="cmp-v" type="number" step="any" value="10000000"></label>
+        <label>Vida útil (años) <input id="cmp-n" type="number" value="5" min="2" style="width:70px"></label>
+        <label>Valor residual <input id="cmp-r" type="number" step="any" value="0"></label>
+        <button class="act" id="cmp-go" type="button">Ver cuadro</button></div>
+      <div id="cmp-res"></div>
+      <p class="muted" style="margin:6px 0 0">Para el IRE se toma la depreciación lineal según la vida útil fiscal: con un método acelerado, la diferencia aparece en la conciliación fiscal de activos. A confirmar con el contador si la DNIT admite el acelerado.</p></div></div>`);
+  cmp.querySelector("[data-t]").onclick = ()=>{ const b=cmp.querySelector("#cmp-box"); b.style.display = b.style.display==="none"?"block":"none"; };
+  cmp.querySelector("#cmp-go").onclick = async ()=>{
+    clrErr();
+    const v = cmp.querySelector("#cmp-v").value, n = +cmp.querySelector("#cmp-n").value, r = cmp.querySelector("#cmp-r").value||0;
+    try{
+      const qs = m=>`/activos/cuadro?valor_alta=${encodeURIComponent(v)}&vida_util_meses=${n*12}&valor_residual=${encodeURIComponent(r)}&metodo=${m}`;
+      const [li, sd, ds] = await Promise.all([api(qs("LINEAL")), api(qs("SUMA_DIGITOS")), api(qs("SALDO_DECRECIENTE"))]);
+      cmp.querySelector("#cmp-res").innerHTML = tbl([{t:"Año",k:"anio"},
+        {t:"Lineal",num:1,f:x=>num(x.depreciacion)},
+        {t:"Suma de dígitos",num:1,f:(x,i)=>num(sd[x.anio-1].depreciacion)},
+        {t:"Saldo decreciente",num:1,f:(x,i)=>num(ds[x.anio-1].depreciacion)}], li);
+    }catch(e){ showErr(e); }
+  };
+  view.appendChild(cmp);
   view.appendChild(miniForm("Depreciar período", [
     {k:"anio",label:"Año",type:"number",value:new Date().getFullYear()},
     {k:"mes",label:"Mes",type:"number",value:new Date().getMonth()+1},
@@ -3364,7 +3576,7 @@ async function chequearVersion(){
       if(!el){
         el = document.createElement("div"); el.id = "upd";
         el.innerHTML = `<span>🔄 Hay una versión nueva del sistema (${v.version}).</span>
-          <button onclick="location.reload(true)">Actualizar ahora</button>`;
+          <button data-fn="recargar">Actualizar ahora</button>`;
         document.body.appendChild(el);
       }
       el.classList.add("show");

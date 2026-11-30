@@ -104,6 +104,26 @@ desplegar — no hay configuración en caliente para esto todavía.
 **Reiniciar el servicio en Render también borra los contadores** (viven en
 memoria): es una salida de emergencia válida si hace falta desbloquear ya.
 
+**Qué IP se usa:** `CF-Connecting-IP` si llega (Cloudflare delante de Render),
+si no la de `ARANDUKA_PROXY_SALTOS` (n-ésima de `X-Forwarded-For` desde la
+derecha), y si no la primera de `X-Forwarded-For` (falsificable). Para ver
+qué llega de verdad en producción: abrir `/estudio/diagnostico-ip` como ADMIN.
+Si `ip_usada` sale igual para todos los usuarios, los límites se comparten:
+ajustar `ARANDUKA_PROXY_SALTOS` en Render.
+
+## "Atención: … no corre desde hace N horas" (cartel del ADMIN)
+
+El backup diario (`backup.yml`, que además restaura la copia en una base de
+prueba y revisa que traiga datos) y los recordatorios (`avisos.yml`) avisan a
+la app al terminar bien (`POST /cron/latido/<trabajo>`). Si pasan más de 36 h
+sin aviso, el ADMIN ve el cartel y sale un correo por día a los destinatarios
+de los recordatorios. Revisar la pestaña **Actions** del repo: una corrida en
+rojo (ver el paso que falló) o directamente sin corridas (Actions frenado por
+facturación o cuenta, como el 29-30/09/2026). Requiere el secret
+`ARANDUKA_CRON_TOKEN` en el repo (el mismo valor que en Render).
+`GET /salud` (sin login) responde 503 si la base no contesta; Render sigue
+usando `/version` a propósito para no despertar a Neon cada pocos segundos.
+
 ## Se rompió el balance / la auditoría no cierra
 
 1. `GET /reportes/balance-comprobacion` (o `reportes.balance_comprobacion`
@@ -143,10 +163,30 @@ artefactos de GitHub Actions de 90 días). Resumen:
 | `RENDER_DEPLOY_HOOK` | Secret del repo de GitHub | Render → Settings → Deploy Hook → regenerar → actualizar el secret en GitHub (Settings → Secrets → Actions) |
 | `DATABASE_URL` (Neon) | Env var de Render + secret del repo (para `backup.yml`) | Panel de Neon → reset password → actualizar en **los dos** lugares (si se actualiza uno y no el otro, el backup diario empieza a fallar en silencio — revisar `gh run list -w "Copia de seguridad de la base"` después) |
 | `ARANDUKA_CRON_TOKEN` | Env var de Render + secret/var del repo | Regenerar un token random, actualizar en Render y en el workflow que llama `/cron/avisos` |
+| `ARANDUKA_FE_CERT_P12` + `ARANDUKA_FE_CERT_PASS` (certificado de firma de la factura electrónica) | Env vars del servicio (el .p12 en base64) | Al renovar el certificado: `base64 -w0 nuevo.p12` → pegar en `ARANDUKA_FE_CERT_P12`, actualizar la contraseña, redeploy. La pantalla Factura electrónica muestra titular y vencimiento. Sin estas variables la transmisión vuelve a ser simulada. |
 
 Ninguna contraseña de usuario del sistema (login del estudio) vive en un
 secret — esas están hasheadas (PBKDF2) en la base, se resetean con
 `seguridad.cambiar_clave` / `PUT /usuarios/{id}/clave`.
+
+## Facturas electrónicas "sin enviar a la SET"
+
+**Qué es:** al facturar, la SET no respondió (sin red, timeout, SIFEN caído). La
+venta se grabó igual y el DE quedó FIRMADO y marcado pendiente, con su firma.
+
+**Qué pasa solo:** `.github/workflows/sifen.yml` llama cada 6 h a `POST /cron/sifen`,
+que reintenta los pendientes de todas las empresas. Antes de reenviar uno se
+consulta su CDC en la SET (`siConsDE`): si el primer envío había llegado, se lo
+marca APROBADO sin reenviarlo (reenviarlo daría "CDC duplicado").
+
+**A mano:** pantalla Factura electrónica → «Reenviar pendientes», o «Consultar en
+la SET» en un DE firmado o rechazado.
+
+**Ojo:** la SET da 72 h desde la firma para transmitir. Si un DE sigue pendiente
+más de eso, revisar la conexión con SIFEN (certificado vencido, ambiente
+test/producción equivocado) y, si la SET lo rechaza por extemporáneo, inutilizar
+ese número. Sin certificado cargado no se reintenta nada (el modo simulado los
+"aprobaría" sin que la SET los tenga).
 
 ## Decisiones pendientes del dueño del sistema
 

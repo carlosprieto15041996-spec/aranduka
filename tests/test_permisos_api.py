@@ -7,24 +7,20 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-_PG = os.environ.get("ARANDUKA_TEST_PG") == "1" and os.environ.get("DATABASE_URL")
-pytestmark = pytest.mark.skipif(bool(_PG), reason="usa una base SQLite temporal dedicada")
+# usa el fixture `control` de conftest.py: SQLite temporal, o PostgreSQL real en
+# el leg de CI con ARANDUKA_TEST_PG=1 (antes estos tests se salteaban ahí)
 
 
 @pytest.fixture
-def cliente(tmp_path, monkeypatch):
+def cliente(control, monkeypatch):
     monkeypatch.setenv("ARANDUKA_SEGURIDAD_ACTIVA", "1")
-    monkeypatch.setenv("CONTABILIDAD_DB", str(tmp_path / "perm.db"))
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    from contabilidad import conectar, inicializar, seguridad, ratelimit
-    from contabilidad import db as _db
-    _db._INICIALIZADAS.clear()
+    from contabilidad import seguridad, ratelimit
     ratelimit.reiniciar()   # los contadores por IP son globales al proceso: no arrastrar entre tests
-    c = conectar(); inicializar(c)
+    c = control
     seguridad.crear_primer_admin(c, "admin", "Jefa", "clave-larga-123")
     seguridad.crear_usuario(c, "cont", "C", "clave-larga-123", rol="CONTADOR", actor="admin")
     seguridad.crear_usuario(c, "teso", "T", "clave-larga-123", rol="TESORERO", actor="admin")
-    c.commit(); c.close()
+    c.commit()
     from fastapi.testclient import TestClient
     from api import main
     with TestClient(main.app) as cli:
@@ -89,3 +85,14 @@ def test_perm_rechaza_permiso_inexistente():
     from api.main import Perm
     with pytest.raises(RuntimeError):
         Perm("permiso.que.no.existe")
+
+
+def test_csc_no_es_publico(cliente):
+    """Regresión: el CSC (con el que la SET valida el QR de las facturas
+    electrónicas) salía en /config/publico, que responde sin login."""
+    assert cliente.put("/parametros/fe_csc?valor=ABCD1234EFGH5678",
+                       headers=cliente.h("admin")).status_code == 200
+    assert "fe_csc" not in cliente.get("/config/publico").json()
+    # quien puede editarlo lo ve (pantalla de factura electrónica); el resto no
+    assert cliente.get("/parametros", headers=cliente.h("cont")).json()["fe_csc"] == "ABCD1234EFGH5678"
+    assert "fe_csc" not in cliente.get("/parametros", headers=cliente.h("teso")).json()

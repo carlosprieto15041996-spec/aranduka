@@ -54,7 +54,8 @@ Basado en `sistema contable.docx`. Se distingue entre **imprescindibles** (M —
 
 ## 11. Activos fijos y contabilidad analítica  ✅
 - Centros de costo por línea de asiento; resultado por centro; movimientos sin centro → "SIN ASIGNAR".
-- Bienes de uso: alta, depreciación lineal mensual automática (`depreciar_periodo`), baja con resultado, libro de activos.
+- Bienes de uso: alta, depreciación mensual automática (`depreciar_periodo`) lineal, suma de dígitos o doble saldo decreciente (`metodo`), proyección por método (`cuadro_depreciacion`), baja con resultado, libro de activos. Para el IRE se toma lineal: la diferencia sale en `reconciliacion_fiscal` (DUDOSO: confirmar con contador si la DNIT admite acelerada).
+- Centros de costo: imputación desde la factura (las NC/ND heredan el de su factura), presupuesto mensual o anual por centro, comparativo real vs. presupuesto (`centros.comparativo`) y resultado mes a mes (`centros.resultado_mensual`), exportables a Excel.
 - Pendiente: métodos acelerados (suma de dígitos), revalúo técnico, componentes, activos intangibles/amortización.
 
 ## 7. Informes y cuadros de mando
@@ -69,7 +70,7 @@ Basado en `sistema contable.docx`. Se distingue entre **imprescindibles** (M —
 ## 8. Integraciones y APIs
 - **M** API REST propia. ✅ (FastAPI, cobertura de todos los módulos)
 - **C** Conectores con bancos, CRM, e-commerce, TPV. ✅ base — bandeja de eventos idempotente + webhook con API key; handler de `venta` (cliente + factura + inventario + cobro + DE) y `pago`. Conectores concretos (Shopify, WooCommerce, TPV X) = adaptadores a construir sobre esta base.
-- **C** Facturación electrónica y modelos fiscales locales. ✅ base — SIFEN: CDC de 44 dígitos + XML + transmisor simulado; notas de crédito/débito (05/06) enlazadas; **documentación para Marangatú** (libro ventas/compras + formulario 120, exportable a Excel). **Pendiente para producción**: firma digital XAdES con certificado del emisor, envío al web service de la SET, eventos (cancelación/inutilización/nominación), KuDE con QR, formato oficial exacto del registro de comprobantes.
+- **C** Facturación electrónica y modelos fiscales locales. ✅ base — SIFEN: CDC de 44 dígitos + XML + transmisor simulado; notas de crédito/débito (05/06) enlazadas; **documentación para Marangatú** (libro ventas/compras + formulario 120, exportable a Excel). Firma del DE con el certificado del emisor, QR definitivo en el KuDE y envío al web service `siRecepDE` (TLS mutuo) ✅. XML según el esquema v150 (factura y NC/ND con factura asociada) ✅. Eventos de cancelación e inutilización enviados a la SET (`siRecepEvento`) ✅. **Pendiente para producción**: prueba contra el ambiente de test de la SET con un certificado real, autofactura y nota de remisión, evento de nominación, formato oficial exacto del registro de comprobantes.
 
 ## 9. Seguridad y auditoría
 - **S** Control de acceso por roles (segregación de funciones: quien registra no autoriza pagos). ✅ (roles ADMIN/CONTADOR/TESORERO/RRHH/AUDITOR; guardia de permisos en la API, opt-in `seguridad_activa`; sesiones con token; contraseñas PBKDF2)

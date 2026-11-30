@@ -62,6 +62,10 @@ def registrar(con: sqlite3.Connection, clase: str, tipo: str, tercero_id: int,
         date.fromisoformat(fecha)
     except ValueError as e:
         raise ErrorNota(f"Fecha inválida: {fecha}") from e
+    try:
+        asientos.verificar_iva_abierto(con, fecha, "cargar")
+    except asientos.ErrorAsiento as e:
+        raise ErrorNota(str(e)) from e
 
     t = _tercero(con, tercero_id, tipo)
     dec = config.get_int(con, "moneda_decimales", 2)
@@ -84,6 +88,9 @@ def registrar(con: sqlite3.Connection, clase: str, tipo: str, tercero_id: int,
             raise ErrorNota("Una NC no puede superar el total de la factura")
         cuenta = cuenta or fac["cuenta"]
     cuenta = cuenta or ("7000" if tipo == "VENTA" else "6000")
+    # la nota corrige a su factura: hereda el centro de costo para que el
+    # informe por centro muestre la venta/compra neta de la corrección
+    centro = fac["centro_costo"] if fac is not None and cuenta == fac["cuenta"] else None
 
     base = round(tot["gravado_10"] + tot["gravado_5"] + tot["exento"] + tot["exportacion"], dec)
     iva = round(tot["iva_10"] + tot["iva_5"], dec)
@@ -91,7 +98,7 @@ def registrar(con: sqlite3.Connection, clase: str, tipo: str, tercero_id: int,
     concepto = f"{'Nota de crédito' if clase=='NC' else 'Nota de débito'} {tipo.lower()} {numero} - {t['nombre']}"
 
     # cuenta de contrapartida del tercero
-    cta_tercero = CUENTA_CLIENTE if tipo == "VENTA" else CUENTA_PROVEEDOR
+    cta_tercero = t["cuenta"] or (CUENTA_CLIENTE if tipo == "VENTA" else CUENTA_PROVEEDOR)
     cta_iva = CUENTA_IVA_DEBITO if tipo == "VENTA" else CUENTA_IVA_CREDITO
 
     lineas: list[Linea] = []
@@ -99,23 +106,23 @@ def registrar(con: sqlite3.Connection, clase: str, tipo: str, tercero_id: int,
         # NC: (D) 7000 base + (D) 4750 iva  / (H) 4300 total   -> reduce crédito
         # ND: (D) 4300 total / (H) 7000 base + (H) 4750 iva     -> aumenta crédito
         if clase == "NC":
-            lineas.append(Linea(cuenta, debe=base))
+            lineas.append(Linea(cuenta, debe=base, centro=centro))
             if iva:
                 lineas.append(Linea(cta_iva, debe=iva))
             lineas.append(Linea(cta_tercero, haber=tot["total"], detalle=t["nombre"]))
         else:
             lineas.append(Linea(cta_tercero, debe=tot["total"], detalle=t["nombre"]))
-            lineas.append(Linea(cuenta, haber=base))
+            lineas.append(Linea(cuenta, haber=base, centro=centro))
             if iva:
                 lineas.append(Linea(cta_iva, haber=iva))
     else:  # COMPRA
         if clase == "NC":
             lineas.append(Linea(cta_tercero, debe=tot["total"], detalle=t["nombre"]))
-            lineas.append(Linea(cuenta, haber=base))
+            lineas.append(Linea(cuenta, haber=base, centro=centro))
             if iva:
                 lineas.append(Linea(cta_iva, haber=iva))
         else:
-            lineas.append(Linea(cuenta, debe=base))
+            lineas.append(Linea(cuenta, debe=base, centro=centro))
             if iva:
                 lineas.append(Linea(cta_iva, debe=iva))
             lineas.append(Linea(cta_tercero, haber=tot["total"], detalle=t["nombre"]))
@@ -192,11 +199,18 @@ def _registrar_cuerpo(con, aid, clase, tipo, tercero_id, numero, timbrado, fecha
     if emitir_de and tipo == "VENTA" and fac and fac["de_id"]:
         de_items = [{"descripcion": it.descripcion, "cantidad": it.cantidad,
                      "precio_unitario": it.precio_unitario, "iva": it.iva_tasa} for it in items]
+        cdc_fac = con.execute("SELECT cdc FROM documento_electronico WHERE id = ?",
+                              (fac["de_id"],)).fetchone()
         de_id = fe.emitir(con, items=de_items, tipo_de=TIPO_DE[clase], fecha_emision=fecha,
                           ruc_receptor=t["nif"], nombre_receptor=t["nombre"],
-                          cartera_documento_id=doc_id, usuario=usuario, commit=False)
-        fe.transmitir(con, de_id, usuario=usuario, commit=False)
+                          cartera_documento_id=doc_id, motivo=motivo,
+                          cdc_asociado=cdc_fac["cdc"] if cdc_fac else None,
+                          usuario=usuario, commit=False)
         con.execute("UPDATE nota SET de_id = ? WHERE id = ?", (de_id, nota_id))
+        try:
+            fe.transmitir(con, de_id, usuario=usuario, commit=False)
+        except fe.DEPendiente:
+            pass        # la SET no respondió: la nota sigue y el DE queda pendiente
 
     auditar(con, "registrar", "nota", nota_id, f"{clase} {tipo} {numero} {tot['total']}", usuario)
     return nota_id
@@ -238,6 +252,11 @@ def anular(con: sqlite3.Connection, nota_id: int, fecha: str | None = None,
         raise ErrorNota(f"Nota {nota_id} no existe")
     if n["estado"] == "ANULADA":
         raise ErrorNota("La nota ya está anulada")
+    try:
+        asientos.verificar_ejercicio_abierto(con, n["fecha"], "anular")
+        asientos.verificar_iva_abierto(con, n["fecha"], "anular")
+    except asientos.ErrorAsiento as e:
+        raise ErrorNota(str(e)) from e
     try:
         if n["asiento_id"]:
             asientos.anular(con, n["asiento_id"], fecha, usuario=usuario, commit=False)

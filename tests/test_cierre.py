@@ -141,3 +141,63 @@ def test_reabrir_bloquea_si_el_siguiente_ya_esta_regularizado(con):
         cierre.reabrir_ejercicio(con, 2026)
     cierre.reabrir_ejercicio(con, 2026, forzar=True)   # override explícito, sí funciona
     assert not cierre.estado_cierre(con, 2026)["cerrado"]
+
+
+def test_ire_y_estado_cierre_no_dan_cero_despues_de_regularizar(con):
+    """Regresión: tras `regularizar`, ingresos y gastos quedan saldados y el IRE,
+    el IRP y el estado del cierre leían 0. Tienen que ver la actividad del año."""
+    from contabilidad import liquidaciones as L
+    _operacion_base(con)
+    ire_antes = L.liquidacion_ire(con, 2026)
+    irp_antes = L.liquidacion_irp_contribuyente(con, 2026)
+    cierre.regularizar(con, 2026)
+    ire = L.liquidacion_ire(con, 2026)
+    assert ire["impuesto_liquidado"] == ire_antes["impuesto_liquidado"] > 0
+    assert L.liquidacion_irp_contribuyente(con, 2026)["ingresos"] == irp_antes["ingresos"]
+    est = cierre.estado_cierre(con, 2026)
+    assert est["regularizado"] and est["resultado"] == 3_000_000
+    er = reportes.estado_resultados(con, "2026-01-01", "2026-12-31", sin_regularizacion=True)
+    assert er["total_ingresos"] == 10_000_000
+    # el balance sigue cuadrando y no cuenta el resultado dos veces
+    bg = reportes.balance_general(con, "2026-12-31")
+    assert bg["cuadra"] and bg["resultado_ejercicio"] == 0
+
+
+def test_ejercicio_cerrado_no_se_modifica(con):
+    """Regresión: con 2026 cerrado se podía eliminar, reimputar o anular (con
+    fecha de 2027) una factura de 2026, y los saldos del año cerrado cambiaban."""
+    from contabilidad.facturas import ErrorFactura
+    cli = terceros.crear(con, "CLIENTE", "Cliente A", nif="80012345-6")
+    f1 = facturas.registrar(con, "VENTA", cli, "V1", "2026-02-10",
+                            [Item("Merc", 11_000_000, 1, 0.10)], condicion="CREDITO")
+    f2 = facturas.registrar(con, "VENTA", cli, "V2", "2026-02-11",
+                            [Item("Merc", 2_200_000, 1, 0.10)], condicion="CREDITO")
+    cierre.regularizar(con, 2026)
+    cierre.cerrar_ejercicio(con, 2026, forzar=True)
+    antes = reportes.balance_comprobacion(con, None, "2026-12-31")["filas"]
+    for intento in (lambda: facturas.reimputar(con, f1, "7050"),
+                    lambda: facturas.eliminar(con, f2),
+                    lambda: facturas.anular(con, f1, fecha="2027-01-15")):
+        with pytest.raises(ErrorFactura, match="cerrado"):
+            intento()
+    aid = con.execute("SELECT asiento_id FROM factura WHERE id = ?", (f1,)).fetchone()[0]
+    with pytest.raises(asientos.ErrorAsiento, match="cerrado"):
+        asientos.anular(con, aid, fecha="2027-01-15")
+    assert reportes.balance_comprobacion(con, None, "2026-12-31")["filas"] == antes
+
+
+def test_iva_confirmado_no_se_modifica_hasta_reabrir(con):
+    from contabilidad import marangatu
+    from contabilidad.facturas import ErrorFactura
+    cli = terceros.crear(con, "CLIENTE", "Cliente A", nif="80012345-6")
+    f1 = facturas.registrar(con, "VENTA", cli, "V1", "2026-02-10",
+                            [Item("Merc", 11_000_000, 1, 0.10)], condicion="CREDITO")
+    marangatu.confirmar_declaracion(con, "2026-02")
+    with pytest.raises(ErrorFactura, match="confirmado"):
+        facturas.anular(con, f1)
+    with pytest.raises(ErrorFactura, match="confirmado"):
+        facturas.registrar(con, "VENTA", cli, "V2", "2026-02-20",
+                           [Item("Merc", 1_100_000, 1, 0.10)], condicion="CREDITO")
+    facturas.reimputar(con, f1, "7050")      # cambiar la cuenta no toca el IVA: se permite
+    marangatu.reabrir_periodo(con, "2026-02")
+    facturas.anular(con, f1)                 # reabierto: ahora sí
