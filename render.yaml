@@ -34,4 +34,10 @@ services:
       - key: ARANDUKA_OCR_WORKSPACE
         sync: false            # opcional: workspace-id si la key de Anthropic es de federación de identidades
       - key: ARANDUKA_GEMINI_API_KEY
-        sync: false            # API key de Google Gemini para leer facturas por foto
+        sync: false            # API key de Google Gemini para leer facturas por foto (varias, separadas por coma)
+      - key: ARANDUKA_GROQ_API_KEY
+        sync: false            # opcional, gratis (console.groq.com): suma cupo y segunda opinión al OCR
+      - key: ARANDUKA_OPENROUTER_API_KEY
+        sync: false            # opcional, gratis (openrouter.ai, modelos ":free"): suma cupo al OCR
+      - key: ARANDUKA_MISTRAL_API_KEY
+        sync: false            # opcional, plan gratis de Mistral: suma cupo al OCR

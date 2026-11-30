@@ -163,7 +163,15 @@ configuración:
 1. **Gemini** (`gemini-flash-lite-latest`, escala a `gemini-flash-latest` si
    la confianza es baja) — primario, gratis dentro de la cuota del proyecto
    Google Cloud del estudio.
-2. **Anthropic** (modelo de visión) — respaldo si Gemini falla o no hay key.
+   Además de Gemini, las IA gratis compatibles con OpenAI (Groq, OpenRouter,
+   Mistral; `_LIBRES_CATALOGO`) con clave en el entorno. Cada proveedor acepta
+   varias claves (por turno) y un modelo que da 429 queda en espera y se
+   saltea. Con `ocr_consenso=dudosa` (por defecto) lee UNA y solo si la
+   lectura sale dudosa opinan 2 más en paralelo y `_combinar()` vota: así cada
+   foto gasta cupo de una sola IA y los cupos se suman. `siempre` = todas leen
+   cada foto.
+2. **Anthropic** (modelo de visión) — respaldo pago si las gratis fallan o
+   quedan con confianza < 0.5.
 3. **Tesseract/pypdf** (OCR clásico) — último recurso, sin IA.
 
 Reglas de diseño que costó descubrir y que **no hay que deshacer**:

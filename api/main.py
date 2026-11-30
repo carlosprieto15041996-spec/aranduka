@@ -1115,6 +1115,15 @@ def salud_ocr():
         out["anthropic_sdk"] = f"NO — {e}"
     out["api_key_vision_anthropic"] = bool(os.environ.get("ARANDUKA_OCR_API_KEY") or os.environ.get("ANTHROPIC_API_KEY"))
     out["api_key_gemini"] = bool(os.environ.get("ARANDUKA_GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY"))
+    # IAs en equipo: cuántas claves/modelos tiene cada una y cuántos están sin cupo ahora
+    try:
+        from contabilidad import ocr as _ocr
+        _ocr.configurar_gemini(os.environ.get("ARANDUKA_GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY") or "")
+        _ocr.configurar_libres(True)
+        out["ias_ocr"] = _ocr.estado_ias()
+    except Exception as e:  # noqa: BLE001
+        out["ias_ocr"] = f"NO — {e}"
+    out["ocr_fotos_cada_5_min_por_ip"] = _OCR_POR_5MIN
     return out
 
 
@@ -2315,7 +2324,12 @@ def eliminar_factura(factura_id: int):
         con.close()
 
 
-@app.post("/facturas/ocr", dependencies=[Perm("cartera.documento"), LimiteIP("ocr", 20, 300)])
+# Fotos por IP cada 5 minutos. Un estudio entero suele salir por UNA sola IP, así
+# que el tope es por oficina, no por persona: configurable para cargas grandes.
+_OCR_POR_5MIN = int(os.environ.get("ARANDUKA_OCR_LIMITE", "60"))
+
+
+@app.post("/facturas/ocr", dependencies=[Perm("cartera.documento"), LimiteIP("ocr", _OCR_POR_5MIN, 300)])
 async def factura_ocr(archivo: UploadFile = File(...)):
     """Sube la foto de una factura y devuelve un borrador con los datos leídos."""
     from contabilidad import adjuntos as adjuntos_mod
@@ -2342,6 +2356,9 @@ async def factura_ocr(archivo: UploadFile = File(...)):
                                   os.environ.get("ARANDUKA_OCR_WORKSPACE", ""))
         ocr_mod.configurar_gemini(_gem_key if _ia else "",
                                   config.get(con, "ocr_gemini_modelo", "gemini-flash-lite-latest"))
+        # las demás IA gratis (Groq, OpenRouter, Mistral) que tengan clave en el entorno
+        ocr_mod.configurar_libres(_ia)
+        ocr_mod.configurar_consenso(config.get(con, "ocr_consenso", "dudosa"))
         # pasarle el plan de cuentas de la empresa al modelo para que elija el código exacto
         try:
             ocr_mod.configurar_cuentas([

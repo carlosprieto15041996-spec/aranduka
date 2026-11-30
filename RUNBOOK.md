@@ -72,10 +72,19 @@ Ya pasó varias veces (2026-09) — normalmente es Google, no el código:
 2. `_gemini_campos` ya reintenta una vez a los 3 s ante 503 y escala de
    `gemini-flash-lite-latest` a `gemini-flash-latest` si la confianza es
    baja — no hace falta tocar código para una degradación pasajera.
-3. Si persiste más de un rato: pedir aumento de cuota en Google AI Studio, o
-   cargar una segunda key en `ARANDUKA_GEMINI_API_KEY`, o confirmar que hay
-   saldo en la cuenta de Anthropic (`ARANDUKA_OCR_API_KEY`) para que el
-   respaldo funcione.
+3. Si persiste más de un rato: sumar cupo gratis sin tocar código —
+   - más claves de Gemini en `ARANDUKA_GEMINI_API_KEY`, separadas por coma
+     (se reparten por turno; cada clave tiene su propio cupo);
+   - otras IA gratis que toman la foto cuando Gemini no tiene cupo y opinan
+     cuando una lectura sale dudosa (`ocr_consenso`: `dudosa` por defecto,
+     `siempre` o `nunca`):
+     `ARANDUKA_GROQ_API_KEY`, `ARANDUKA_OPENROUTER_API_KEY`,
+     `ARANDUKA_MISTRAL_API_KEY` (también aceptan varias claves con coma; los
+     modelos se cambian con `ARANDUKA_<PROVEEDOR>_MODELOS` si alguno se retira);
+   - o confirmar saldo en Anthropic (`ARANDUKA_OCR_API_KEY`), el respaldo pago.
+   `/estudio/diagnostico-ocr` → `ias_ocr` muestra cuántas claves/modelos
+   tiene cada IA y cuántos están "en espera" por 429 ahora mismo.
+   El tope de fotos por IP es `ARANDUKA_OCR_LIMITE` (por defecto 60 cada 5 min).
 4. Si hace falta apagar la IA del todo (por costo o por una falla rara):
    `config.set(con, "ocr_ia_activo", "0")` — el sistema cae a Tesseract, la
    carga de facturas sigue andando, solo sin lectura automática.
