@@ -91,25 +91,49 @@ def plan(con: sqlite3.Connection, anio: int, tipo: str = "IRE", *,
     return listar(con, anio, tipo)
 
 
+# Multa por mora (Ley 125/1991 art. 171): escalonada según el atraso.
+# (hasta N meses de atraso, % sobre el tributo impago). Manual Maestro v3, B2.
+MULTA_MORA = ((1, 0.04), (2, 0.06), (3, 0.08), (4, 0.10))
+MULTA_MORA_MAX = 0.12          # más de 4 meses (la RG vigente puede llevarla a 14%)
+
+
+def multa_mora(dias: int) -> float:
+    """% de multa por mora para `dias` de atraso (0 si no hay atraso)."""
+    if dias <= 0:
+        return 0.0
+    meses = dias / 30
+    for tope, tasa in MULTA_MORA:
+        if meses <= tope:
+            return tasa
+    return MULTA_MORA_MAX
+
+
 def mora(con: sqlite3.Connection, anio: int, tipo: str | None = None,
         a_fecha: str | None = None) -> dict:
-    """Recargo moratorio estimado de las cuotas vencidas y sin pagar.
+    """Recargo estimado de las cuotas vencidas y sin pagar (Ley 125/1991 art. 171,
+    validado en el Manual Maestro v3, B2):
 
-    DUDOSO: la tasa de mora exacta a aplicar (interés resarcitorio de la SET,
-    hoy referenciado a la tasa BCP) no está confirmada con un contador; usa
-    `mora_tasa_mensual` de config (por defecto 1%/mes) hasta confirmarla.
+    - interés resarcitorio: 1,5 % mensual calculado día por día (0,05 % diario);
+    - multa por mora escalonada: 4 % (hasta 1 mes), 6 % (hasta 2), 8 % (hasta 3),
+      10 % (hasta 4) y 12 % (más de 4 meses).
+
+    `mora_interes_mensual` en config permite ajustar el interés si cambia.
     """
     a_fecha = a_fecha or date.today().isoformat()
-    tasa_mensual = config.get_float(con, "mora_tasa_mensual", 0.01)
+    tasa_mensual = config.get_float(con, "mora_interes_mensual", 0.015)
     filas = []
     total_recargo = 0.0
     for a in listar(con, anio, tipo):
         if a["pagado"] or a["vencimiento"] >= a_fecha:
             continue
         dias = (date.fromisoformat(a_fecha) - date.fromisoformat(a["vencimiento"])).days
-        recargo = round(a["monto"] * tasa_mensual * dias / 30, 2)
+        interes = round(a["monto"] * tasa_mensual * dias / 30, 2)
+        tasa_multa = multa_mora(dias)
+        multa = round(a["monto"] * tasa_multa, 2)
+        recargo = round(interes + multa, 2)
         total_recargo += recargo
-        filas.append({**a, "dias_atraso": dias, "recargo": recargo})
+        filas.append({**a, "dias_atraso": dias, "interes": interes, "multa": multa,
+                      "tasa_multa": tasa_multa, "recargo": recargo})
     return {"anio": anio, "a_fecha": a_fecha, "tasa_mensual": tasa_mensual,
             "cuotas_vencidas": filas, "total_recargo": round(total_recargo, 2)}
 

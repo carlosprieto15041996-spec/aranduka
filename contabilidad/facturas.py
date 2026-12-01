@@ -348,8 +348,20 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
               pagar_inmediato: bool | None = None, cuenta_tesoreria: str = "5720",
               emitir_de: bool = False, origen: str = "MANUAL", imagen: str | None = None,
               subtipo: str = "LOCAL", autoliquidar_iva: bool = False,
-              centro_costo: str | None = None,
+              centro_costo: str | None = None, retener_inr: bool = False,
+              tasa_inr: float | None = None,
               usuario: str = "sistema", commit: bool = True) -> int:
+    """Registra una factura de compra o venta (asiento, documento, ítems y, si es
+    al contado, el pago/cobro) en una sola transacción.
+
+    `retener_inr` (solo SERVICIO_EXTERIOR): el pagador local actúa como agente de
+    retención del INR cuando NO interviene un banco/procesadora como agente de
+    percepción (Ley 6380 arts. 73, 75, 77; Manual Maestro v3, B3). Tasa efectiva
+    `tasa_inr` (por defecto `py_servext_inr_tasa` = 4,5 %: 15 % sobre una renta
+    neta presunta del 30 %; 15 % para servicios sin presunción reducida). Se
+    retiene al pagar: en una factura al contado va en el mismo pago (cuenta 4753
+    y comprobante de retención); en crédito se carga al registrar el pago.
+    """
     tipo = tipo.upper()
     if tipo not in ("COMPRA", "VENTA"):
         raise ErrorFactura(f"Tipo inválido: {tipo}")
@@ -378,6 +390,12 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
     tot = calcular_totales(items, dec, iva_incluido=iva_incluido)
     if tot["total"] <= 0:
         raise ErrorFactura("El total de la factura debe ser positivo")
+    if retener_inr and subtipo != "SERVICIO_EXTERIOR":
+        raise ErrorFactura("La retención de INR solo corresponde a servicios del exterior")
+    if retener_inr and not (pagar_inmediato if pagar_inmediato is not None
+                            else condicion == "CONTADO"):
+        raise ErrorFactura("La retención de INR se practica al pagar: con la factura a crédito, "
+                           "cargá la retención de renta al registrar el pago")
     if subtipo == "SERVICIO_EXTERIOR" and not autoliquidar_iva and (tot["iva_10"] or tot["iva_5"]):
         raise ErrorFactura(
             "Los ítems tienen IVA pero 'autoliquidar_iva' no está marcado: sin la "
@@ -551,11 +569,16 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
                            factura_id=factura_id, asiento_id=aid, generar_asiento=False,
                            usuario=usuario, commit=False)
 
+        inr = 0.0
+        if retener_inr:
+            t_inr = tasa_inr if tasa_inr is not None else config.get_float(
+                con, "py_servext_inr_tasa", 0.045)
+            inr = round(tot["total"] * t_inr, dec)
         if pagar_inmediato:
             medio = "banco" if cuenta_tesoreria == "5720" else "caja"
             cartera.aplicar(con, doc_id, tot["total"], fecha, medio=medio,
                             cuenta_tesoreria=cuenta_tesoreria, usuario=usuario, commit=False,
-                            nota=_NOTA_CONTADO)
+                            retencion_renta=inr, nota=_NOTA_CONTADO)
 
         if emitir_de and tipo == "VENTA":
             de_items = [{"descripcion": it.descripcion, "cantidad": it.cantidad,

@@ -210,7 +210,10 @@ def test_anticipos_mora_sobre_cuota_vencida_sin_pagar(con):
     p = anticipos.plan(con, 2027, "IRE")   # cuota 1 vence 2027-05-15, monto 10M
     r = anticipos.mora(con, 2027, "IRE", a_fecha="2027-06-14")   # 30 días de atraso
     assert r["cuotas_vencidas"][0]["dias_atraso"] == 30
-    assert r["cuotas_vencidas"][0]["recargo"] == round(10_000_000 * 0.01, 2)   # 1%/mes por defecto
+    c = r["cuotas_vencidas"][0]
+    assert c["interes"] == round(10_000_000 * 0.015, 2)       # 1,5 %/mes, día por día
+    assert c["multa"] == round(10_000_000 * 0.04, 2)          # hasta 1 mes de atraso: 4 %
+    assert c["recargo"] == c["interes"] + c["multa"]
     assert r["total_recargo"] == r["cuotas_vencidas"][0]["recargo"]
 
     anticipos.pagar(con, p[0]["id"], "2027-05-14")   # pagada A TIEMPO: no genera mora
@@ -338,3 +341,14 @@ def test_credito_que_no_se_puede_leer_se_avisa(con, monkeypatch):
         assert r["creditos"]["anticipos"] == 0
         assert any("anticipos" in a and "tabla rota" in a for a in r["avisos"])
     assert liquidaciones.liquidacion_ire(con, 2026, anticipos=0)["avisos"] == []
+
+
+
+def test_multa_por_mora_escalonada():
+    from contabilidad import anticipos
+    assert anticipos.multa_mora(0) == 0
+    assert anticipos.multa_mora(10) == 0.04
+    assert anticipos.multa_mora(45) == 0.06
+    assert anticipos.multa_mora(85) == 0.08
+    assert anticipos.multa_mora(110) == 0.10
+    assert anticipos.multa_mora(200) == 0.12

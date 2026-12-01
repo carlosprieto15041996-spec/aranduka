@@ -56,3 +56,19 @@ def test_obtener_sin_despacho_falla(con):
                              [Item("x", 100_000, 1, 0.10)], condicion="CONTADO")
     with pytest.raises(ErrorImportacion):
         importaciones.obtener(con, fid)
+
+
+def test_base_iva_importacion_se_calcula_desde_el_cif(con):
+    """Manual Maestro v3, B5: CIF + arancel + otros tributos; +30 % casual."""
+    assert importaciones.base_iva_importacion(9_000_000, 800_000, 200_000) == 10_000_000
+    assert importaciones.base_iva_importacion(9_000_000, 800_000, 200_000,
+                                              importador_casual=True) == 13_000_000
+    prov = terceros.crear(con, "PROVEEDOR", "Proveedor de Miami", es_exterior=True)
+    fid = importaciones.registrar_despacho(
+        con, prov, "DI-2026-009", "2026-02-10", iva_pagado=1_300_000,
+        valor_cif=9_000_000, aranceles=800_000, tasas_aduaneras=200_000,
+        importador_casual=True, cuenta_bien="6000")
+    assert importaciones.obtener(con, fid)["gravado_10"] == 13_000_000
+    with pytest.raises(ErrorImportacion):           # ni base ni CIF
+        importaciones.registrar_despacho(con, prov, "DI-X", "2026-02-10", iva_pagado=1,
+                                         cuenta_bien="6000")
