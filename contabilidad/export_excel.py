@@ -219,6 +219,23 @@ def _pagina(ws, apaisado=False):
     ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
     ws.print_options.horizontalCentered = True
     ws.print_title_rows = "1:5"
+    # cada hoja impresa lleva su número de folio (libros en hojas sueltas, Ley 3228/2007)
+    ws.oddFooter.center.text = "Folio &P"
+    ws.oddFooter.center.size = 8
+    ws.oddFooter.right.text = "&A"
+    ws.oddFooter.right.size = 7
+
+
+def _foliar(wb, con):
+    """Libros oficiales (diario, mayor): la numeración de folios sigue desde
+    `libro_folio_inicial` (config), para continuar la del libro rubricado."""
+    try:
+        ini = int(config.get(con, "libro_folio_inicial", "1") or 1)
+    except (TypeError, ValueError):
+        ini = 1
+    for ws in wb.worksheets:
+        ws.page_setup.firstPageNumber = ini
+        ws.page_setup.useFirstPageNumber = True
 
 
 def _guardar(wb) -> bytes:
@@ -236,20 +253,23 @@ def _guardar(wb) -> bytes:
 def plan_cuentas(con, desde=None, hasta=None) -> bytes:
     from . import cuentas as _cu
     dec = config.get_int(con, "moneda_decimales", 2)
+    from . import plan_py
     lista = _cu.listar(con)
+    py = plan_py.equivalencias(con)
     may = reportes.libro_mayor(con, desde, hasta)
     saldos = {c["cuenta"]: c["saldo_final"] for c in may["cuentas"]}
     wb = Workbook()
     ws = _hoja(wb, con, "Plan de Cuentas",
                f"{len(lista)} cuentas · saldos al {may['hasta'] or date.today().isoformat()}", primero=True)
     filas = [{
-        "codigo": r["codigo"], "nombre": r["nombre"],
+        "codigo": r["codigo"], "py": py.get(r["codigo"], ""), "nombre": r["nombre"],
         "naturaleza": r["naturaleza"].capitalize(),
         "tipo": "Imputable" if r["imputable"] else "Grupo",
         "saldo": saldos.get(r["codigo"]) if r["imputable"] else None,
     } for r in lista]
     _tabla(ws, [
         {"t": "Código", "k": "codigo", "w": 12, "align": "center"},
+        {"t": "Código PY", "k": "py", "w": 12, "align": "center"},
         {"t": "Cuenta", "k": "nombre", "w": 44},
         {"t": "Naturaleza", "k": "naturaleza", "w": 14},
         {"t": "Tipo", "k": "tipo", "w": 12},
@@ -280,6 +300,7 @@ def libro_diario(con, desde=None, hasta=None) -> bytes:
     L = info["letras"]
     _fila_control(ws, dec, f'={L["debe"]}{info["tot"]}-{L["haber"]}{info["tot"]}',
                   "Descuadre (Debe − Haber, debe ser 0)", ncols=7)
+    _foliar(wb, con)
     return _guardar(wb)
 
 
@@ -319,6 +340,7 @@ def libro_mayor(con, desde=None, hasta=None) -> bytes:
                           "d": m["debe"] or None, "h": m["haber"] or None, "s": None})
         _tabla(ws, cols, filas, dec, sumar=["d", "h"],
                titulo_bloque=f"{c['cuenta']} · {c['nombre']}  ({c['naturaleza'].lower()})")
+    _foliar(wb, con)
     return _guardar(wb)
 
 
@@ -871,6 +893,224 @@ def comparativo_centros(con, desde=None, hasta=None) -> bytes:
     return _guardar(wb)
 
 
+# ------------------------------------------------- EEFF para la DNIT (Form. 158)
+def _ejercicio(desde, hasta):
+    """(desde, hasta) del ejercicio: si no se indican, el año calendario en curso."""
+    h = hasta or date.today().isoformat()
+    d = desde or f"{h[:4]}-01-01"
+    return d, h
+
+
+def eeff_dnit(con, desde=None, hasta=None) -> bytes:
+    """Planilla de Estados Financieros para adjuntar al Formulario 158
+    (obligación 948), con la estructura de la RG SET 49/2014 y las notas que
+    pide la RG DNIT 49/2026 (Manual Maestro v3, D2):
+
+    Balance General · Estado de Resultados · Flujo de Efectivo · Variación del
+    Patrimonio Neto · Cuadro de Revalúo y Depreciación · Notas.
+
+    Los códigos de cuenta van en la numeración paraguaya (plan_py). El archivo
+    se baja como <RUC sin DV>EF.xlsx. La DNIT publica una planilla modelo: antes
+    de presentar, conviene comparar el orden de los rubros con la del año.
+    """
+    from . import activos as _ac, plan_py
+    dec = config.get_int(con, "moneda_decimales", 2)
+    d, h = _ejercicio(desde, hasta)
+    py = plan_py.equivalencias(con)
+    wb = Workbook()
+
+    # 1) Balance General, agrupado por subgrupo paraguayo
+    bg = reportes.balance_general(con, h)
+    ws = _hoja(wb, con, "Balance General", f"Al {h} · RG 49/2014", primero=True)
+
+    def _grupo(filas, subs):
+        out = []
+        for sub in subs:
+            items = [{"c": py.get(f["cuenta"], ""), "n": f["nombre"], "v": f["importe"]}
+                     for f in filas if py.get(f["cuenta"], "").startswith(sub)]
+            out.append((f"{sub} {plan_py.SUBGRUPOS[sub].upper()}",
+                        sorted(items, key=lambda x: x["c"])))
+        return out
+
+    act = _grupo(bg["activo"], ("1.1", "1.2"))
+    pas = _grupo(bg["pasivo"], ("2.1", "2.2"))
+    pat_items = [{"c": py.get(f["cuenta"], ""), "n": f["nombre"], "v": f["importe"]}
+                 for f in bg["patrimonio"]]
+    pat_items.append({"c": "3.1", "n": "Resultado del ejercicio", "v": bg["resultado_ejercicio"]})
+    m = _bloque_estado(ws, con, dec, act + pas + [("3.1 PATRIMONIO NETO", pat_items)])
+    act_t = "+".join(f"C{m[t]}" for t, _ in act)
+    pas_t = "+".join(f"C{m[t]}" for t, _ in pas)
+    _linea_resultado(ws, dec, "TOTAL ACTIVO", f"={act_t}", destacado=True)
+    _linea_resultado(ws, dec, "TOTAL PASIVO + PATRIMONIO NETO",
+                     f"={pas_t}+C{m['3.1 PATRIMONIO NETO']}", destacado=True)
+    _linea_resultado(ws, dec, "COMPROBACIÓN (ACTIVO − PASIVO − PATRIMONIO = 0)",
+                     f"={act_t}-({pas_t})-C{m['3.1 PATRIMONIO NETO']}", check=True)
+
+    # 2) Estado de Resultados
+    er = reportes.estado_resultados(con, d, h, sin_regularizacion=True)
+    ws = _hoja(wb, con, "Estado de Resultados", f"Ejercicio {d} a {h}")
+
+    def _er(filas, sub):
+        return sorted([{"c": py.get(f["cuenta"], ""), "n": f["nombre"], "v": f["importe"]}
+                       for f in filas if py.get(f["cuenta"], "").startswith(sub)],
+                      key=lambda x: x["c"])
+
+    secs = [("4.1 INGRESOS OPERATIVOS", _er(er["ingresos"], "4.1")),
+            ("5.1 COSTO DE VENTAS", _er(er["gastos"], "5.1")),
+            ("5.2 GASTOS OPERATIVOS", _er(er["gastos"], "5.2")),
+            ("4.2 OTROS INGRESOS", _er(er["ingresos"], "4.2")),
+            ("5.3 OTROS EGRESOS", _er(er["gastos"], "5.3"))]
+    m = _bloque_estado(ws, con, dec, secs)
+    bruto = f"=C{m['4.1 INGRESOS OPERATIVOS']}-C{m['5.1 COSTO DE VENTAS']}"
+    _linea_resultado(ws, dec, "UTILIDAD BRUTA", bruto)
+    oper = bruto + f"-C{m['5.2 GASTOS OPERATIVOS']}"
+    _linea_resultado(ws, dec, "RESULTADO OPERATIVO", oper)
+    _linea_resultado(ws, dec, "RESULTADO DEL EJERCICIO (antes del IRE)",
+                     oper + f"+C{m['4.2 OTROS INGRESOS']}-C{m['5.3 OTROS EGRESOS']}",
+                     destacado=True)
+
+    # 3) Flujo de Efectivo (método indirecto)
+    fe_ = reportes.flujo_efectivo(con, d, h)
+    ws = _hoja(wb, con, "Flujo de Efectivo", f"Ejercicio {d} a {h} · método indirecto")
+    op, inv, fin = fe_["operativo"], fe_["inversion"], fe_["financiacion"]
+    _bloque_estado(ws, con, dec, [
+        ("ACTIVIDADES OPERATIVAS", [
+            {"n": "Resultado del ejercicio", "v": op["resultado_neto"]},
+            {"n": "Depreciaciones (no implican salida de caja)", "v": op["depreciacion"]},
+            {"n": "Variación del capital de trabajo", "v": op["variacion_capital_trabajo"]}]),
+        ("ACTIVIDADES DE INVERSIÓN", [
+            {"n": "Compras de bienes de uso", "v": -inv["compras_activo_fijo"]}]),
+        ("ACTIVIDADES DE FINANCIACIÓN", [
+            {"n": "Variación de deudas financieras", "v": fin["variacion_deuda_financiera"]},
+            {"n": "Aportes / retiros de capital", "v": fin["variacion_capital"]}]),
+    ])
+    _linea_resultado_flujo(ws, dec, "VARIACIÓN NETA DEL EFECTIVO", fe_["flujo_neto_periodo"],
+                           destacado=True)
+    _linea_resultado_flujo(ws, dec, "Variación real de caja y bancos (control)",
+                           fe_["variacion_caja_real"])
+
+    # 4) Variación del Patrimonio Neto
+    ep = reportes.estado_patrimonio(con, d, h)
+    ws = _hoja(wb, con, "Variación del PN", f"Ejercicio {d} a {h}")
+    _tabla(ws, [
+        {"t": "Componente", "k": "componente", "w": 34},
+        {"t": "Saldo inicial", "k": "saldo_inicial", "num": True, "w": 18},
+        {"t": "Movimientos", "k": "movimiento_periodo", "num": True, "w": 18},
+        {"t": "Saldo final", "k": "saldo_final", "num": True, "w": 18,
+         "rowf": lambda L, r, r1: f"={L['saldo_inicial']}{r}+{L['movimiento_periodo']}{r}"},
+    ], ep["componentes"], dec)
+
+    # 5) Cuadro de Revalúo y Depreciación
+    lib = _ac.libro_activos(con, h)
+    ws = _hoja(wb, con, "Revalúo y Depreciación", f"Bienes de uso al {lib['fecha']}")
+    _tabla(ws, [
+        {"t": "Nº", "k": "id", "w": 6, "align": "center"},
+        {"t": "Bien", "k": "nombre", "w": 32},
+        {"t": "Categoría", "k": "categoria", "w": 16},
+        {"t": "Alta", "k": "fecha_alta", "w": 12},
+        {"t": "Vida útil (meses)", "k": "vida_util_meses", "num": True, "w": 12, "fmt": "0"},
+        {"t": "Valor de origen", "k": "valor_origen", "num": True, "w": 17},
+        {"t": "Revalúo", "k": "revaluo", "num": True, "w": 14},
+        {"t": "Depreciación acum.", "k": "depreciacion_acumulada", "num": True, "w": 18},
+        {"t": "Valor neto", "k": "valor_neto", "num": True, "w": 16,
+         "rowf": lambda L, r, r1: (f"={L['valor_origen']}{r}+{L['revaluo']}{r}"
+                                   f"-{L['depreciacion_acumulada']}{r}")},
+    ], [{**a, "revaluo": 0} for a in lib["activos"]], dec)
+
+    # 6) Notas (RG DNIT 49/2026: composición y destino de utilidades)
+    ws = _hoja(wb, con, "Notas", f"Notas a los Estados Financieros · ejercicio {d} a {h}")
+    acum = next((c for c in ep["componentes"] if c["componente"] == "Resultados acumulados"), None)
+
+    def _g(x):
+        return f"{x or 0:,.0f}".replace(",", ".")
+
+    notas = [
+        ("Nota 1 — Información general",
+         "Razón social, RUC, actividad principal y fecha de cierre del ejercicio."),
+        ("Nota 2 — Bases de preparación",
+         "Normas de Información Financiera vigentes en Paraguay (RT 1/2018 del CCP: NIIF "
+         "completas o NIIF para las PYMES) y normas tributarias (Ley 6380/2019)."),
+        ("Nota 3 — Políticas contables",
+         "Moneda: guaraníes. Inventarios: costo promedio ponderado / PEPS. Bienes de uso: "
+         "costo, depreciación lineal según la vida útil del Decreto 3182/2019."),
+        ("Nota 4 — Composición y destino de utilidades y resultados acumulados (RG DNIT 49/2026)",
+         f"Resultados acumulados al inicio: {_g(acum and acum['saldo_inicial'])} · al cierre: "
+         f"{_g(acum and acum['saldo_final'])}. Resultado del ejercicio: "
+         f"{_g(ep['resultado_periodo'])}. Detallar por ejercicio de origen: distribuido (fecha, "
+         "acta, IDU retenido), capitalizado, reserva legal (5 % hasta el 20 % del capital), "
+         "reservas facultativas y lo que queda a disposición de la asamblea."),
+        ("Nota 5 — Hechos posteriores al cierre", "Completar si corresponde."),
+    ]
+    r0 = r = ws._fila
+    ws.column_dimensions["A"].width = 46
+    ws.column_dimensions["B"].width = 90
+    for t, txt in notas:
+        a = ws.cell(r, 1, t)
+        a.font = Font(bold=True, size=10, color=_AZUL)
+        a.alignment = _IZQ
+        ws.cell(r, 2, txt).alignment = _IZQ
+        ws.row_dimensions[r].height = 48
+        r += 1
+    _recuadro(ws, r0, 1, r - 1, 2)
+    return _guardar(wb)
+
+
+def nombre_archivo_eeff(con) -> str:
+    """<RUC sin DV>EF, como pide la DNIT para la planilla del Form. 158."""
+    ruc = (config.get(con, "fe_ruc", "") or "").split("-")[0].strip()
+    return f"{ruc or 'RUC'}EF"
+
+
+# ------------------------------------------------- MTESS: comunicación mensual (REOP)
+def reop_mensual(con, desde=None, hasta=None) -> bytes:
+    """Comunicación mensual de liquidación de salarios al MTESS (REOP, Res. MTESS
+    462/2026 — Manual Maestro v3, D3): un renglón por trabajador con lo
+    liquidado en el mes. Sirve de base para cargar/confirmar el mes en el REOP y
+    arma el Libro de Información Laboral del año."""
+    dec = config.get_int(con, "moneda_decimales", 2)
+    periodo = (desde or date.today().isoformat())[:7]
+    filas = []
+    for n in con.execute(
+            "SELECT n.id, n.dias_trabajados, n.total_devengado, n.liquido, "
+            "e.ci, e.nombre, e.cargo, e.fecha_ingreso, e.forma_pago "
+            "FROM nomina n JOIN empleado e ON e.id = n.empleado_id "
+            "WHERE n.periodo = ? AND n.tipo = 'MENSUAL' AND n.estado != 'ANULADA' "
+            "ORDER BY e.nombre", (periodo,)).fetchall():
+        lin = {r["codigo"]: r["importe"] for r in con.execute(
+            "SELECT codigo, SUM(importe) AS importe FROM nomina_linea WHERE nomina_id = ? "
+            "GROUP BY codigo", (n["id"],)).fetchall()}
+        filas.append({
+            "ci": n["ci"], "nombre": n["nombre"], "cargo": n["cargo"],
+            "fecha_ingreso": n["fecha_ingreso"], "forma_pago": n["forma_pago"],
+            "dias": n["dias_trabajados"],
+            "salario": lin.get("SAL", 0),
+            "horas_extra": sum(lin.get(k, 0) for k in ("HED", "HEN", "FER")),
+            "otros": sum(lin.get(k, 0) for k in ("COM", "GRA", "OTD", "BFA")),
+            "total_devengado": n["total_devengado"],
+            "ips_obrero": lin.get("IPS-O", 0),
+            "liquido": n["liquido"],
+        })
+    wb = Workbook()
+    ws = _hoja(wb, con, "REOP mensual",
+               f"Comunicación de liquidación de salarios · período {periodo} · Res. MTESS 462/2026",
+               primero=True)
+    _tabla(ws, [
+        {"t": "CI", "k": "ci", "w": 13, "align": "center"},
+        {"t": "Trabajador", "k": "nombre", "w": 30},
+        {"t": "Cargo", "k": "cargo", "w": 18},
+        {"t": "Ingreso", "k": "fecha_ingreso", "w": 12},
+        {"t": "Forma de pago", "k": "forma_pago", "w": 14},
+        {"t": "Días", "k": "dias", "num": True, "w": 7, "fmt": "0"},
+        {"t": "Salario", "k": "salario", "num": True, "w": 15},
+        {"t": "Horas extra", "k": "horas_extra", "num": True, "w": 14},
+        {"t": "Otros devengos", "k": "otros", "num": True, "w": 15},
+        {"t": "Total devengado", "k": "total_devengado", "num": True, "w": 16},
+        {"t": "IPS obrero", "k": "ips_obrero", "num": True, "w": 14},
+        {"t": "Líquido", "k": "liquido", "num": True, "w": 15},
+    ], filas, dec)
+    return _guardar(wb)
+
+
 DISPONIBLES = {
     "plan-cuentas": (plan_cuentas, "Plan de Cuentas"),
     "libro-diario": (libro_diario, "Libro Diario"),
@@ -888,4 +1128,6 @@ DISPONIBLES = {
     "resultado-centros": (resultado_centros, "Resultado por Centro de Costo"),
     "comparativo-centros": (comparativo_centros, "Centros de costo: real vs. presupuesto"),
     "libro-retenciones": (libro_retenciones, "Libro de Retenciones"),
+    "eeff-dnit": (eeff_dnit, "Estados Financieros para la DNIT (Form. 158)"),
+    "reop-mensual": (reop_mensual, "MTESS — comunicación mensual de salarios (REOP)"),
 }

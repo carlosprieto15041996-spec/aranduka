@@ -355,3 +355,16 @@ def test_ias_libres_mandan_user_agent_propio(tmp_path, monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", _abrir)
     ocr._libre_campos("Groq", str(foto))
     assert vistos and all(v and not v.startswith("Python-urllib") for v in vistos)
+
+
+def test_uso_de_ias_se_cuenta_por_dia():
+    ocr._USO.clear()
+
+    def pedir(modelo, clave):
+        if clave == "k1":
+            raise _http(429)
+        return _lectura()
+
+    ocr._cascada("P", ["m1"], ["k1", "k2"], pedir, plazo=50)
+    hoy = list(ocr.uso_ias().values())[-1]
+    assert hoy["P"]["lecturas"] == 1 and hoy["P"]["sin_cupo"] == 1

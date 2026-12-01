@@ -1796,6 +1796,7 @@ async function viewFacturas(view){
         <button class="gh" id="fb-compra">Nueva compra</button>
         <button class="gh" id="fb-venta">Nueva venta</button>
         <button class="gh" id="fb-nc">Nota de crédito / débito</button>
+        <button class="gh" id="fb-ias" title="Qué IA están activas, si sus claves andan y cuánto se usaron (solo administrador)">🤖 Estado de las IA</button>
       </div>
       <input type="file" id="fb-file" accept="image/*,application/pdf" multiple style="display:none">
       <div id="fb-form"></div>
@@ -2126,6 +2127,27 @@ async function viewFacturas(view){
   };
 
   document.getElementById("fb-compra").onclick = ()=>form("COMPRA");
+  document.getElementById("fb-ias").onclick = async ()=>{
+    const box = document.getElementById("fb-form");
+    box.innerHTML = '<p class="muted">Probando las claves de cada IA…</p>';
+    try{
+      const d = await api("/estudio/diagnostico-ocr?probar=1");
+      const ias = d.ias_ocr || {}, pr = d.prueba_claves || {}, uso = d.uso_ias || {};
+      const hoy = uso[Object.keys(uso).sort().pop()] || {};
+      const filas = Object.keys({...ias, ...pr}).map(n=>{
+        const claves = Object.entries(pr[n]||{}).map(([k,v])=>`${escH(k)}: ${v.estado==="ok"?"✅ ok":"⚠ "+escH(v.estado)}`
+          + (v.modelos_que_no_existen?` (modelos que no existen: ${escH(v.modelos_que_no_existen.join(", "))})`:"")).join("<br>");
+        const u = hoy[n] || {};
+        return `<tr><td><b>${escH(n)}</b></td><td>${claves||"—"}</td><td class="num">${(ias[n]||{}).en_espera??"—"}</td>
+          <td class="num">${u.lecturas||0}</td><td class="num">${u.sin_cupo||0}</td></tr>`;
+      }).join("");
+      box.innerHTML = `<div style="border-top:1px solid var(--line);margin-top:14px;padding-top:14px">
+        <h3>Estado de las IA del lector de facturas</h3>
+        <table><thead><tr><th>IA</th><th>Claves</th><th class="num">En espera</th><th class="num">Lecturas hoy</th><th class="num">Sin cupo hoy</th></tr></thead>
+        <tbody>${filas||'<tr><td colspan="5" class="muted">No hay ninguna IA configurada.</td></tr>'}</tbody></table>
+        <p class="muted">"En espera": combinaciones clave+modelo que se quedaron sin cupo y descansan un minuto. El uso se cuenta desde el último reinicio del servidor.</p></div>`;
+    }catch(e){ box.innerHTML=""; showErr(e); }
+  };
   document.getElementById("fb-venta").onclick = ()=>form("VENTA");
   document.getElementById("fb-foto").onclick = ()=>document.getElementById("fb-file").click();
   // Varias fotos de una vez: se leen de a 2 en segundo plano mientras el contador
@@ -2575,12 +2597,17 @@ async function viewNomina(view){
     <div id="agu"></div>
     <div class="row"><label>Período <input id="n-per" value="${per}" size="8"></label>
       <button class="gh" id="n-load">Ver</button>
-      <button class="act" id="n-xls" style="margin-left:auto">⬇ Excel · Libro de sueldos + Planilla IPS</button></div>
+      <button class="act" id="n-xls" style="margin-left:auto">⬇ Excel · Libro de sueldos + Planilla IPS</button>
+      <button class="gh" id="n-reop" title="Comunicación mensual de liquidación de salarios (Res. MTESS 462/2026)">⬇ REOP mensual (MTESS)</button></div>
     <div id="n-out"></div>`;
   renderAguinaldo();
   document.getElementById("n-xls").onclick = ()=>{
     const p = document.getElementById("n-per").value;
     descargarUrl(`/export/libro-sueldos.xlsx?desde=${p}-01`, `libro-sueldos-${p}.xlsx`);
+  };
+  document.getElementById("n-reop").onclick = ()=>{
+    const p = document.getElementById("n-per").value;
+    descargarUrl(`/export/reop-mensual.xlsx?desde=${p}-01`, `reop-${p}.xlsx`);
   };
   const load = async ()=>{
     const p = document.getElementById("n-per").value;
@@ -2810,7 +2837,8 @@ async function viewFiscal(view){
       <span class="tools"><button class="gh" data-xlsx="declaracion-iva">⬇ Declaración IVA · Marangatú</button>
         <button class="gh" data-xlsx="libro-iva">⬇ Libro IVA</button>
         <button class="gh" data-xlsx="flujo-caja">⬇ Flujo de caja</button>
-        <button class="gh" data-xlsx="cierre-mensual">⬇ Cierre mensual</button></span></h2></div>
+        <button class="gh" data-xlsx="cierre-mensual">⬇ Cierre mensual</button>
+        <button class="gh" data-xlsx="eeff-dnit" title="Planilla RUC+EF para el Form. 158 (obligación 948): balance, resultados, flujo, patrimonio, revalúo y notas">⬇ EEFF para la DNIT (Form. 158)</button></span></h2></div>
     ${decl&&decl.formulario_120?(()=>{const f=decl.formulario_120;const val=decl.validacion||{ok:true,errores:[]};return `
     <div class="panel"><h2><span>Declaración de IVA para Marangatú · ${periodo}</span>
       <span class="tools">

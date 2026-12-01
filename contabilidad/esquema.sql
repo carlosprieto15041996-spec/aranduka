@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS cuenta (
     naturaleza  TEXT NOT NULL CHECK (naturaleza IN ('ACTIVO','PASIVO','PATRIMONIO','INGRESO','GASTO')),
     codigo_padre TEXT REFERENCES cuenta(codigo),
     imputable   INTEGER NOT NULL DEFAULT 1,   -- 1 = admite asientos, 0 = solo agrupación
-    activa      INTEGER NOT NULL DEFAULT 1
+    activa      INTEGER NOT NULL DEFAULT 1,
+    codigo_py   TEXT                          -- código del plan paraguayo fijado a mano (plan_py.py)
 );
 
 CREATE TABLE IF NOT EXISTS centro_costo (
