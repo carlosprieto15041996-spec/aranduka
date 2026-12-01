@@ -147,11 +147,11 @@ def test_modo_siempre_consulta_todas_las_gratis_y_no_la_paga(tmp_path, monkeypat
     img.write_bytes(b"\xff\xd8\xff\xe0 no es un jpeg")
     usadas = []
 
-    def gem(ruta, insistir_items=False, plazo=55):
+    def gem(ruta, insistir_items=False, plazo=55, **k):
         usadas.append("Gemini")
         return _lectura(conf=0.8)
 
-    def libre(nombre, ruta, insistir_items=False, plazo=40):
+    def libre(nombre, ruta, insistir_items=False, plazo=40, **k):
         usadas.append(nombre)
         return _lectura(conf=0.8)
 
@@ -198,14 +198,14 @@ def test_foto_mejorada_tiene_nombre_unico(tmp_path):
 
 # ---------------------------------------------------------------- modo "dudosa" (por defecto)
 def _motores_falsos(monkeypatch, lecturas, usadas):
-    def gem(ruta, insistir_items=False, plazo=55):
+    def gem(ruta, insistir_items=False, plazo=55, **k):
         usadas.append("Gemini")
         v = lecturas["Gemini"]
         if isinstance(v, Exception):
             raise v
         return dict(v)
 
-    def libre(nombre, ruta, insistir_items=False, plazo=40):
+    def libre(nombre, ruta, insistir_items=False, plazo=40, **k):
         usadas.append(nombre)
         return dict(lecturas[nombre])
 
@@ -300,3 +300,58 @@ def test_sin_ia_configurada_sigue_el_aviso_de_motor(tmp_path, monkeypatch):
     monkeypatch.setattr(ocr, "_motores", sin_motores)
     with pytest.raises(ocr.ErrorOCR, match="No hay motor"):
         ocr.extraer(_foto(tmp_path))
+
+
+def test_probar_claves_dice_cual_anda_sin_mostrarlas(monkeypatch):
+    import json as _json
+    import urllib.request
+
+    class _R:
+        def __init__(self, obj):
+            self.b = _json.dumps(obj).encode()
+
+        def read(self):
+            return self.b
+
+    def red(req, timeout=None):
+        hdr = {k.lower(): v for k, v in req.header_items()}
+        if "groq" in req.full_url:
+            raise _http(401)
+        if hdr.get("x-goog-api-key") == "g-mala":
+            raise _http(400)
+        if "mistral" in req.full_url:
+            return _R({"data": [{"id": "mistral-small-latest"}]})
+        return _R({"models": [{"name": "models/gemini-2.5-flash"}]})
+
+    monkeypatch.setattr(urllib.request, "urlopen", red)
+    ocr.configurar_gemini("g-buena,g-mala")
+    ocr.configurar_libres(True, {"GROQ_API_KEY": "q", "MISTRAL_API_KEY": "m",
+                                 "ARANDUKA_MISTRAL_MODELOS": "mistral-small-latest,pixtral-99"})
+    r = ocr.probar_claves()
+    assert r["Gemini"]["clave 1"]["estado"] == "ok"
+    assert r["Gemini"]["clave 2"]["estado"] == "clave inválida"
+    assert r["Groq"]["clave 1"]["estado"] == "clave inválida"
+    assert r["Mistral"]["clave 1"]["modelos_que_no_existen"] == ["pixtral-99"]
+    assert "g-buena" not in str(r) and "q" not in str(r["Groq"])
+
+
+def test_ias_libres_mandan_user_agent_propio(tmp_path, monkeypatch):
+    # Groq responde 403 al User-Agent por defecto de urllib (Python-urllib).
+    import json as _json
+    import urllib.request
+    foto = tmp_path / "f.jpg"
+    foto.write_bytes(b"\xff\xd8\xff\xe0" + b"0" * 64)
+    ocr.configurar_libres(True, {"ARANDUKA_GROQ_API_KEY": "k"})
+    vistos = []
+
+    class _Resp:
+        def read(self):
+            return _json.dumps({"choices": [{"message": {"content": '{"total": 1}'}}]}).encode()
+
+    def _abrir(req, timeout=None):
+        vistos.append(req.get_header("User-agent"))
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _abrir)
+    ocr._libre_campos("Groq", str(foto))
+    assert vistos and all(v and not v.startswith("Python-urllib") for v in vistos)
