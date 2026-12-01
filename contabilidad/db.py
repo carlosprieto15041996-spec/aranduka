@@ -622,15 +622,20 @@ def inicializar(con, forzar: bool = False) -> None:
                 from . import cuentas
                 cuentas.cargar_plan(con, PLAN_BASE)
                 con.commit()
-            # numeración paraguaya de presentación: completa solo las que faltan
-            # (no pisa un código PY que el usuario haya cambiado)
-            from .plan_base import CODIGO_PY
-            for cod, py in CODIGO_PY.items():
-                con.execute("UPDATE cuenta SET codigo_py = ? WHERE codigo = ? AND codigo_py IS NULL",
-                            (py, cod))
-            con.commit()
         except Exception:
             pass
+    # numeración paraguaya de presentación: completa solo las que faltan (no pisa
+    # un código PY que el usuario haya cambiado). Va fuera del `if` de arriba
+    # porque una base con plan sembrado por otra vía (o sin sufijo `_e_`) también
+    # tiene que recibirla; en la base de control no hay cuentas y no hace nada.
+    try:
+        from .plan_base import CODIGO_PY
+        for cod, py in CODIGO_PY.items():
+            con.execute("UPDATE cuenta SET codigo_py = ? WHERE codigo = ? AND codigo_py IS NULL",
+                        (py, cod))
+        con.commit()
+    except Exception:
+        con.rollback()
     if clave:
         _INICIALIZADAS.add(clave)
 
