@@ -2617,12 +2617,13 @@ def exportar_xlsx(informe: str, desde: Optional[str] = None, hasta: Optional[str
     con = db()
     try:
         data = fn(con, desde, hasta)
+        archivo = export_excel.nombre_archivo(con, informe)
     finally:
         con.close()
     return Response(
         content=data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{informe}.xlsx"'})
+        headers={"Content-Disposition": f'attachment; filename="{archivo}"'})
 
 
 # ---------- RUC / padrón / facturación electrónica ----------

@@ -871,6 +871,19 @@ def comparativo_centros(con, desde=None, hasta=None) -> bytes:
     return _guardar(wb)
 
 
+def eeff_form158(con, desde=None, hasta=None) -> bytes:
+    from . import eeff_form158 as _ef
+    return _ef.generar(con, desde, hasta)
+
+
+def nombre_archivo(con, informe: str) -> str:
+    """Nombre del archivo descargado. La planilla del Form. 158 se llama <RUC sin DV>EF."""
+    if informe == "eeff-form158":
+        from . import eeff_form158 as _ef
+        return _ef.nombre_archivo(con)
+    return f"{informe}.xlsx"
+
+
 DISPONIBLES = {
     "plan-cuentas": (plan_cuentas, "Plan de Cuentas"),
     "libro-diario": (libro_diario, "Libro Diario"),
@@ -878,6 +891,7 @@ DISPONIBLES = {
     "libro-mayor": (libro_mayor, "Libro Mayor"),
     "sumas-y-saldos": (sumas_y_saldos, "Balance de Sumas y Saldos"),
     "estados-financieros": (estados_financieros, "Estados Financieros"),
+    "eeff-form158": (eeff_form158, "Estados financieros para el Form. 158 (RG 49/14)"),
     "libro-iva": (libro_iva, "Libro IVA"),
     "cierre-mensual": (cierre_mensual, "Cierre mensual (todo)"),
     "libro-sueldos": (libro_sueldos, "Libro de Sueldos + Planilla IPS"),

@@ -3387,7 +3387,8 @@ async function viewReportes(view){
   view.innerHTML = `<div class="row">
     <button class="gh" data-r="bc">Balance de sumas y saldos</button>
     <button class="gh" data-r="bg">Balance general</button>
-    <button class="gh" data-r="er">Estado de resultados</button></div><div id="rep"></div>`;
+    <button class="gh" data-r="er">Estado de resultados</button>
+    <button class="act" style="margin-left:auto" data-xlsx="eeff-form158" title="Balance, resultados, flujo, patrimonio, bienes de uso y notas, comparativo con el año anterior">⬇ EEFF para Form. 158</button></div><div id="rep"></div>`;
   const rep = document.getElementById("rep");
   const abrirCta = ()=>rep.querySelectorAll("tr.click").forEach(tr=>tr.onclick=()=>{
     current="mayor"; renderNav(); route().then(()=>{ const f=document.getElementById("my-f");

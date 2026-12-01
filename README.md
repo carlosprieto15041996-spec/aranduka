@@ -132,6 +132,7 @@ proyecto contable/
 │   ├── marangatu.py     Libro de ventas/compras y formulario 120 para la SET (Marangatú)
 │   ├── ocr.py           Lectura de facturas por foto: parser de campos + extractor conectable
 │   ├── export_excel.py  Exportación a Excel (.xlsx): logo, recuadros, fórmulas reales
+│   ├── eeff_form158.py  Planilla <RUC>EF de estados financieros para el Form. 158 (RG 49/14)
 │   ├── importar.py      Carga masiva / migración desde CSV o Excel (plan, terceros, saldos, asientos, facturas)
 │   └── plan_base.py     Plan de cuentas de arranque (código interno PGC; se muestra con numeración paraguaya 1.1.1.01)
 ├── api/
@@ -331,6 +332,7 @@ Con `seguridad_activa = 1`, la interfaz muestra una **pantalla de inicio de sesi
 - **Libro mayor** por cuenta con saldo anterior, movimientos del período y saldo final; buscador y drill-down al comprobante.
 - **Plan de cuentas** en árbol con saldo actual de cada cuenta imputable; clic → libro mayor de esa cuenta.
 - **Estados financieros**: balance de sumas y saldos, **balance general clasificado** (activo corriente / no corriente, con subtotales) y **estado de resultados con subtotales** (utilidad bruta, resultado operativo, resultado del ejercicio).
+- **EEFF para el Form. 158** (Reportes → ⬇ EEFF para Form. 158): planilla `<RUC sin DV>EF.xlsx` comparativa con el año anterior y con los códigos paraguayos: balance general, estado de resultados, flujo de efectivo (indirecto), variación del patrimonio neto, cuadro de revalúo y depreciación de bienes de uso y notas (las partes que no salen de la contabilidad quedan marcadas "[completar por el contador]"). El modelo oficial de los anexos de la RG 49/14 no se pudo obtener: confirmar con el contador el orden de rubros y si Marangatú pide .xls/.ods.
 - **Números en formato contable**: negativos entre paréntesis y en rojo, cero como "–", alineados a la derecha.
 - **Imprimir** (CSS de impresión que oculta la navegación), **Exportar a Excel** y **CSV** en cada informe. El `.xlsx` sale como un papel de trabajo contable: logo en la esquina, encabezado centrado (empresa · informe · período), tablas dentro de un recuadro (bordes), títulos centrados, importes a la derecha (negativos en rojo entre paréntesis) y **fórmulas de Excel reales** en subtotales, totales, saldos con arrastre, saldo deudor/acreedor e IVA a pagar — el archivo recalcula solo.
 
