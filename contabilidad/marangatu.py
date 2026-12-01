@@ -53,8 +53,7 @@ TIPO_ID_CI_EXTRANJERO = 14
 TIPO_ID_SIN_NOMBRE = 15       # "consumidor final" / venta sin identificar
 TIPO_ID_DIPLOMATICO = 16
 TIPO_ID_TRIBUTARIA_EXTERIOR = 17   # documentado para el comprobante 202 (egresos);
-# DUDOSO si aplica también a un proveedor exterior bajo 101/107 (ventas/compras)
-# — no confirmado en la especificación, ver nota en _id_tercero().
+# también para un proveedor exterior bajo 101/107 (ver _id_tercero()).
 
 # Tabla 4 (mismo documento): tipo de comprobante — bloque ventas/compras 101-112
 TIPO_COMPROBANTE = {
@@ -105,16 +104,10 @@ def _fecha_set(iso: str) -> str:
 def _id_tercero(nif: str | None, es_exterior: bool = False) -> tuple[int, str, str]:
     """(tipo_identificacion Tabla 3, identificación SIN dígito verificador, dv).
 
-    DUDOSO: el único código documentado para "exterior" (17 IDENTIFICACIÓN
-    TRIBUTARIA) está atado en la especificación al comprobante 202, que es de
-    Egresos, no de Compras — no hay confirmación oficial de que aplique acá
-    (comprobantes 101/107). Se usa de todos modos cuando `es_exterior=True` y
-    no hay un nif con formato RUC: es la opción menos mala frente a etiquetar
-    un proveedor con nombre conocido (AWS, Google) como TIPO_ID_SIN_NOMBRE
-    ("consumidor final" / venta sin identificar), que es contradictorio
-    cuando sí se conoce y se declara su nombre. Confirmar con el contador
-    antes de depender de esto para importaciones/servicio del exterior con
-    volumen alto.
+    Proveedor del exterior sin RUC: código 17 (IDENTIFICACIÓN TRIBUTARIA)
+    con el identificador fiscal extranjero, también en compras (101/107).
+    Validado en el Manual Maestro de validación fiscal del estudio (dic-2026,
+    instructivo técnico de la RG 90/2021).
     """
     nif = (nif or "").strip()
     num, _, dv = nif.partition("-") if nif else ("", "", "")
@@ -149,10 +142,9 @@ def _imputa_flags(ficha: dict | None) -> tuple[str, str, str]:
     mano, ver `api/main.py::_ficha_fiscal_actual`).
 
     Sin `ficha` (llamada directa, scripts, tests): asume el caso más común —
-    IVA general + IRE general, sin IRP-RSP. DUDOSO: no cubre un cliente mixto
-    (p. ej. con ingresos alcanzados por más de un régimen de renta en el mismo
-    comprobante) — confirmar con el contador antes de depender de esto para
-    un cliente que no sea el caso general."""
+    IVA general + IRE general, sin IRP-RSP. Las columnas IMPUTA_* marcan las
+    obligaciones de la propia empresa que registra, no los regímenes del
+    cliente o proveedor (Manual Maestro, dic-2026, RG 90/2021)."""
     if ficha is None:
         return "S", "S", "N"
     iva = "N" if (ficha.get("regimen_iva") or "").lower() == "ninguno" else "S"

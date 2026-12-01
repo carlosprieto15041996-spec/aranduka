@@ -640,6 +640,7 @@ CREATE TABLE IF NOT EXISTS empresa (
     es_agente_informacion INTEGER NOT NULL DEFAULT 0,  -- obligado a DJ informativas (955/956, nómina)
     tiene_empleados       INTEGER NOT NULL DEFAULT 0,  -- IPS / MTESS / nómina DNIT
     exenta_anticipo_ire   INTEGER NOT NULL DEFAULT 0,  -- promedio de IRE ≤ tope: sin anticipos
+    ips_planilla          TEXT,                        -- zona/código de planilla IPS: fija el día de pago
     inicio_actividades    TEXT,                        -- fecha ISO de inicio de actividades
     obligaciones_ruc      TEXT,                        -- texto libre: lo que muestra el RUC en Marangatú
     activa        INTEGER NOT NULL DEFAULT 1,

@@ -18,8 +18,9 @@ cuota anual se reparte en 12 meses iguales. La última cuota de la vida útil
 asienta el resto exacto.
 
 Fiscalmente (IRE) se toma la depreciación LINEAL según la vida útil fiscal:
-reconciliacion_fiscal() calcula la diferencia con la contable. DUDOSO — a
-confirmar con un contador si la DNIT admite algún método acelerado para el IRE.
+reconciliacion_fiscal() calcula la diferencia con la contable: la DNIT no
+admite métodos acelerados para el IRE (Ley 6380/2019 y Decreto 3182/2019,
+validado en el Manual Maestro del estudio, dic-2026).
 
 Asiento:  (D) 6800 Depreciación   (H) 2800 Depreciación acumulada
 """

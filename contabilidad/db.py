@@ -470,6 +470,7 @@ _MIGRACIONES = [
     ("empresa", "es_agente_informacion", "INTEGER NOT NULL DEFAULT 0"),
     ("empresa", "tiene_empleados", "INTEGER NOT NULL DEFAULT 0"),
     ("empresa", "exenta_anticipo_ire", "INTEGER NOT NULL DEFAULT 0"),
+    ("empresa", "ips_planilla", "TEXT"),
     ("empresa", "inicio_actividades", "TEXT"),
     ("empresa", "obligaciones_ruc", "TEXT"),
     # cuenta de resultado habitual del tercero (imputación automática de facturas)

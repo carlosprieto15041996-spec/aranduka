@@ -1044,6 +1044,8 @@ async function pantallaEmpresas(msg, editar){
         <label style="font-weight:400"><input type="checkbox" id="en-inf" ${ed&&ed.es_agente_informacion?"checked":""}> Obligado a DJ informativas (Registro de comprobantes, nómina)</label>
         <label style="font-weight:400"><input type="checkbox" id="en-emp" ${ed&&ed.tiene_empleados?"checked":""}> Tiene empleados (IPS / MTESS)</label>
         <label style="font-weight:400"><input type="checkbox" id="en-exa" ${ed&&ed.exenta_anticipo_ire?"checked":""}> Exenta de anticipos de IRE</label>
+        <label for="en-ips" style="margin-top:6px">Planilla IPS <span class="muted">(fija el día de pago del IPS)</span></label>
+        <select id="en-ips">${[["","— sin cargar —"],["domestico","Seguro doméstico (día 10)"],["zona_0001_0002","Zona 0001 y 0002 (día 11)"],["zona_0051_9999","Zona 0051 a 9999 (día 14)"],["agro","Cód. 01 y 02, agro (día 14)"],["zona_0006_0008","Zona 0006 a 0008 (día 17)"],["zona_0003_0005","Zona 0003 a 0005 (día 20)"]].map(([k,t])=>`<option value="${k}" ${(ed&&ed.ips_planilla||"")===k?"selected":""}>${t}</option>`).join("")}</select>
         <label for="en-ia" style="margin-top:6px">Inicio de actividades <span class="muted">(opcional)</span></label>
         <input id="en-ia" type="date" value="${v("inicio_actividades")}">
         <label for="en-obl">Obligaciones activas del RUC <span class="muted">(texto de Marangatú)</span></label>
@@ -1156,6 +1158,7 @@ async function pantallaEmpresas(msg, editar){
       es_agente_informacion: document.getElementById("en-inf").checked,
       tiene_empleados: document.getElementById("en-emp").checked,
       exenta_anticipo_ire: document.getElementById("en-exa").checked,
+      ips_planilla: document.getElementById("en-ips").value || null,
       inicio_actividades: document.getElementById("en-ia").value || null,
       obligaciones_ruc: document.getElementById("en-obl").value.trim() || null,
     };

@@ -1175,6 +1175,7 @@ class _FichaFiscalIn(BaseModel):
     es_agente_informacion: Optional[bool] = None
     tiene_empleados: Optional[bool] = None
     exenta_anticipo_ire: Optional[bool] = None
+    ips_planilla: Optional[str] = None
     inicio_actividades: Optional[str] = None
     obligaciones_ruc: Optional[str] = None
 

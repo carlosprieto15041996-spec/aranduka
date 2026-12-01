@@ -45,9 +45,9 @@ def test_vencimiento_anticipos_ire_por_trimestre():
     assert meses == ["05", "07", "09", "11"]
 
 
-def test_vencimiento_obligacion_dudosa_sin_regla_confirmada():
-    # ruc_actualizacion sólo conoce 3 dígitos; term. 0 -> sin fecha
-    assert v.vencimiento("ruc_actualizacion", "2026", "80012340") is None
+def test_vencimiento_actualizacion_ruc_por_terminacion():
+    # RG 79/2021: de marzo (3) a diciembre (2); terminación 0 -> octubre
+    assert v.vencimiento("ruc_actualizacion", "2026", "80012340").startswith("2026-10")
     assert v.vencimiento("ruc_actualizacion", "2026", "80012341").startswith("2026-11")
 
 
@@ -88,7 +88,7 @@ def test_periodos_en_mes():
     assert v.periodos_en_mes(ractu, _ficha(ruc="80012341"), "2026-11") == ["2026"]   # dígito 1 -> nov
     assert v.periodos_en_mes(ractu, _ficha(ruc="80012341"), "2026-04") == []
     assert v.periodos_en_mes(ractu, _ficha(ruc="80012345"), "2026-05") == ["2026"]   # dígito 5 -> may
-    assert v.periodos_en_mes(ractu, _ficha(ruc="80012344"), "2026-04") == []         # dígito 4: sin mes
+    assert v.periodos_en_mes(ractu, _ficha(ruc="80012344"), "2026-04") == ["2026"]   # dígito 4 -> abr
 
 
 # ---------------------------------------------------------------- estado + grilla
@@ -237,9 +237,40 @@ def test_eeff_usa_el_calendario_de_informativas():
 
 
 def test_reglas_confirmadas_ya_no_son_dudosas():
-    for slug in ("reg_comprobantes_mensual", "anticipo_ire", "anticipo_ire_simple", "ire_simple_f501",
+    for slug in ("reg_comprobantes_mensual", "reg_comprobantes_anual", "ips_obrero_patronal",
+                 "ruc_actualizacion", "anticipo_ire", "anticipo_ire_simple", "ire_simple_f501",
                  "resimple_pago", "resimple_f502", "irp_capital_f516", "ret_idu_f526"):
         assert not v.POR_SLUG[slug].dudoso, slug
-    for slug in ("reg_comprobantes_anual", "eeff_948", "nomina_dnit", "ips_obrero_patronal",
-                 "mtess_reop", "ruc_actualizacion"):
+    for slug in ("eeff_948", "nomina_dnit", "mtess_reop"):
         assert v.POR_SLUG[slug].dudoso, slug
+
+
+# ------------------------------------------- Manual Maestro (dic-2026)
+def test_ips_vence_segun_la_planilla():
+    assert v.vencimiento("ips_obrero_patronal", "2026-09", "80012345") is None   # sin planilla
+    assert v.vencimiento("ips_obrero_patronal", "2026-09", "80012345",
+                         ips_planilla="zona_0001_0002") == "2026-10-12"        # 11 es domingo
+    assert v.vencimiento("ips_obrero_patronal", "2026-09", "80012345",
+                         ips_planilla="domestico") == "2026-10-12"       # 10 es sábado
+    assert v.vencimiento("ips_obrero_patronal", "2026-10", "80012345",
+                         ips_planilla="zona_0003_0005") == "2026-11-20"
+
+
+def test_eeff_y_nomina_dnit_alcance():
+    simple = {o.slug for o in v.obligaciones_de(_ficha(regimen_renta="ire_simple"))}
+    assert "eeff_948" not in simple
+    con_emp = {o.slug for o in v.obligaciones_de(_ficha(tiene_empleados=True))}
+    assert "nomina_dnit" not in con_emp and {"ips_obrero_patronal", "mtess_reop"} <= con_emp
+
+
+def test_registro_anual_956_usa_calendario_de_informativas():
+    # cierre dic-2026, RUC 0: febrero 2027, día 8 (informativas)
+    assert v.vencimiento("reg_comprobantes_anual", "2026", "80012340", 12) == "2027-02-08"
+
+
+def test_ficha_guarda_la_planilla_ips(control):
+    e = empresas.crear(control, "Con IPS SA", "80017726-6",
+                       ficha={"tiene_empleados": True, "ips_planilla": "zona_0006_0008"})
+    assert v.ficha_fiscal(empresas.obtener(control, e["slug"])).ips_planilla == "zona_0006_0008"
+    with pytest.raises(empresas.ErrorEmpresa):
+        empresas.actualizar(control, e["slug"], {"ips_planilla": "zona_9"})

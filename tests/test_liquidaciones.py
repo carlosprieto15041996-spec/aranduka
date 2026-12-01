@@ -210,8 +210,13 @@ def test_anticipos_mora_sobre_cuota_vencida_sin_pagar(con):
     p = anticipos.plan(con, 2027, "IRE")   # cuota 1 vence 2027-05-15, monto 10M
     r = anticipos.mora(con, 2027, "IRE", a_fecha="2027-06-14")   # 30 días de atraso
     assert r["cuotas_vencidas"][0]["dias_atraso"] == 30
-    assert r["cuotas_vencidas"][0]["recargo"] == round(10_000_000 * 0.01, 2)   # 1%/mes por defecto
+    assert r["cuotas_vencidas"][0]["recargo"] == round(10_000_000 * 0.015, 2)  # 1,5%/mes (Dto. 10.768/13)
     assert r["total_recargo"] == r["cuotas_vencidas"][0]["recargo"]
+    assert r["cuotas_vencidas"][0]["multa"] == 400_000          # 1er mes de atraso: 4%
+    assert r["total_a_pagar_extra"] == 550_000
+    r3 = anticipos.mora(con, 2027, "IRE", a_fecha="2027-11-15")  # 184 días: 7º mes -> tope 12%
+    assert r3["cuotas_vencidas"][0]["multa"] == 1_200_000
+    assert anticipos.mora(con, 2027, "IRE", a_fecha="2027-06-15")["cuotas_vencidas"][0]["multa"] == 600_000
 
     anticipos.pagar(con, p[0]["id"], "2027-05-14")   # pagada A TIEMPO: no genera mora
     r2 = anticipos.mora(con, 2027, "IRE", a_fecha="2027-06-14")

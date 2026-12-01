@@ -20,18 +20,21 @@ class ErrorEmpresa(Exception):
 _COLS = ("id, slug, nombre, ruc, dv, tipo_persona, regimen_iva, regimen_renta, "
          "mes_cierre, actividad, email, telefono, notas, "
          "es_agente_retencion, es_agente_percepcion, es_agente_informacion, "
-         "tiene_empleados, exenta_anticipo_ire, inicio_actividades, obligaciones_ruc, "
+         "tiene_empleados, exenta_anticipo_ire, ips_planilla, inicio_actividades, obligaciones_ruc, "
          "activa, creado_en")
 
 TIPOS_PERSONA = ("fisica", "juridica")
 REGIMENES_IVA = ("general", "simplificado", "ninguno")
 REGIMENES_RENTA = ("ire_general", "ire_simple", "resimple", "irp", "ninguno")
+# zona / código de planilla del IPS (ver vencimientos.IPS_DIA_POR_PLANILLA)
+PLANILLAS_IPS = ("domestico", "zona_0001_0002", "zona_0051_9999", "agro",
+                 "zona_0006_0008", "zona_0003_0005")
 # campos booleanos de la ficha fiscal (0/1); se preservan aunque lleguen como False
 CAMPOS_FISCAL_BOOL = ("es_agente_retencion", "es_agente_percepcion", "es_agente_informacion",
                       "tiene_empleados", "exenta_anticipo_ire")
 CAMPOS_FICHA = ("nombre", "ruc", "tipo_persona", "regimen_iva", "regimen_renta",
                 "mes_cierre", "actividad", "email", "telefono", "notas",
-                "inicio_actividades", "obligaciones_ruc", *CAMPOS_FISCAL_BOOL)
+                "inicio_actividades", "obligaciones_ruc", "ips_planilla", *CAMPOS_FISCAL_BOOL)
 
 
 def _ruc_y_dv(ruc: str | None):
@@ -94,6 +97,11 @@ def _normalizar_ficha(datos: dict) -> dict:
             except ValueError:
                 raise ErrorEmpresa("inicio_actividades debe ser una fecha AAAA-MM-DD")
         out["inicio_actividades"] = v or None
+    if "ips_planilla" in datos:
+        v = (datos["ips_planilla"] or "").strip().lower() or None
+        if v is not None and v not in PLANILLAS_IPS:
+            raise ErrorEmpresa(f"ips_planilla: valor no válido ({v})")
+        out["ips_planilla"] = v
     for campo in CAMPOS_FISCAL_BOOL:
         if campo in datos:              # 'in', no .get(): no perder un False explícito
             out[campo] = 1 if datos[campo] else 0

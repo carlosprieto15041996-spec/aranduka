@@ -32,10 +32,21 @@ DIA_PERPETUO = {0: 7, 1: 9, 2: 11, 3: 13, 4: 15, 5: 17, 6: 19, 7: 21, 8: 23, 9: 
 # (Vencimiento Ley 6380/19, RG 38/2020): 0→8, 1→10 … 9→26.
 DIA_DJI = {d: min(DIA_PERPETUO[d] + 1, 28) for d in range(10)}
 
-# Actualización anual del RUC (RG 79/2021): mes por última cifra. 5, 6, 9 y 1
-# salen de las notas de los calendarios mensuales DNIT (may-25, jun-25, set-24,
-# nov-25); 2 y 3 no están confirmados. El resto queda sin fecha.
-MES_ACT_RUC = {1: 11, 2: 12, 3: 3, 5: 5, 6: 6, 9: 9}
+# Actualización anual del RUC (RG 79/2021): mes por última cifra, de marzo
+# (3) a diciembre (2). Portal DNIT "Actualización obligatoria anual de datos
+# de contribuyentes" (21/03/2025).
+MES_ACT_RUC = {3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9, 0: 10, 1: 11, 2: 12}
+
+# IPS: el día de pago de la planilla obrero-patronal depende de la zona o código
+# de planilla del número patronal (portal IPS, Res. C.A. 090-024/2008).
+IPS_DIA_POR_PLANILLA = {
+    "domestico": 10,          # Seguro Doméstico
+    "zona_0001_0002": 11,
+    "zona_0051_9999": 14,
+    "agro": 14,               # Cód. 01 y 02 (agricultura y ganadería)
+    "zona_0006_0008": 17,
+    "zona_0003_0005": 20,
+}
 
 # alias de compatibilidad — estudio.py lo re-exporta
 VENCIMIENTO_SET = DIA_PERPETUO
@@ -81,6 +92,7 @@ class FichaFiscal:
     es_agente_informacion: bool
     tiene_empleados: bool
     exenta_anticipo_ire: bool
+    ips_planilla: str | None = None
 
 
 def ficha_fiscal(emp) -> FichaFiscal:
@@ -102,6 +114,7 @@ def ficha_fiscal(emp) -> FichaFiscal:
         es_agente_informacion=bool(g("es_agente_informacion")),
         tiene_empleados=bool(g("tiene_empleados")),
         exenta_anticipo_ire=bool(g("exenta_anticipo_ire")),
+        ips_planilla=g("ips_planilla") or None,
     )
 
 
@@ -137,7 +150,7 @@ CATALOGO: list[Obligacion] = [
                "mensual", "dji", lambda f: f.es_agente_informacion, abrev="Reg. 955"),
     Obligacion("reg_comprobantes_anual", "Registro anual de comprobantes", "Registros", "241", "956",
                "anual", "cierre_mas_meses", lambda f: f.es_agente_informacion and f.regimen_iva == "ninguno",
-               params={"meses": 2}, dudoso=True, abrev="Reg. 956"),
+               params={"meses": 2, "tabla": "dji"}, abrev="Reg. 956"),
     # ---- Retenciones ----
     Obligacion("ret_iva_f122", "Retención de IVA — Formulario 122", "Retenciones", "122", "221",
                "mensual", "dia_fijo_mes", lambda f: f.es_agente_retencion,
@@ -176,11 +189,12 @@ CATALOGO: list[Obligacion] = [
     Obligacion("resimple_f502", "RESIMPLE — DJ anual — Formulario 502", "Renta", "502", "",
                "anual", "cierre_mas_meses", lambda f: f.regimen_renta == "resimple",
                params={"meses": 2}),
-    # EEFF: mismo mes que la DJ del IRE pero con el calendario DJI. Sigue dudoso
-    # porque la DNIT lo prorroga casi todos los años (p. ej. RG 29/2025, RG 50/2026).
+    # EEFF: mismo mes que la DJ del IRE pero con el calendario DJI; sólo IRE
+    # general (no IRE SIMPLE). Sigue dudoso porque la DNIT lo prorroga casi
+    # todos los años (p. ej. RG 29/2025, RG 50/2026).
     Obligacion("eeff_948", "Estados financieros — obligación 948", "Renta", "", "948",
                "anual", "cierre_mas_meses",
-               lambda f: f.tipo_persona == "juridica" and f.regimen_renta in ("ire_general", "ire_simple"),
+               lambda f: f.tipo_persona == "juridica" and f.regimen_renta == "ire_general",
                params={"meses": 4, "tabla": "dji"}, dudoso=True, abrev="EEFF 948"),
     # ---- Renta personal ----
     Obligacion("irp_f515", "DJ anual de IRP — Formulario 515", "Renta", "515", "",
@@ -190,19 +204,24 @@ CATALOGO: list[Obligacion] = [
                "anual", "cierre_mas_meses", lambda f: f.regimen_renta == "irp",
                params={"meses": 3}, requiere_pago=True),
     # ---- Laboral ----
+    # La nómina de personal NO es una obligación periódica ante la DNIT: el
+    # personal se informa al MTESS (REOP) y al IPS. Se deja en el catálogo sin
+    # aplicar a nadie, para no romper registros guardados con este slug.
     Obligacion("nomina_dnit", "Nómina de personal (DNIT)", "Laboral", "", "",
-               "anual", "cierre_mas_meses", lambda f: f.tiene_empleados,
+               "anual", "cierre_mas_meses", lambda f: False,
                params={"meses": 3}, dudoso=True, abrev="Nómina"),
     Obligacion("ips_obrero_patronal", "IPS — aporte obrero-patronal", "Laboral", "", "",
-               "mensual", "dia_fijo_mes", lambda f: f.tiene_empleados,
-               params={"dia": 20}, requiere_pago=True, presenta_sin_movimiento=True, dudoso=True,
-               abrev="IPS"),
-    Obligacion("mtess_reop", "MTESS — Sistema REOP", "Laboral", "", "",
+               "mensual", "ips_planilla", lambda f: f.tiene_empleados,
+               requiere_pago=True, presenta_sin_movimiento=True, abrev="IPS"),
+    # Res. MTESS 462/2026: Libro de Información Laboral digital, comunicado y
+    # confirmado mes a mes en el REOP (requisito del Certificado Laboral desde
+    # el 01/06/2026). No hay un día del mes publicado: sigue dudoso.
+    Obligacion("mtess_reop", "MTESS — Libro de Información Laboral (REOP)", "Laboral", "", "",
                "mensual", "dia_fijo_mes", lambda f: f.tiene_empleados,
                params={"dia": 15}, dudoso=True, abrev="MTESS"),
     # ---- RUC ----
     Obligacion("ruc_actualizacion", "Actualización anual del RUC", "RUC", "", "",
-               "anual", "mes_por_ruc", lambda f: True, dudoso=True, abrev="Act. RUC"),
+               "anual", "mes_por_ruc", lambda f: True, abrev="Act. RUC"),
     Obligacion("timbrado", "Vencimiento del timbrado", "RUC", "", "",
                "eventual", "timbrado", lambda f: f.regimen_iva != "ninguno", abrev="Timbrado"),
 ]
@@ -228,7 +247,8 @@ def _mes_anticipo_ire(mes_cierre: int, k: int, meses_dj: int = 4) -> int:
     return ((mes_cierre + meses_dj + 2 * k - 1) % 12) or 12
 
 
-def _fecha_nominal(o: Obligacion, periodo: str, ruc, mes_cierre: int) -> date | None:
+def _fecha_nominal(o: Obligacion, periodo: str, ruc, mes_cierre: int,
+                   ips_planilla: str | None = None) -> date | None:
     """Fecha de vencimiento ANTES de trasladar al día hábil. None si la regla
     necesita el RUC y no hay, o si es una obligación sin fecha calculable."""
     r = o.regla
@@ -240,6 +260,12 @@ def _fecha_nominal(o: Obligacion, periodo: str, ruc, mes_cierre: int) -> date | 
         if dia is None:
             return None
         a, m = _sumar_meses(int(periodo[:4]), int(periodo[5:7]), 1 if r == "perpetuo" else 2)
+        return _acota(a, m, dia)
+    if r == "ips_planilla":
+        dia = IPS_DIA_POR_PLANILLA.get(ips_planilla or "")
+        if dia is None:
+            return None                 # sin zona de planilla cargada: sin fecha
+        a, m = _sumar_meses(int(periodo[:4]), int(periodo[5:7]), 1)
         return _acota(a, m, dia)
     if r == "dia_fijo_mes":
         a, m = _sumar_meses(int(periodo[:4]), int(periodo[5:7]), 1)
@@ -271,14 +297,14 @@ def _fecha_nominal(o: Obligacion, periodo: str, ruc, mes_cierre: int) -> date | 
 
 
 def vencimiento(obligacion: str, periodo: str, ruc, mes_cierre: int = 12,
-                *, con_control=None) -> str | None:
+                *, con_control=None, ips_planilla: str | None = None) -> str | None:
     """Fecha ISO 'AAAA-MM-DD' del vencimiento, YA trasladada al primer día hábil
     siguiente (sábados, domingos y feriados nacionales PY). None si no aplica o
     falta el RUC cuando la regla lo necesita."""
     o = POR_SLUG.get(obligacion)
     if o is None:
         return None
-    base = _fecha_nominal(o, periodo, ruc, mes_cierre)
+    base = _fecha_nominal(o, periodo, ruc, mes_cierre, ips_planilla)
     if base is None:
         return None
     return feriados.dia_habil_siguiente(base, con_control).isoformat()
@@ -356,7 +382,8 @@ _CELDA_COLS = ("presentado", "presentado_en", "acuse", "monto_declarado", "pagad
 
 def _celda(o: Obligacion, periodo: str, ficha: FichaFiscal, fila: dict | None,
           hoy: str, dias_aviso: int, con_control=None) -> dict:
-    vence = vencimiento(o.slug, periodo, ficha.ruc, ficha.mes_cierre, con_control=con_control)
+    vence = vencimiento(o.slug, periodo, ficha.ruc, ficha.mes_cierre, con_control=con_control,
+                         ips_planilla=ficha.ips_planilla)
     est = semaforo(fila, o, vence, hoy, dias_aviso)
     out = {
         "obligacion": o.slug, "etiqueta": o.etiqueta, "grupo": o.grupo,
@@ -418,7 +445,8 @@ def marcar(con_control, slug: str, obligacion: str, periodo: str, cambios: dict,
     if emp is None:
         raise ValueError("la empresa no existe")
     ficha = ficha_fiscal(emp)
-    vence = vencimiento(obligacion, periodo, ficha.ruc, ficha.mes_cierre, con_control=con_control)
+    vence = vencimiento(obligacion, periodo, ficha.ruc, ficha.mes_cierre, con_control=con_control,
+                         ips_planilla=ficha.ips_planilla)
 
     campos = {k: cambios[k] for k in _CELDA_COLS if k in cambios}
     for flag, sello in (("presentado", "presentado_en"), ("pagado", "pagado_en")):
@@ -596,7 +624,8 @@ def avisos(con_control, *, hoy: str | None = None, dias_aviso: int | None = None
                 continue
             # el período que se declara / vence en este mes calendario
             for per in periodos_en_mes(o, ficha, per_actual):
-                v = vencimiento(o.slug, per, ficha.ruc, ficha.mes_cierre, con_control=con_control)
+                v = vencimiento(o.slug, per, ficha.ruc, ficha.mes_cierre, con_control=con_control,
+                         ips_planilla=ficha.ips_planilla)
                 if not v:
                     continue
                 fila = con_control.execute(
@@ -694,7 +723,8 @@ def recalcular(con_control, periodo: str | None = None) -> int:
             f = fichas[r["empresa_slug"]] = ficha_fiscal(emp) if emp else False
         if not f:
             continue
-        v = vencimiento(r["obligacion"], r["periodo"], f.ruc, f.mes_cierre, con_control=con_control)
+        v = vencimiento(r["obligacion"], r["periodo"], f.ruc, f.mes_cierre, con_control=con_control,
+                        ips_planilla=f.ips_planilla)
         con_control.execute("UPDATE presentacion SET vence = ? WHERE id = ?", (v, r["id"]))
         n += 1
     con_control.commit()

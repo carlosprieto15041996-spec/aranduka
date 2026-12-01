@@ -93,25 +93,35 @@ def plan(con: sqlite3.Connection, anio: int, tipo: str = "IRE", *,
 
 def mora(con: sqlite3.Connection, anio: int, tipo: str | None = None,
         a_fecha: str | None = None) -> dict:
-    """Recargo moratorio estimado de las cuotas vencidas y sin pagar.
+    """Recargo estimado de las cuotas vencidas y sin pagar (Ley 125/1991 art. 171):
 
-    DUDOSO: la tasa de mora exacta a aplicar (interés resarcitorio de la SET,
-    hoy referenciado a la tasa BCP) no está confirmada con un contador; usa
-    `mora_tasa_mensual` de config (por defecto 1%/mes) hasta confirmarla.
+    - interés moratorio: 1,5% mensual, día por día (Decreto 10.768/2013;
+      configurable en `mora_tasa_mensual`);
+    - multa por mora escalonada según los meses de atraso: 4%, 6%, 8%, 10% y
+      12% desde el 5º mes (`mora_multa_escala`, separada por comas).
+
+    Es una estimación: el monto exacto lo liquida Marangatú al generar la boleta.
     """
     a_fecha = a_fecha or date.today().isoformat()
-    tasa_mensual = config.get_float(con, "mora_tasa_mensual", 0.01)
+    tasa_mensual = config.get_float(con, "mora_tasa_mensual", 0.015)
+    escala = [float(x) for x in str(config.get(con, "mora_multa_escala", "0.04,0.06,0.08,0.10,0.12")
+                                    ).split(",") if x.strip()]
     filas = []
-    total_recargo = 0.0
+    total_recargo = total_multa = 0.0
     for a in listar(con, anio, tipo):
         if a["pagado"] or a["vencimiento"] >= a_fecha:
             continue
         dias = (date.fromisoformat(a_fecha) - date.fromisoformat(a["vencimiento"])).days
         recargo = round(a["monto"] * tasa_mensual * dias / 30, 2)
+        meses = -(-dias // 30)                          # mes de atraso iniciado cuenta entero
+        multa = round(a["monto"] * escala[min(meses, len(escala)) - 1], 2) if escala else 0.0
         total_recargo += recargo
-        filas.append({**a, "dias_atraso": dias, "recargo": recargo})
+        total_multa += multa
+        filas.append({**a, "dias_atraso": dias, "recargo": recargo, "multa": multa})
     return {"anio": anio, "a_fecha": a_fecha, "tasa_mensual": tasa_mensual,
-            "cuotas_vencidas": filas, "total_recargo": round(total_recargo, 2)}
+            "cuotas_vencidas": filas, "total_recargo": round(total_recargo, 2),
+            "total_multa": round(total_multa, 2),
+            "total_a_pagar_extra": round(total_recargo + total_multa, 2)}
 
 
 def listar(con: sqlite3.Connection, anio: int, tipo: str | None = None) -> list[dict]:
