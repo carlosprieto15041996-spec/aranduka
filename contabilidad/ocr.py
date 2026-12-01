@@ -1205,6 +1205,13 @@ def _extraer(ruta: str, t_ini: float) -> dict:
     except ErrorOCR:
         if mejor["motor"]:
             return mejor
+        if tareas or _VISION_KEY:
+            # hay IA configuradas pero ninguna pudo leer (casi siempre: sin cupo
+            # por ahora). Decirlo así, no "no hay motor de lectura disponible".
+            raise ErrorOCR(
+                "Las IA de lectura no pudieron leer la foto en este momento (sin cupo "
+                "o sin respuesta). Probá de nuevo en unos minutos o cargá la factura "
+                f"a mano. Detalle: {str(err)[:160] if err else 'sin respuesta'}") from err
         raise
     corrio = False
     for ext in motores:

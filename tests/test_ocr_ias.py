@@ -274,3 +274,29 @@ def test_lee_claves_numeradas_del_entorno():
     assert ocr.claves_del_entorno(("ARANDUKA_GEMINI_API_KEY", "GEMINI_API_KEY"), env) == "g0,g1,g2"
     ocr.configurar_libres(True, env)
     assert ocr._LIBRES["Groq"]["claves"] == ["q1"]
+
+def test_sin_cupo_en_todas_y_sin_tesseract_lo_dice_claro(tmp_path, monkeypatch):
+    def falla(*a, **k):
+        raise ocr.ErrorOCR("Gemini: sin cupo por ahora (todos sus modelos en espera)")
+
+    monkeypatch.setattr(ocr, "_gemini_campos", falla)
+    monkeypatch.setattr(ocr, "_libre_campos", falla)
+
+    def sin_motores(ruta):
+        raise ocr.ErrorOCR("No hay motor de lectura disponible.")
+
+    monkeypatch.setattr(ocr, "_motores", sin_motores)
+    ocr.configurar_gemini("g")
+    ocr.configurar_libres(True, {"GROQ_API_KEY": "a"})
+    with pytest.raises(ocr.ErrorOCR) as e:
+        ocr.extraer(_foto(tmp_path))
+    assert "sin cupo" in str(e.value) and "No hay motor" not in str(e.value)
+
+
+def test_sin_ia_configurada_sigue_el_aviso_de_motor(tmp_path, monkeypatch):
+    def sin_motores(ruta):
+        raise ocr.ErrorOCR("No hay motor de lectura disponible.")
+
+    monkeypatch.setattr(ocr, "_motores", sin_motores)
+    with pytest.raises(ocr.ErrorOCR, match="No hay motor"):
+        ocr.extraer(_foto(tmp_path))
