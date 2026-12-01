@@ -101,7 +101,46 @@ def leer_xml(xml: str) -> dict:
         "iva5": _num(_texto(de, "dIVA5")),
         "iva10": _num(_texto(de, "dIVA10")),
         "items": items,
+        "firmado": any(_sin_ns(el.tag) == "Signature" for el in raiz.iter()),
     }
+
+
+def borrador_compra(con: sqlite3.Connection, xml: str, usuario: str = "sistema") -> dict:
+    """Para "Cargar por foto" con un .xml: lee el DE del proveedor, lo guarda en
+    recibidas (el documento legal es el XML) y devuelve los `campos` del borrador
+    de compra, con el mismo formato que la lectura por foto. Al registrar la
+    factura con ese CDC queda vinculada (ver facturas.registrar)."""
+    d = leer_xml(xml)
+    propio = re.sub(r"\D", "", config.get(con, "fe_ruc", "") or "").lstrip("0")
+    if propio and d["ruc_emisor"].lstrip("0") == propio:
+        raise ErrorFE("Ese comprobante lo emitió esta misma empresa: las ventas electrónicas "
+                      "se registran al emitirlas, no importando su XML")
+    if d["tipo_de"] != "01":
+        raise ErrorFE(f"Por acá se carga una factura electrónica; esto es "
+                      f"{TIPOS_DE.get(d['tipo_de'], d['tipo_de'])}: importalo en Facturas "
+                      "electrónicas recibidas")
+    dup = con.execute("SELECT numero FROM factura WHERE cdc = ? AND estado != 'ANULADA'",
+                      (d["cdc"],)).fetchone()
+    if dup:
+        raise ErrorFE(f"Ese comprobante ya está cargado (factura {dup['numero']}, CDC {d['cdc']})")
+    previo = con.execute("SELECT evento FROM de_recibido WHERE cdc = ?", (d["cdc"],)).fetchone()
+    if previo is None:
+        importar_xml(con, xml, usuario)            # controla el RUC del receptor
+    elif previo["evento"] in ("DISCONFORMIDAD", "DESCONOCIMIENTO"):
+        raise ErrorFE(f"Marcaste {previo['evento'].lower()} sobre este documento: no se registra")
+    revisar = []
+    if not d["firmado"]:
+        revisar.append("El XML no trae la firma digital: verificá el CDC en e-Kuatia antes de "
+                       "tomar el crédito fiscal.")
+    revisar.append("Verificá que el CDC figure como «Aprobado» en e-Kuatia (QR del KuDE) antes "
+                   "de deducir el IVA y el gasto.")
+    ruc = f"{d['ruc_emisor']}-{d['dv_emisor']}" if d["dv_emisor"] else d["ruc_emisor"]
+    return {"cdc": d["cdc"], "tipo_de": d["tipo_de"], "timbrado": d["timbrado"],
+            "numero": d["numero"], "fecha": d["fecha_emision"], "ruc_emisor": ruc,
+            "nombre_emisor": d["nombre_emisor"], "ruc_receptor": d["ruc_receptor"],
+            "nombre_receptor": d["nombre_receptor"], "condicion": d["condicion"],
+            "items": d["items"], "total": d["total"], "iva_10": d["iva10"], "iva_5": d["iva5"],
+            "confianza": 1.0, "monto_dudoso": False, "revisar": revisar, "ruc": ruc}
 
 
 def importar_xml(con: sqlite3.Connection, xml: str, usuario: str = "sistema") -> dict:
@@ -167,7 +206,7 @@ def registrar_compra(con: sqlite3.Connection, recibido_id: int, *, cuenta: str |
             [facturas.Item(i["descripcion"], i["precio_unitario"], i["cantidad"], i["iva_tasa"])
              for i in d["items"]],
             timbrado=r["timbrado"], condicion=d["condicion"], cuenta=cuenta,
-            usuario=usuario, commit=False)
+            origen="INTEGRACION", cdc=r["cdc"], usuario=usuario, commit=False)
         con.execute("UPDATE de_recibido SET factura_id = ? WHERE id = ?", (fid, recibido_id))
         auditar(con, "registrar_compra", "de_recibido", recibido_id, f"factura {fid}", usuario)
         con.commit()

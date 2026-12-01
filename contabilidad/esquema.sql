@@ -409,6 +409,7 @@ CREATE TABLE IF NOT EXISTS factura (
     imagen        TEXT,
     estado        TEXT NOT NULL DEFAULT 'REGISTRADA' CHECK (estado IN ('REGISTRADA','ANULADA')),
     centro_costo  TEXT REFERENCES centro_costo(codigo),   -- de la línea de ingreso/gasto
+    cdc           TEXT,                                   -- CDC si es un comprobante electrónico SIFEN
     creado_en     TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ix_factura_num ON factura(tipo, tercero_id, numero);

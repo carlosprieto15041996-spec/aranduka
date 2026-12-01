@@ -35,6 +35,7 @@ from datetime import date
 
 from . import config
 from .db import auditar
+from .facturacion_electronica import validar_cdc
 
 
 class ErrorConsulta(Exception):
@@ -199,6 +200,8 @@ def _cdc_por_registro(con) -> dict:
         m[("nota", r["id"])] = r["cdc"]
     for r in con.execute("SELECT factura_id, cdc FROM de_recibido WHERE factura_id IS NOT NULL"):
         m[("factura", r["factura_id"])] = r["cdc"]
+    for r in con.execute("SELECT id, cdc FROM factura WHERE cdc IS NOT NULL"):
+        m[("factura", r["id"])] = r["cdc"]
     return m
 
 
@@ -349,10 +352,8 @@ def registrar_compras(con: sqlite3.Connection, texto: str, claves: list[str], *,
             fid = facturas.registrar(
                 con, "COMPRA", tercero_id, f["numero"], f["fecha"], items,
                 timbrado=f["timbrado"] or None, condicion=f["condicion"], cuenta=cuenta,
+                origen="INTEGRACION", cdc=f["cdc"] if validar_cdc(f["cdc"]) else None,
                 usuario=usuario, commit=False)
-            if f["cdc"]:
-                con.execute("UPDATE de_recibido SET factura_id = ? WHERE cdc = ? AND factura_id IS NULL",
-                            (fid, f["cdc"]))
             auditar(con, "registrar_desde_marangatu", "factura", fid, f["cdc"] or k, usuario)
             creadas.append({"factura_id": fid, "numero": f["numero"], "proveedor": f["nombre_emisor"],
                             "total": f["total"]})
