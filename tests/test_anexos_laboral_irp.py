@@ -33,7 +33,7 @@ def test_libro_laboral_marca_meses_sin_liquidar(con):
     assert abril[cab.index("Estado")] == "SIN LIQUIDAR"
     assert not any(f[0] == "Enero" for f in det)        # todavía no había ingresado
 
-    ctrl = {f[0]: f[3] for f in _hoja(data, "Control de los 12 meses")[1:] if f[0]}
+    ctrl = {f[0]: f[4] for f in _hoja(data, "Control de los 12 meses")[1:] if f[0]}
     assert ctrl["Enero"] == "Sin personal"
     assert ctrl["Marzo"] == "Completo"
     assert ctrl["Abril"] == "Faltan 1"

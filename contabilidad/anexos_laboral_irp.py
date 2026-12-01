@@ -169,8 +169,10 @@ def libro_informacion_laboral(con, desde=None, hasta=None) -> bytes:
         {"t": "Mes", "k": "mes", "w": 14},
         {"t": "Trabajadores", "k": "trabajadores", "num": True, "w": 14, "fmt": "0"},
         {"t": "Con liquidación", "k": "liquidados", "num": True, "w": 16, "fmt": "0"},
+        {"t": "Sin liquidar", "k": "faltan", "num": True, "w": 13, "fmt": "0",
+         "rowf": lambda L, r, r1: f"={L['trabajadores']}{r}-{L['liquidados']}{r}"},
         {"t": "Estado", "k": "estado", "w": 18, "align": "center"},
-    ], control, dec, sumar=[])
+    ], control, dec, sumar=["faltan"])
     _nota(ws, "Res. MTESS 462/2026 art. 8: sin los 12 meses comunicados el libro no se confirma y "
               "la multa es de 10, 20 o 30 jornales mínimos (hasta 30, 31 a 50 o más de 50 trabajadores).")
 
