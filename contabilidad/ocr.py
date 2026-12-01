@@ -77,6 +77,9 @@ _GEMINI_ESCALA = 0.75
 # Tope por intento: el endpoint /facturas/ocr tiene que responder antes de que lo
 # corte el navegador o el proxy de Render (~100 s). Con 2 modelos: ~90 s peor caso.
 _GEMINI_TIMEOUT = int(os.environ.get("ARANDUKA_GEMINI_TIMEOUT", "34"))
+# Groq (y otras APIs detrás de Cloudflare) rechazan con 403 el User-Agent por
+# defecto "Python-urllib/x.y", aunque la clave sea válida. Mandar uno propio.
+_USER_AGENT = "Aranduka-OCR/1.0"
 
 
 def configurar_vision(api_key: str | None, modelo: str | None = None,
@@ -182,7 +185,7 @@ def _probar_una(prov: str, clave: str, modelos: list[str], timeout: float = 15) 
     """Un pedido liviano (listar modelos) para saber si la clave sirve. No gasta
     cupo de lectura. Devuelve {estado, detalle, modelos_faltantes} sin la clave."""
     import urllib.request
-    hdr = {"Accept": "application/json"}
+    hdr = {"Accept": "application/json", "User-Agent": _USER_AGENT}
     if prov == "Gemini":
         hdr["x-goog-api-key"] = clave
     elif prov == "Anthropic":
@@ -766,7 +769,8 @@ def _gemini_campos(ruta: str, insistir_items: bool = False, plazo: float = 55,
         url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
                f"{modelo}:generateContent")
         req = urllib.request.Request(url, data=data, method="POST", headers={
-            "Content-Type": "application/json", "x-goog-api-key": clave})
+            "Content-Type": "application/json", "User-Agent": _USER_AGENT,
+            "x-goog-api-key": clave})
         resp = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
         return _json_de(resp["candidates"][0]["content"]["parts"][0]["text"], "Gemini")
 
@@ -794,6 +798,7 @@ def _libre_campos(nombre: str, ruta: str, insistir_items: bool = False, plazo: f
         }
         req = urllib.request.Request(p["url"], data=json.dumps(cuerpo).encode(), method="POST",
                                      headers={"Content-Type": "application/json",
+                                              "User-Agent": _USER_AGENT,
                                               "Authorization": f"Bearer {clave}"})
         resp = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
         contenido = resp["choices"][0]["message"]["content"]

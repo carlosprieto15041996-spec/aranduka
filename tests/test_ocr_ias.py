@@ -333,3 +333,25 @@ def test_probar_claves_dice_cual_anda_sin_mostrarlas(monkeypatch):
     assert r["Groq"]["clave 1"]["estado"] == "clave inválida"
     assert r["Mistral"]["clave 1"]["modelos_que_no_existen"] == ["pixtral-99"]
     assert "g-buena" not in str(r) and "q" not in str(r["Groq"])
+
+
+def test_ias_libres_mandan_user_agent_propio(tmp_path, monkeypatch):
+    # Groq responde 403 al User-Agent por defecto de urllib (Python-urllib).
+    import json as _json
+    import urllib.request
+    foto = tmp_path / "f.jpg"
+    foto.write_bytes(b"\xff\xd8\xff\xe0" + b"0" * 64)
+    ocr.configurar_libres(True, {"ARANDUKA_GROQ_API_KEY": "k"})
+    vistos = []
+
+    class _Resp:
+        def read(self):
+            return _json.dumps({"choices": [{"message": {"content": '{"total": 1}'}}]}).encode()
+
+    def _abrir(req, timeout=None):
+        vistos.append(req.get_header("User-agent"))
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _abrir)
+    ocr._libre_campos("Groq", str(foto))
+    assert vistos and all(v and not v.startswith("Python-urllib") for v in vistos)
