@@ -409,6 +409,8 @@ CREATE TABLE IF NOT EXISTS factura (
     imagen        TEXT,
     estado        TEXT NOT NULL DEFAULT 'REGISTRADA' CHECK (estado IN ('REGISTRADA','ANULADA')),
     centro_costo  TEXT REFERENCES centro_costo(codigo),   -- de la línea de ingreso/gasto
+    cdc           TEXT,                                   -- CDC si es un comprobante electrónico SIFEN
+    evento_sifen  TEXT,                                   -- último evento del receptor (conformidad…)
     creado_en     TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ix_factura_num ON factura(tipo, tercero_id, numero);
@@ -549,6 +551,7 @@ CREATE TABLE IF NOT EXISTS documento_electronico (
     estado               TEXT NOT NULL DEFAULT 'GENERADO'
                          CHECK (estado IN ('GENERADO','FIRMADO','APROBADO','RECHAZADO','CANCELADO','INUTILIZADO')),
     respuesta            TEXT,
+    aprobado_en          TEXT,                 -- cuándo lo aprobó la SET (48 h para cancelar)
     creado_en            TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ix_de_numero

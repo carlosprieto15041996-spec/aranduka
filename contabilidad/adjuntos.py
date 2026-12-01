@@ -18,7 +18,9 @@ MAX_BYTES = 15 * 1024 * 1024      # lo que se acepta subir
 LADO_MAX = 2400                    # las fotos se guardan a lo sumo así de grandes
 CALIDAD_JPEG = 85
 
-TIPOS = {".jpg": "image/jpeg", ".png": "image/png", ".pdf": "application/pdf"}
+# el XML SIFEN se sirve como texto (nunca como XML/HTML que el navegador ejecute)
+TIPOS = {".jpg": "image/jpeg", ".png": "image/png", ".pdf": "application/pdf",
+         ".xml": "text/plain; charset=utf-8"}
 
 
 class ErrorAdjunto(Exception):

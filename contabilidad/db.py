@@ -476,6 +476,11 @@ _MIGRACIONES = [
     # cuenta de resultado habitual del tercero (imputación automática de facturas)
     ("tercero", "cuenta_resultado", "TEXT"),
     ("cuenta", "codigo_py", "TEXT"),
+    # SIFEN: cuándo aprobó la SET el DE (plazo de 48 h para cancelarlo)
+    ("documento_electronico", "aprobado_en", "TEXT"),
+    # CDC de la factura electrónica recibida / emitida (evita cargarla dos veces)
+    ("factura", "cdc", "TEXT"),
+    ("factura", "evento_sifen", "TEXT"),       # último evento del receptor (conformidad…)
     # segundo factor de autenticación (TOTP), solo en la base de control
     ("usuario", "totp_secret", "TEXT"),
     ("usuario", "totp_activo", "INTEGER NOT NULL DEFAULT 0"),

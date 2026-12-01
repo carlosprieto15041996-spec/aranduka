@@ -349,7 +349,7 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
               emitir_de: bool = False, origen: str = "MANUAL", imagen: str | None = None,
               subtipo: str = "LOCAL", autoliquidar_iva: bool = False,
               centro_costo: str | None = None, retener_inr: bool = False,
-              tasa_inr: float | None = None,
+              tasa_inr: float | None = None, cdc: str | None = None,
               usuario: str = "sistema", commit: bool = True) -> int:
     """Registra una factura de compra o venta (asiento, documento, ítems y, si es
     al contado, el pago/cobro) en una sola transacción.
@@ -390,6 +390,16 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
     tot = calcular_totales(items, dec, iva_incluido=iva_incluido)
     if tot["total"] <= 0:
         raise ErrorFactura("El total de la factura debe ser positivo")
+    cdc = "".join(ch for ch in str(cdc or "") if ch.isdigit()) or None
+    if cdc:
+        if not fe.validar_cdc(cdc):
+            raise ErrorFactura("El CDC no es válido (44 dígitos con su dígito verificador)")
+        dup = con.execute("SELECT numero FROM factura WHERE cdc = ? AND estado != 'ANULADA'",
+                          (cdc,)).fetchone()
+        if dup:
+            # un comprobante electrónico ya está en la base de la DNIT: cargarlo dos
+            # veces duplica la compra/venta en el registro RG 90/2021
+            raise ErrorFactura(f"Ese comprobante electrónico ya está cargado (factura {dup['numero']})")
     if retener_inr and subtipo != "SERVICIO_EXTERIOR":
         raise ErrorFactura("La retención de INR solo corresponde a servicios del exterior")
     if retener_inr and not (pagar_inmediato if pagar_inmediato is not None
@@ -421,6 +431,8 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
     base = round(tot["gravado_10"] + tot["gravado_5"] + tot["exento"] + tot["exportacion"], dec)
     iva = round(tot["iva_10"] + tot["iva_5"], dec)
     concepto = f"Factura {tipo.lower()} {numero} - {t['nombre']}"
+    if cdc:
+        concepto += f" (CDC …{cdc[-8:]})"           # glosa con referencia al DTE SIFEN
 
     # la cuenta de control propia del tercero (p. ej. 4310 Clientes del exterior):
     # es la misma que usa cartera al cobrar/pagar; si la factura usara siempre
@@ -507,11 +519,11 @@ def registrar(con: sqlite3.Connection, tipo: str, tercero_id: int, numero: str, 
             "INSERT INTO factura (tipo, tercero_id, numero, timbrado, fecha, condicion, "
             "gravado_10, iva_10, gravado_5, iva_5, exento, exportacion, subtipo, "
             "autoliquidar_iva, total, cuenta, documento_id, asiento_id, origen, imagen, "
-            "centro_costo) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "centro_costo, cdc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (tipo, tercero_id, numero, timbrado, fecha, condicion,
              tot["gravado_10"], tot["iva_10"], tot["gravado_5"], tot["iva_5"], tot["exento"],
              tot["exportacion"], subtipo, int(subtipo == "SERVICIO_EXTERIOR" and autoliquidar_iva),
-             tot["total"], cuenta, doc_id, aid, origen, imagen, centro_costo),
+             tot["total"], cuenta, doc_id, aid, origen, imagen, centro_costo, cdc),
         )
         factura_id = cur.lastrowid
         # recordá la cuenta para la próxima factura de este tercero
@@ -653,7 +665,8 @@ def listar(con: sqlite3.Connection, tipo: str | None = None, desde: str | None =
     """Lista las facturas ordenadas por fecha (cronológico, como un libro).
     `orden='desc'` para ver primero las más recientes."""
     sql = ("SELECT f.id, f.tipo, f.numero, f.fecha, f.condicion, f.total, f.iva_10, f.iva_5, "
-           "f.estado, f.origen, f.de_id, f.cuenta, f.centro_costo, f.imagen, t.nombre AS tercero "
+           "f.estado, f.origen, f.de_id, f.cuenta, f.centro_costo, f.imagen, f.cdc, f.evento_sifen, "
+           "t.nombre AS tercero "
            "FROM factura f JOIN tercero t ON t.id = f.tercero_id WHERE 1=1")
     params: list = []
     if tipo:

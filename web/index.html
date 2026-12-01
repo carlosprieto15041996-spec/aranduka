@@ -1810,7 +1810,7 @@ async function viewFacturas(view){
         <button class="gh" id="fb-nc">Nota de crédito / débito</button>
         <button class="gh" id="fb-ias" title="Qué IA están activas, si sus claves andan y cuánto se usaron (solo administrador)">🤖 Estado de las IA</button>
       </div>
-      <input type="file" id="fb-file" accept="image/*,application/pdf" multiple style="display:none">
+      <input type="file" id="fb-file" accept="image/*,application/pdf,.xml,text/xml,application/xml" multiple style="display:none">
       <div id="fb-form"></div>
     </div>
     <div class="panel"><h2><span>Facturas registradas (<span id="fb-cuenta">${lista.length}</span>)</span>
@@ -1836,9 +1836,14 @@ async function viewFacturas(view){
       :`<select class="fac-cta" data-id="${r.id}" data-actual="${r.cuenta||''}" style="max-width:150px;font-size:12px;padding:3px 4px">${cuentaOptions(r.cuenta, r.tipo)}</select>`},
     ...(centrosCC.length?[{t:"Centro",f:r=>r.estado==='ANULADA'?escH(r.centro_costo||'')
       :`<select class="fac-cc" data-id="${r.id}" data-actual="${escH(r.centro_costo||'')}" style="max-width:130px;font-size:12px;padding:3px 4px">${centroOptions(r.centro_costo)}</select>`}]:[]),
-    {t:"Estado",f:r=>r.estado==='ANULADA'?'<span class="badge bad">ANULADA</span>':(r.de_id?'<span class="badge ok">e-Factura</span>':'')},
+    {t:"Estado",f:r=>r.estado==='ANULADA'?'<span class="badge bad">ANULADA</span>':(r.de_id?'<span class="badge ok">e-Factura</span>':'')
+      +(r.cdc?` <span class="badge mut" title="CDC ${escH(r.cdc)}">SIFEN</span>`:'')
+      +(r.evento_sifen?` <span class="badge ${/rechazado/.test(r.evento_sifen)?'bad':'ok'}">${escH(r.evento_sifen.split(" ")[0].toLowerCase())}</span>`:'')},
     {t:"",f:r=>`<span class="tools">
-      ${r.imagen?`<button class="gh" data-verimg="${escH(r.imagen)}" title="Ver la foto/PDF de la factura">🖼️</button>`:''}
+      ${r.imagen?`<button class="gh" data-verimg="${escH(r.imagen)}" title="Ver la foto/PDF/XML de la factura">🖼️</button>`:''}
+      ${(r.tipo==='COMPRA'&&r.cdc&&r.estado!=='ANULADA')?`<select class="fac-ev" data-id="${r.id}" title="Evento del receptor ante la SET (SIFEN)" style="font-size:12px;padding:3px 4px">
+        <option value="">Evento SIFEN…</option><option value="CONFORMIDAD">✔ Conformidad</option>
+        <option value="DISCONFORMIDAD">✖ Disconformidad</option><option value="DESCONOCIMIENTO">⚠ Desconocimiento</option></select>`:''}
       ${r.estado==='ANULADA'?'':`<button class="gh" data-edit="${r.id}">Editar</button>
       <button class="gh" data-del="${r.id}">Borrar</button>`}</span>`},
   ], lista) : '<p class="muted">Sin facturas en el período.</p>';
@@ -1887,6 +1892,19 @@ async function viewFacturas(view){
     viewFacturas._orden = orden==='asc' ? 'desc' : 'asc'; route();
   };
   document.getElementById("fb-nc").onclick = ()=>formNota(lista, terceros);
+  document.querySelectorAll("#fb-lista .fac-ev").forEach(sel=>sel.onchange = async ()=>{
+    const ev = sel.value; if(!ev) return;
+    let motivo = null;
+    if(ev!=="CONFORMIDAD"){
+      motivo = prompt(ev==="DISCONFORMIDAD" ? "Motivo de la disconformidad (error de monto, cantidad o precio):"
+                                           : "Motivo del desconocimiento (operación que nunca existió):");
+      if(!motivo){ sel.value=""; return; }
+    } else if(!confirm("¿Confirmás la conformidad? El emisor ya no podrá cancelar el comprobante.")){ sel.value=""; return; }
+    try{
+      await api(`/facturas/${sel.dataset.id}/evento-sifen?evento=${ev}`+(motivo?`&motivo=${encodeURIComponent(motivo)}`:""), {method:"POST"});
+      route();
+    }catch(e){ showErr(e); sel.value=""; }
+  });
   document.querySelectorAll("#fb-lista [data-edit]").forEach(b=>b.onclick = async ()=>{
     clrErr();
     try{
@@ -1912,7 +1930,7 @@ async function viewFacturas(view){
       <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:14px">
         <h3>${edit?`Editar factura ${edit.numero}`:(tipo==="VENTA"?"Factura de venta (emitida)":"Factura de compra (recibida)")}</h3>
         ${ocr&&ocr.imagen?`<div class="row"><img id="ff-img" alt="Foto de la factura" title="Clic para ver la factura en grande" style="max-height:160px;border-radius:8px;border:1px solid var(--line);cursor:zoom-in">
-          <span class="badge ${(ocr.aviso||ocr.campos?.monto_dudoso||(ocr.campos?.revisar||[]).length)?'warn':'ok'}" title="${(ocr.aviso||'').replace(/"/g,'')}">${ocr.aviso?'No se pudo leer — completá a mano':((ocr.motor && !/^Extractor(PDF|Tesseract)$/.test(ocr.motor))?'Leída con IA':'Datos leídos')+' · confianza '+Math.round((ocr.campos.confianza||0)*100)+'%'}</span>
+          <span class="badge ${(ocr.aviso||ocr.campos?.monto_dudoso||(ocr.campos?.revisar||[]).length)?'warn':'ok'}" title="${(ocr.aviso||'').replace(/"/g,'')}">${ocr.aviso?'No se pudo leer — completá a mano':(ocr.motor==="XML SIFEN"?'Leída del XML SIFEN (CDC '+String(ocr.campos?.cdc||"").slice(-8)+')':(ocr.motor && !/^Extractor(PDF|Tesseract)$/.test(ocr.motor))?'Leída con IA':'Datos leídos')+' · confianza '+Math.round((ocr.campos.confianza||0)*100)+'%'}</span>
           ${(ocr.campos?.ias||[]).length>1?`<span class="badge ${ocr.campos.ias_coinciden>1?'ok':'warn'}" title="${escH(ocr.campos.ias.map(x=>x.motor+(x.modelo?' ('+x.modelo+')':'')).join(', '))}">🤝 ${ocr.campos.ias_coinciden} de ${ocr.campos.ias.length} IAs coinciden</span>`:""}
           <span class="badge mut">Detectado: ${tipo}</span>
           ${ocr.tercero?`<span class="badge ok">${tipo==='VENTA'?'Cliente':'Proveedor'}: ${ocr.tercero.nombre}</span>`:
@@ -2027,13 +2045,16 @@ async function viewFacturas(view){
     };
 
     const ffImg = document.getElementById("ff-img");
-    if(ffImg){
+    if(ffImg && ocr.motor==="XML SIFEN"){
+      ffImg.remove();                       // el XML no es una imagen: no hay vista previa
+    } else if(ffImg){
       urlImagen(ocr.imagen).then(u=>{ ffImg.src = u; }).catch(()=>{ ffImg.alt = "No se pudo cargar la foto"; });
       ffImg.onclick = ()=>{ if(ffImg.src) verImagen(ffImg.src); };
     }
 
     const reanal = document.getElementById("ff-reanalizar");
-    if(reanal) reanal.onclick = async ()=>{
+    if(reanal && ocr.motor==="XML SIFEN") reanal.remove();
+    else if(reanal) reanal.onclick = async ()=>{
       reanal.textContent = "↻ Analizando…"; reanal.disabled = true;
       try{
         const blob = await blobImagen(ocr.imagen);
@@ -2125,7 +2146,8 @@ async function viewFacturas(view){
         condicion:document.getElementById("ff-cond").value,
         cuenta:document.getElementById("ff-cuenta").value||null,
         ...(document.getElementById("ff-cc")?{centro_costo: document.getElementById("ff-cc").value||null}:{}),
-        items, origen: ocr?"OCR":"MANUAL", imagen: ocr?.imagen||null,
+        items, origen: ocr?(ocr.motor==="XML SIFEN"?"INTEGRACION":"OCR"):"MANUAL", imagen: ocr?.imagen||null,
+        cdc: (!edit && ocr?.campos?.cdc) || null,
         emitir_de: tipo==="VENTA" && !edit,
         subtipo, autoliquidar_iva: subtipo==="SERVICIO_EXTERIOR" &&
           !!document.getElementById("ff-autoliq")?.checked,
@@ -2170,7 +2192,9 @@ async function viewFacturas(view){
   const leerFoto = async f=>{
     for(let intento = 0; ; intento++){
       const fd = new FormData(); fd.append("archivo", f);
-      try{ return await api("/facturas/ocr", {method:"POST", body:fd}); }
+      // el XML de una factura electrónica (SIFEN) se lee directo, sin IA
+      const ruta = /\.xml$/i.test(f.name||"") ? "/facturas/xml" : "/facturas/ocr";
+      try{ return await api(ruta, {method:"POST", body:fd}); }
       catch(err){
         if(!/^429\b/.test(err.message||"") || intento >= 5) throw err;
         await new Promise(ok=>setTimeout(ok, 30000));
