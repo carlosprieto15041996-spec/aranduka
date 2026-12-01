@@ -2600,12 +2600,17 @@ async function viewNomina(view){
     <div id="agu"></div>
     <div class="row"><label>Período <input id="n-per" value="${per}" size="8"></label>
       <button class="gh" id="n-load">Ver</button>
-      <button class="act" id="n-xls" style="margin-left:auto">⬇ Excel · Libro de sueldos + Planilla IPS</button></div>
+      <button class="act" id="n-xls" style="margin-left:auto">⬇ Excel · Libro de sueldos + Planilla IPS</button>
+      <button class="gh" id="n-lil" title="Control del libro del MTESS (Res. 462/2026) antes de confirmarlo en el REOP">⬇ Libro de Información Laboral (año)</button></div>
     <div id="n-out"></div>`;
   renderAguinaldo();
   document.getElementById("n-xls").onclick = ()=>{
     const p = document.getElementById("n-per").value;
     descargarUrl(`/export/libro-sueldos.xlsx?desde=${p}-01`, `libro-sueldos-${p}.xlsx`);
+  };
+  document.getElementById("n-lil").onclick = ()=>{
+    const a = document.getElementById("n-per").value.slice(0,4);
+    descargarUrl(`/export/libro-informacion-laboral.xlsx?desde=${a}-01-01`, `libro-informacion-laboral-${a}.xlsx`);
   };
   const load = async ()=>{
     const p = document.getElementById("n-per").value;
@@ -2733,6 +2738,8 @@ async function viewFE(view){
         ${inp("fe_email","Email")}
         ${inp("fe_actividad_codigo","Código de actividad económica")}
         ${inp("fe_actividad_desc","Actividad económica")}
+        ${inp("representante_legal","Representante legal","(para el libro laboral del MTESS)")}
+        ${inp("mtess_numero_patronal","N° patronal del MTESS (REOP)")}
         ${sel("fe_tipo_transaccion","Tipo de operación",[["1","Venta de mercadería"],["2","Prestación de servicios"],["3","Mixto"]])}
       </div>
       <div style="margin-top:12px;display:flex;align-items:center;gap:10px">
@@ -2789,7 +2796,8 @@ async function viewFE(view){
       "fe_establecimiento","fe_punto","fe_tipo_contribuyente","fe_ambiente","fe_csc","fe_id_csc",
       "fe_timbrado_inicio","fe_nombre_fantasia","fe_direccion","fe_num_casa","fe_departamento",
       "fe_distrito","fe_distrito_desc","fe_ciudad","fe_ciudad_desc","fe_telefono","fe_email",
-      "fe_actividad_codigo","fe_actividad_desc","fe_tipo_transaccion"];
+      "fe_actividad_codigo","fe_actividad_desc","fe_tipo_transaccion",
+      "representante_legal","mtess_numero_patronal"];
     try{
       for(const k of claves){
         const v = document.getElementById("fe-"+k).value.trim();
@@ -3088,7 +3096,8 @@ async function renderIRP(anio, over){
         <button class="act" id="irp-calc" style="margin-top:8px;padding:6px 12px">Recalcular</button>
       </div>
     </div>
-    <div style="margin-top:10px"><button class="gh" id="irp-ddjj">Ver DDJJ informativa completa (form. 515)</button></div>
+    <div style="margin-top:10px"><button class="gh" id="irp-ddjj">Ver DDJJ informativa completa (form. 515)</button>
+      <button class="gh" id="irp-egr" title="Comprobantes del año por categoría de la RG 69/2020">⬇ Anexo de egresos (Excel)</button></div>
     <div id="irp-ddjj-box"></div>`;
   document.getElementById("irp-calc").onclick = ()=>renderIRP(anio, {
     ingresos_trabajo: document.getElementById("irp-it").value,
@@ -3098,6 +3107,7 @@ async function renderIRP(anio, over){
     anticipos: document.getElementById("irp-an").value,
   });
   document.getElementById("irp-ddjj").onclick = ()=>renderDDJJ(anio);
+  document.getElementById("irp-egr").onclick = ()=>descargarUrl(`/export/irp-egresos.xlsx?desde=${anio}-01-01`, `irp-egresos-${anio}.xlsx`);
 }
 
 async function renderDDJJ(anio){

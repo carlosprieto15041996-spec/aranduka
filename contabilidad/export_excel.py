@@ -876,6 +876,16 @@ def eeff_form158(con, desde=None, hasta=None) -> bytes:
     return _ef.generar(con, desde, hasta)
 
 
+def libro_informacion_laboral(con, desde=None, hasta=None) -> bytes:
+    from . import anexos_laboral_irp as _al
+    return _al.libro_informacion_laboral(con, desde, hasta)
+
+
+def anexo_egresos_irp(con, desde=None, hasta=None) -> bytes:
+    from . import anexos_laboral_irp as _al
+    return _al.anexo_egresos_irp(con, desde, hasta)
+
+
 def nombre_archivo(con, informe: str) -> str:
     """Nombre del archivo descargado. La planilla del Form. 158 se llama <RUC sin DV>EF."""
     if informe == "eeff-form158":
@@ -892,6 +902,8 @@ DISPONIBLES = {
     "sumas-y-saldos": (sumas_y_saldos, "Balance de Sumas y Saldos"),
     "estados-financieros": (estados_financieros, "Estados Financieros"),
     "eeff-form158": (eeff_form158, "Estados financieros para el Form. 158 (RG 49/14)"),
+    "libro-informacion-laboral": (libro_informacion_laboral, "Libro de Información Laboral (MTESS 462/2026)"),
+    "irp-egresos": (anexo_egresos_irp, "IRP-RSP: anexo de egresos (Form. 515)"),
     "libro-iva": (libro_iva, "Libro IVA"),
     "cierre-mensual": (cierre_mensual, "Cierre mensual (todo)"),
     "libro-sueldos": (libro_sueldos, "Libro de Sueldos + Planilla IPS"),
