@@ -140,6 +140,20 @@ _LIBRES_CATALOGO: dict[str, dict] = {
 _LIBRES: dict[str, dict] = {}       # los activos: nombre -> {url, claves, modelos}
 
 
+def claves_del_entorno(nombres, entorno: dict | None = None) -> str:
+    """Todas las claves de esas variables, también las numeradas: además de
+    ARANDUKA_GEMINI_API_KEY se leen ARANDUKA_GEMINI_API_KEY1, _2, …, que es como
+    las carga la gente en Render cuando tiene más de una. Devuelve 'k1,k2,…'."""
+    env = os.environ if entorno is None else entorno
+    vals = []
+    for n in nombres:
+        vals.append(env.get(n, ""))
+        numeradas = sorted((k for k in env if re.fullmatch(re.escape(n) + r"_?\d+", k)),
+                           key=lambda k: int(re.search(r"\d+$", k).group()))
+        vals += [env.get(k, "") for k in numeradas]
+    return ",".join(_claves(" ".join(vals)))
+
+
 def configurar_libres(activo: bool = True, entorno: dict | None = None) -> None:
     """Activa las IA gratis compatibles con OpenAI que tengan clave en el entorno."""
     _LIBRES.clear()
@@ -147,7 +161,7 @@ def configurar_libres(activo: bool = True, entorno: dict | None = None) -> None:
         return
     env = os.environ if entorno is None else entorno
     for nombre, p in _LIBRES_CATALOGO.items():
-        claves = _claves(" ".join(env.get(v, "") for v in p["env"]))
+        claves = _claves(claves_del_entorno(p["env"], env))
         if not claves:
             continue
         modelos = _claves(env.get(p["env_modelos"], "")) or list(p["modelos"])

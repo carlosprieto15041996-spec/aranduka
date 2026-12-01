@@ -1114,11 +1114,11 @@ def salud_ocr():
     except Exception as e:
         out["anthropic_sdk"] = f"NO — {e}"
     out["api_key_vision_anthropic"] = bool(os.environ.get("ARANDUKA_OCR_API_KEY") or os.environ.get("ANTHROPIC_API_KEY"))
-    out["api_key_gemini"] = bool(os.environ.get("ARANDUKA_GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY"))
+    out["api_key_gemini"] = bool(ocr_mod.claves_del_entorno(("ARANDUKA_GEMINI_API_KEY", "GEMINI_API_KEY")))
     # IAs en equipo: cuántas claves/modelos tiene cada una y cuántos están sin cupo ahora
     try:
         from contabilidad import ocr as _ocr
-        _ocr.configurar_gemini(os.environ.get("ARANDUKA_GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY") or "")
+        _ocr.configurar_gemini(_ocr.claves_del_entorno(("ARANDUKA_GEMINI_API_KEY", "GEMINI_API_KEY")))
         _ocr.configurar_libres(True)
         out["ias_ocr"] = _ocr.estado_ias()
     except Exception as e:  # noqa: BLE001
@@ -2350,7 +2350,7 @@ async def factura_ocr(archivo: UploadFile = File(...)):
         nombre_adjunto = adjuntos_mod.guardar(con, guardado, ext)
         _ia = config.get(con, "ocr_ia_activo", "1") == "1"
         _ocr_key = (os.environ.get("ARANDUKA_OCR_API_KEY") or os.environ.get("ANTHROPIC_API_KEY") or "")
-        _gem_key = (os.environ.get("ARANDUKA_GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY") or "")
+        _gem_key = ocr_mod.claves_del_entorno(("ARANDUKA_GEMINI_API_KEY", "GEMINI_API_KEY"))
         ocr_mod.configurar_vision(_ocr_key if (_ia and _ocr_key) else "",
                                   config.get(con, "ocr_ia_modelo", "claude-sonnet-5"),
                                   os.environ.get("ARANDUKA_OCR_WORKSPACE", ""))

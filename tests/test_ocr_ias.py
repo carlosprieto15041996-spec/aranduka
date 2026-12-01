@@ -267,6 +267,14 @@ def test_json_con_razonamiento_y_bloque_de_codigo():
         ocr._json_de("no hay nada", "Groq")
 
 
+def test_lee_claves_numeradas_del_entorno():
+    env = {"ARANDUKA_GEMINI_API_KEY": "g0", "ARANDUKA_GEMINI_API_KEY1": "g1",
+           "ARANDUKA_GEMINI_API_KEY_2": "g2, g0", "ARANDUKA_GEMINI_API_KEYX": "no",
+           "ARANDUKA_GROQ_API_KEY1": "q1"}
+    assert ocr.claves_del_entorno(("ARANDUKA_GEMINI_API_KEY", "GEMINI_API_KEY"), env) == "g0,g1,g2"
+    ocr.configurar_libres(True, env)
+    assert ocr._LIBRES["Groq"]["claves"] == ["q1"]
+
 def test_sin_cupo_en_todas_y_sin_tesseract_lo_dice_claro(tmp_path, monkeypatch):
     def falla(*a, **k):
         raise ocr.ErrorOCR("Gemini: sin cupo por ahora (todos sus modelos en espera)")
