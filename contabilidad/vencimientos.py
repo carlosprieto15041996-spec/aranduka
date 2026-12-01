@@ -27,13 +27,15 @@ from . import config, feriados
 # string tal cual (la ficha del cliente ya guarda el RUC sin DV).
 DIA_PERPETUO = {0: 7, 1: 9, 2: 11, 3: 13, 4: 15, 5: 17, 6: 19, 7: 21, 8: 23, 9: 25}
 
-# Calendario de las DJ informativas (955/956): HIPÓTESIS = perpetuo + 1.
-# Confirmado sólo 7→22, 8→24, 9→26. Marcar las obligaciones que lo usan como dudoso.
+# Calendario de las DJ informativas (registro de comprobantes, EEFF): perpetuo + 1.
+# Confirmado con la tabla "Calendario de Vencimientos DJI" del portal DNIT
+# (Vencimiento Ley 6380/19, RG 38/2020): 0→8, 1→10 … 9→26.
 DIA_DJI = {d: min(DIA_PERPETUO[d] + 1, 28) for d in range(10)}
 
-# Actualización anual del RUC (RG 79/2021): mes por última cifra. Sólo se
-# conocen tres; el resto queda sin fecha (aviso de "durante el año").
-MES_ACT_RUC = {1: 11, 2: 12, 3: 3}
+# Actualización anual del RUC (RG 79/2021): mes por última cifra. 5, 6, 9 y 1
+# salen de las notas de los calendarios mensuales DNIT (may-25, jun-25, set-24,
+# nov-25); 2 y 3 no están confirmados. El resto queda sin fecha.
+MES_ACT_RUC = {1: 11, 2: 12, 3: 3, 5: 5, 6: 6, 9: 9}
 
 # alias de compatibilidad — estudio.py lo re-exporta
 VENCIMIENTO_SET = DIA_PERPETUO
@@ -132,7 +134,7 @@ CATALOGO: list[Obligacion] = [
                requiere_pago=True),
     # ---- Registros / DJ informativas ----
     Obligacion("reg_comprobantes_mensual", "Registro mensual de comprobantes", "Registros", "241", "955",
-               "mensual", "dji", lambda f: f.es_agente_informacion, dudoso=True, abrev="Reg. 955"),
+               "mensual", "dji", lambda f: f.es_agente_informacion, abrev="Reg. 955"),
     Obligacion("reg_comprobantes_anual", "Registro anual de comprobantes", "Registros", "241", "956",
                "anual", "cierre_mas_meses", lambda f: f.es_agente_informacion and f.regimen_iva == "ninguno",
                params={"meses": 2}, dudoso=True, abrev="Reg. 956"),
@@ -149,35 +151,44 @@ CATALOGO: list[Obligacion] = [
     # automáticamente para no ensuciar la grilla de cada cliente jurídico.
     Obligacion("ret_idu_f526", "Retención de IDU — Formulario 526", "Retenciones", "526", "",
                "mensual", "dia_fijo_mes", lambda f: False,
-               params={"dia": 13}, requiere_pago=True, dudoso=True),
+               params={"dia": 13}, requiere_pago=True),
     # ---- Renta empresarial ----
     Obligacion("anticipo_ire", "Anticipo de IRE", "Renta", "", "",
                "trimestral", "anticipo_ire",
                lambda f: f.regimen_renta == "ire_general" and not f.exenta_anticipo_ire,
-               requiere_pago=True, dudoso=True, abrev="Ant. IRE"),
+               params={"meses_dj": 4}, requiere_pago=True, abrev="Ant. IRE"),
     Obligacion("ire_anual_f500", "DJ anual de IRE — Formulario 500", "Renta", "500", "",
                "anual", "cierre_mas_meses", lambda f: f.regimen_renta == "ire_general",
                params={"meses": 4}, requiere_pago=True),
+    # IRE SIMPLE: DJ el 3er mes tras el cierre y anticipos el 1º, 3º, 5º y 7º mes
+    # siguientes a ese vencimiento (abr, jun, ago, oct con cierre en dic) —
+    # portal DNIT, Vencimiento Ley 6380/19.
     Obligacion("ire_simple_f501", "DJ anual de IRE SIMPLE — Formulario 501", "Renta", "501", "",
                "anual", "cierre_mas_meses", lambda f: f.regimen_renta == "ire_simple",
-               params={"meses": 4}, requiere_pago=True, dudoso=True),
+               params={"meses": 3}, requiere_pago=True),
+    Obligacion("anticipo_ire_simple", "Anticipo de IRE SIMPLE", "Renta", "", "",
+               "trimestral", "anticipo_ire",
+               lambda f: f.regimen_renta == "ire_simple" and not f.exenta_anticipo_ire,
+               params={"meses_dj": 3}, requiere_pago=True, abrev="Ant. SIMPLE"),
     Obligacion("resimple_pago", "RESIMPLE — cuota trimestral", "Renta", "", "",
                "trimestral", "trimestre_perpetuo", lambda f: f.regimen_renta == "resimple",
-               requiere_pago=True, dudoso=True, abrev="RESIMPLE"),
+               requiere_pago=True, abrev="RESIMPLE"),
     Obligacion("resimple_f502", "RESIMPLE — DJ anual — Formulario 502", "Renta", "502", "",
                "anual", "cierre_mas_meses", lambda f: f.regimen_renta == "resimple",
-               params={"meses": 2}, dudoso=True),
+               params={"meses": 2}),
+    # EEFF: mismo mes que la DJ del IRE pero con el calendario DJI. Sigue dudoso
+    # porque la DNIT lo prorroga casi todos los años (p. ej. RG 29/2025, RG 50/2026).
     Obligacion("eeff_948", "Estados financieros — obligación 948", "Renta", "", "948",
                "anual", "cierre_mas_meses",
                lambda f: f.tipo_persona == "juridica" and f.regimen_renta in ("ire_general", "ire_simple"),
-               params={"meses": 4}, dudoso=True, abrev="EEFF 948"),
+               params={"meses": 4, "tabla": "dji"}, dudoso=True, abrev="EEFF 948"),
     # ---- Renta personal ----
     Obligacion("irp_f515", "DJ anual de IRP — Formulario 515", "Renta", "515", "",
                "anual", "cierre_mas_meses", lambda f: f.regimen_renta == "irp",
                params={"meses": 3}, requiere_pago=True),
     Obligacion("irp_capital_f516", "DJ IRP — Ganancias de capital — Formulario 516", "Renta", "516", "",
                "anual", "cierre_mas_meses", lambda f: f.regimen_renta == "irp",
-               params={"meses": 3}, requiere_pago=True, dudoso=True),
+               params={"meses": 3}, requiere_pago=True),
     # ---- Laboral ----
     Obligacion("nomina_dnit", "Nómina de personal (DNIT)", "Laboral", "", "",
                "anual", "cierre_mas_meses", lambda f: f.tiene_empleados,
@@ -212,8 +223,9 @@ def _cuota_de_periodo(periodo: str) -> int:
     return int(periodo.split("-T")[1])
 
 
-def _mes_anticipo_ire(mes_cierre: int, k: int) -> int:
-    return ((mes_cierre + 3 + 2 * k) % 12) or 12
+def _mes_anticipo_ire(mes_cierre: int, k: int, meses_dj: int = 4) -> int:
+    """Mes de la cuota k: el 1º, 3º, 5º y 7º mes después del de la DJ."""
+    return ((mes_cierre + meses_dj + 2 * k - 1) % 12) or 12
 
 
 def _fecha_nominal(o: Obligacion, periodo: str, ruc, mes_cierre: int) -> date | None:
@@ -233,7 +245,7 @@ def _fecha_nominal(o: Obligacion, periodo: str, ruc, mes_cierre: int) -> date | 
         a, m = _sumar_meses(int(periodo[:4]), int(periodo[5:7]), 1)
         return _acota(a, m, int(o.params.get("dia", 15)))
     if r == "cierre_mas_meses":
-        dia = _dia_por_ruc(ruc)
+        dia = _dia_por_ruc(ruc, DIA_DJI if o.params.get("tabla") == "dji" else DIA_PERPETUO)
         if dia is None:
             return None
         a, m = _sumar_meses(int(periodo[:4]), mes_cierre, int(o.params.get("meses", 4)))
@@ -242,7 +254,7 @@ def _fecha_nominal(o: Obligacion, periodo: str, ruc, mes_cierre: int) -> date | 
         dia = _dia_por_ruc(ruc)
         if dia is None:
             return None
-        m = _mes_anticipo_ire(mes_cierre, _cuota_de_periodo(periodo))
+        m = _mes_anticipo_ire(mes_cierre, _cuota_de_periodo(periodo), o.params.get("meses_dj", 4))
         return _acota(int(periodo[:4]), m, dia)
     if r == "trimestre_perpetuo":
         dia = _dia_por_ruc(ruc)
@@ -293,7 +305,8 @@ def periodos_en_mes(o: Obligacion, ficha: FichaFiscal, aaaa_mm: str) -> list[str
     if o.periodicidad == "trimestral":
         out = []
         for k in (1, 2, 3, 4):
-            m = (_mes_anticipo_ire(ficha.mes_cierre, k) if o.regla == "anticipo_ire" else 3 * k)
+            m = (_mes_anticipo_ire(ficha.mes_cierre, k, o.params.get("meses_dj", 4))
+                 if o.regla == "anticipo_ire" else 3 * k)
             if m == grid_m:
                 out.append(f"{grid_a}-T{k}")
         return out
