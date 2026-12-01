@@ -25,7 +25,7 @@ Este README explica **qué hace** cada módulo, con ejemplos de uso. Para **cóm
 
 **Fases 1–11 completas.** Además: cierre de ejercicio y libros fiscales, vacaciones / liquidación final / IRP anual, centros de costo y activos fijos, interfaz web con login y formularios de alta, empaquetado (`pyproject.toml`, Docker) y copias programadas.
 
-Pendientes conocidos (ver `docs/requisitos.md` y `docs/despliegue.md`): factura electrónica: probarla contra el ambiente de pruebas de la SET con un certificado real (XML v150, firma, QR, envío, consulta por CDC y reintento ya están; autofactura y nota de remisión todavía no se envían); deducciones de IRP con comprobante y formularios oficiales (falta el formato oficial de cada uno); plan de cuentas con codificación paraguaya propia.
+Pendientes conocidos (ver `docs/requisitos.md` y `docs/despliegue.md`): factura electrónica: probarla contra el ambiente de pruebas de la SET con un certificado real (XML v150, firma, QR, envío, consulta por CDC y reintento ya están; autofactura y nota de remisión todavía no se envían); deducciones de IRP con comprobante y formularios oficiales (falta el formato oficial de cada uno).
 
 Ver [docs/requisitos.md](docs/requisitos.md) para el detalle priorizado.
 
@@ -133,7 +133,7 @@ proyecto contable/
 │   ├── ocr.py           Lectura de facturas por foto: parser de campos + extractor conectable
 │   ├── export_excel.py  Exportación a Excel (.xlsx): logo, recuadros, fórmulas reales
 │   ├── importar.py      Carga masiva / migración desde CSV o Excel (plan, terceros, saldos, asientos, facturas)
-│   └── plan_base.py     Plan de cuentas de arranque (codificación PGC, nombres PY)
+│   └── plan_base.py     Plan de cuentas de arranque (código interno PGC; se muestra con numeración paraguaya 1.1.1.01)
 ├── api/
 │   └── main.py          FastAPI (API REST + sirve la interfaz web en /ui)
 ├── web/
@@ -309,7 +309,7 @@ SPA de un solo archivo (`web/index.html`), sin dependencias ni paso de build; la
 | Facturas | Carga de facturas de compra y venta: **por foto (OCR)** o a mano; ítems con IVA 10% / 5% / exentas; genera asiento + cuentas por cobrar/pagar + factura electrónica. Listado **ordenado por fecha** (con toggle asc/desc). Incluye **notas de crédito y débito** que ajustan una factura previa |
 | Libro diario | Diario en columnas con totales del período; clic → comprobante; formulario de alta con cuadre en vivo y centro de costo |
 | Libro mayor | Mayor por cuenta con saldo anterior / período / final, buscador y drill-down al comprobante |
-| Plan de cuentas | Árbol de cuentas con saldo actual; clic → libro mayor de la cuenta |
+| Plan de cuentas | Árbol de cuentas con numeración paraguaya (1 Activo … 5 Egresos, editable con ✎) y saldo actual; clic → libro mayor de la cuenta |
 | Estados financieros | Sumas y saldos, balance general clasificado y estado de resultados con subtotales; imprimir / exportar CSV |
 | Cobrar / Pagar | Documentos pendientes, antigüedad de saldos y formularios de alta (tercero, factura, cobro/pago) |
 | Inventario | Valoración de existencias, alerta de stock mínimo y formularios (producto, entrada, salida) |

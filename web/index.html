@@ -388,6 +388,18 @@ let CFG = {moneda_decimales:0, moneda_simbolo:"", moneda:"PYG"};
 let TOKEN = null;
 try { TOKEN = localStorage.getItem("contable_token"); } catch(e){}
 let EMPRESA = null;
+// numeración paraguaya del plan de cuentas (código interno -> 1.1.1.01), por empresa
+let CPY = {}, CPY_DE = undefined;
+async function cargarCPY(forzar){
+  if(!EMPRESA){ CPY = {}; CPY_DE = undefined; return; }
+  if(!forzar && CPY_DE===EMPRESA) return;
+  try{
+    const cs = await api("/cuentas");
+    CPY = Object.fromEntries(cs.filter(c=>c.codigo_py).map(c=>[c.codigo, c.codigo_py]));
+    CPY_DE = EMPRESA;
+  }catch(e){ CPY = {}; }
+}
+const cc = cod => CPY[cod] || cod;
 try { EMPRESA = localStorage.getItem("aranduka_empresa"); } catch(e){}
 function setEmpresa(slug){
   EMPRESA = slug || null;
@@ -398,7 +410,7 @@ function hdrs(base){ return A.buildHeaders(base, {token: TOKEN, empresa: EMPRESA
 
 // caché en memoria de las lecturas (GET) para que navegar entre secciones sea instantáneo
 const _cache = A.makeCache(12000);
-function bustCache(){ _cache.clear(); }
+function bustCache(){ _cache.clear(); CPY_DE = undefined; }
 async function api(path, opts){
   opts = opts || {};
   const isGet = !opts.method || opts.method === "GET";
@@ -571,7 +583,7 @@ async function verComprobante(id){
       <b>Referencia</b><span>${escH(a.referencia||"—")}</span>
       <b>Registrado por</b><span>${escH(a.creado_por||"—")} · ${escH(a.creado_en||"")}</span></div>
     <table><thead><tr><th>Código</th><th>Cuenta</th><th>Centro</th><th class="num">Debe</th><th class="num">Haber</th></tr></thead>
-      <tbody>${a.movimientos.map(m=>`<tr><td>${m.cuenta}</td>
+      <tbody>${a.movimientos.map(m=>`<tr><td>${cc(m.cuenta)}</td>
         <td>${escH(m.cuenta_nombre||m.cuenta)}${m.detalle?`<span class="muted"> · ${escH(m.detalle)}</span>`:""}</td>
         <td>${escH(m.centro_costo||"")}</td><td class="num">${fmtc(m.debe)}</td><td class="num">${fmtc(m.haber)}</td></tr>`).join("")}
       <tr class="total"><td colspan="3">TOTALES</td><td class="num">${num(td)}</td><td class="num">${num(th)}</td></tr>
@@ -1703,7 +1715,7 @@ async function route(){
   document.getElementById("periodo").style.display = TABS_PERIODO.has(current) ? "flex" : "none";
   const view = document.getElementById("view");
   view.innerHTML = '<p class="muted">Cargando…</p>';
-  try{ await tab[2](view); }
+  try{ await cargarCPY(); await tab[2](view); }
   catch(e){ showErr(e); view.innerHTML=""; }
 }
 
@@ -2294,7 +2306,7 @@ async function viewDiario(view){
       .filter(x=>x!=null&&x!=="").join(" ").toLowerCase();
     a.movimientos.forEach((m,i)=>{
       html += `<tr class="click ld-row" data-id="${a.id}" data-q="${q.replace(/"/g,"&quot;")}" data-d="${m.debe||0}" data-h="${m.haber||0}" ${a.anulado?'style="opacity:.45"':''}>
-        <td>${i===0?a.fecha:""}</td><td>${i===0?a.id:""}</td><td>${m.cuenta}</td>
+        <td>${i===0?a.fecha:""}</td><td>${i===0?a.id:""}</td><td>${cc(m.cuenta)}</td>
         <td>${m.nombre}${m.debe?"":`<span class="muted"> · ${m.detalle||a.concepto}</span>`}</td>
         <td class="num">${fmtc(m.debe)}</td><td class="num">${fmtc(m.haber)}</td></tr>`;
     });
@@ -2329,7 +2341,7 @@ async function viewMayor(view){
     const rows = [];
     data.cuentas.forEach(c=>c.movimientos.forEach(m=>rows.push({c,m})));
     exportCSV("libro-mayor", [
-      {t:"Cuenta",raw:r=>r.c.cuenta},{t:"Nombre",raw:r=>r.c.nombre},{t:"Fecha",raw:r=>r.m.fecha},
+      {t:"Cuenta",raw:r=>cc(r.c.cuenta)},{t:"Nombre",raw:r=>r.c.nombre},{t:"Fecha",raw:r=>r.m.fecha},
       {t:"Asiento",raw:r=>r.m.asiento_id},{t:"Concepto",raw:r=>r.m.concepto},
       {t:"Debe",raw:r=>r.m.debe||""},{t:"Haber",raw:r=>r.m.haber||""},{t:"Saldo",raw:r=>r.m.saldo}], rows);
   }, "libro-mayor"));
@@ -2341,13 +2353,13 @@ async function viewMayor(view){
   const pinta = (q)=>{
     q = (q||"").trim().toLowerCase();
     cont.innerHTML = "";
-    const match = c=> !q || c.cuenta.includes(q) || c.nombre.toLowerCase().includes(q)
+    const match = c=> !q || c.cuenta.includes(q) || cc(c.cuenta).includes(q) || c.nombre.toLowerCase().includes(q)
       || c.movimientos.some(m=>`${m.fecha} ${m.asiento_id} ${m.concepto||""}`.toLowerCase().includes(q));
     const cuentas = data.cuentas.filter(match);
     if(!cuentas.length){ cont.innerHTML = '<p class="muted">Ninguna cuenta coincide con la búsqueda.</p>'; return; }
     cuentas.forEach(c=>{
       const p = el(`<div class="panel"></div>`);
-      let h = `<h2>${c.cuenta} · ${escH(c.nombre)} <span class="muted" style="font-weight:400">(${c.naturaleza.toLowerCase()})</span></h2>
+      let h = `<h2>${cc(c.cuenta)} · ${escH(c.nombre)} <span class="muted" style="font-weight:400">(${c.naturaleza.toLowerCase()})</span></h2>
         <table><thead><tr><th>Fecha</th><th>Asiento</th><th>Concepto</th>
         <th class="num">Debe</th><th class="num">Haber</th><th class="num">Saldo</th></tr></thead><tbody>
         <tr class="subtot"><td colspan="5">Saldo anterior</td><td class="num">${fmtc(c.saldo_anterior)}</td></tr>`;
@@ -2415,7 +2427,8 @@ async function viewCuentas(view){
   view.innerHTML = "";
   view.appendChild(repHead("Plan de cuentas", `${cuentas.length} cuentas · saldos al ${may.hasta}`, ()=>{
     exportCSV("plan-de-cuentas", [
-      {t:"Código",raw:r=>r.codigo},{t:"Nombre",raw:r=>r.nombre},{t:"Naturaleza",raw:r=>r.naturaleza},
+      {t:"Código",raw:r=>r.codigo_py||r.codigo},{t:"Código interno",raw:r=>r.codigo},
+      {t:"Nombre",raw:r=>r.nombre},{t:"Naturaleza",raw:r=>r.naturaleza},
       {t:"Tipo",raw:r=>r.imputable?"imputable":"grupo"},{t:"Saldo",raw:r=>saldos[r.codigo]??""}], cuentas);
   }, "plan-cuentas"));
   const p = el(`<div class="panel"></div>`);
@@ -2423,14 +2436,26 @@ async function viewCuentas(view){
   // nivel de indentación por profundidad de padres
   const nivel = c => { let n=0,x=c; while(x && x.codigo_padre){ x=byCode[x.codigo_padre]; n++; } return n; };
   p.innerHTML = `<table><thead><tr><th>Código</th><th>Cuenta</th><th>Naturaleza</th>
-    <th class="num">Saldo</th></tr></thead><tbody>` +
+    <th class="num">Saldo</th><th></th></tr></thead><tbody>` +
     cuentas.map(c=>{
       const s = saldos[c.codigo];
       return `<tr ${c.imputable?'class="click" data-c="'+c.codigo+'"':'style="color:var(--muted)"'}>
-        <td>${c.codigo}</td><td style="padding-left:${10+nivel(c)*16}px">${c.imputable?"":"▸ "}${escH(c.nombre)}</td>
+        <td>${escH(c.codigo_py||c.codigo)}${c.codigo_py?` <span class="muted" style="font-size:11px">${c.codigo}</span>`:""}</td>
+        <td style="padding-left:${10+nivel(c)*16}px">${c.imputable?"":"▸ "}${escH(c.nombre)}</td>
         <td>${c.naturaleza.toLowerCase()}</td>
-        <td class="num">${c.imputable&&s!=null?fmtc(s):""}</td></tr>`;
+        <td class="num">${c.imputable&&s!=null?fmtc(s):""}</td>
+        <td><button class="gh" data-py="${c.codigo}" title="Cambiar el código paraguayo">✎</button></td></tr>`;
     }).join("") + `</tbody></table>`;
+  p.querySelectorAll("[data-py]").forEach(b=>b.onclick=async ev=>{
+    ev.stopPropagation();
+    const c = byCode[b.dataset.py];
+    const v = window.prompt(`Código paraguayo de "${c.nombre}" (vacío = usar ${c.codigo}):`, c.codigo_py||"");
+    if(v===null) return;
+    try{
+      await apiJson(`/cuentas/${encodeURIComponent(c.codigo)}/codigo-py`, {codigo_py: v.trim()||null}, "PUT");
+      await cargarCPY(true); route();
+    }catch(e){ showErr(e); }
+  });
   p.querySelectorAll("tr.click").forEach(tr=>tr.onclick=()=>{
     current="mayor"; renderNav(); route().then(()=>{
       const f = document.getElementById("my-f"); if(f){ f.value = tr.dataset.c; f.dispatchEvent(new Event("input")); }
@@ -3356,7 +3381,7 @@ async function viewAuditoria(view){
 
 /* ---------------- Estados financieros ---------------- */
 function filaCta(cod, nombre, importe, cls){
-  return A.filaCtaHTML(cod, nombre, importe, cls, +CFG.moneda_decimales);
+  return A.filaCtaHTML(cc(cod), nombre, importe, cls, +CFG.moneda_decimales);
 }
 async function viewReportes(view){
   view.innerHTML = `<div class="row">
@@ -3375,13 +3400,13 @@ async function viewReportes(view){
       rep.innerHTML = "";
       rep.appendChild(repHead("Balance de sumas y saldos", `${PER.desde} a ${PER.hasta} · ` +
         (r.cuadra?'<span class="ok">cuadra</span>':'<span class="bad">descuadre</span>'),
-        ()=>exportCSV("sumas-y-saldos",[{t:"Código",raw:x=>x.cuenta},{t:"Cuenta",raw:x=>x.nombre},
+        ()=>exportCSV("sumas-y-saldos",[{t:"Código",raw:x=>cc(x.cuenta)},{t:"Cuenta",raw:x=>x.nombre},
           {t:"Debe",raw:x=>x.debe},{t:"Haber",raw:x=>x.haber},{t:"S.Deudor",raw:x=>x.saldo_deudor},
           {t:"S.Acreedor",raw:x=>x.saldo_acreedor}], r.filas), "sumas-y-saldos"));
       const p = el(`<div class="panel"></div>`);
       p.innerHTML = `<table><thead><tr><th>Código</th><th>Cuenta</th><th class="num">Sumas Debe</th>
         <th class="num">Sumas Haber</th><th class="num">Saldo deudor</th><th class="num">Saldo acreedor</th></tr></thead><tbody>`+
-        r.filas.map(x=>`<tr class="click" data-c="${x.cuenta}"><td>${x.cuenta}</td><td>${x.nombre}</td>
+        r.filas.map(x=>`<tr class="click" data-c="${x.cuenta}"><td>${cc(x.cuenta)}</td><td>${x.nombre}</td>
           <td class="num">${fmtc(x.debe)}</td><td class="num">${fmtc(x.haber)}</td>
           <td class="num">${fmtc(x.saldo_deudor)}</td><td class="num">${fmtc(x.saldo_acreedor)}</td></tr>`).join("")+
         `<tr class="total"><td colspan="2">TOTALES</td><td class="num">${num(r.total_debe)}</td>
@@ -3421,7 +3446,7 @@ async function viewReportes(view){
       const s = r.resumen;
       rep.innerHTML = "";
       rep.appendChild(repHead("Estado de resultados", `${PER.desde} a ${PER.hasta}`,
-        ()=>exportCSV("estado-resultados",[{t:"Código",raw:x=>x.cuenta},{t:"Cuenta",raw:x=>x.nombre},
+        ()=>exportCSV("estado-resultados",[{t:"Código",raw:x=>cc(x.cuenta)},{t:"Cuenta",raw:x=>x.nombre},
           {t:"Importe",raw:x=>x.importe}], r.ingresos.concat(r.gastos)), "estados-financieros"));
       const ventas = r.ingresos.filter(i=>i.cuenta.startsWith("70"));
       const otrosIng = r.ingresos.filter(i=>!i.cuenta.startsWith("70"));

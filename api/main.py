@@ -346,6 +346,11 @@ class CuentaIn(BaseModel):
     naturaleza: str
     codigo_padre: Optional[str] = None
     imputable: bool = True
+    codigo_py: Optional[str] = None
+
+
+class CodigoPyIn(BaseModel):
+    codigo_py: Optional[str] = None
 
 
 class LineaIn(BaseModel):
@@ -377,8 +382,23 @@ def listar_cuentas():
 def crear_cuenta(c: CuentaIn):
     con = db()
     try:
-        cuentas.crear(con, c.codigo, c.nombre, c.naturaleza, c.codigo_padre, c.imputable)
+        cuentas.crear(con, c.codigo, c.nombre, c.naturaleza, c.codigo_padre, c.imputable,
+                      codigo_py=c.codigo_py)
         return dict(cuentas.obtener(con, c.codigo))
+    except ErrorCuenta as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.put("/cuentas/{codigo}/codigo-py", dependencies=[Perm("cuenta.crear")])
+def cambiar_codigo_py(codigo: str, c: CodigoPyIn, request: Request):
+    usr = getattr(request.state, "usuario", None)
+    con = db()
+    try:
+        cuentas.cambiar_codigo_py(con, codigo, c.codigo_py,
+                                  usuario=usr["usuario"] if usr else "sistema")
+        return dict(cuentas.obtener(con, codigo))
     except ErrorCuenta as e:
         raise HTTPException(400, str(e))
     finally:

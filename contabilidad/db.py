@@ -475,6 +475,7 @@ _MIGRACIONES = [
     ("empresa", "ips_zona", "TEXT"),           # zona/código de planilla IPS (día de vto.)
     # cuenta de resultado habitual del tercero (imputación automática de facturas)
     ("tercero", "cuenta_resultado", "TEXT"),
+    ("cuenta", "codigo_py", "TEXT"),
     # segundo factor de autenticación (TOTP), solo en la base de control
     ("usuario", "totp_secret", "TEXT"),
     ("usuario", "totp_activo", "INTEGER NOT NULL DEFAULT 0"),
@@ -621,6 +622,13 @@ def inicializar(con, forzar: bool = False) -> None:
                 from . import cuentas
                 cuentas.cargar_plan(con, PLAN_BASE)
                 con.commit()
+            # numeración paraguaya de presentación: completa solo las que faltan
+            # (no pisa un código PY que el usuario haya cambiado)
+            from .plan_base import CODIGO_PY
+            for cod, py in CODIGO_PY.items():
+                con.execute("UPDATE cuenta SET codigo_py = ? WHERE codigo = ? AND codigo_py IS NULL",
+                            (py, cod))
+            con.commit()
         except Exception:
             pass
     if clave:
