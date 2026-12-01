@@ -279,7 +279,8 @@ def enviar_evento(con: sqlite3.Connection, recibido_id: int, tipo: str, *,
             r["cdc"], r["fecha_emision"], recep, config.get(con, "fe_ruc", "") or "",
             config.get(con, "fe_dv", "") or "", config.get(con, "fe_razon_social", "") or "",
             motivo)
-    resp = (transmisor or transmisor_por_defecto(con)).enviar_evento(xml)
+    from .facturacion_electronica import enviar_evento_registrado
+    resp = enviar_evento_registrado(con, transmisor, tipo, r["cdc"], xml)
     if resp.get("estado") != "APROBADO":
         auditar(con, "evento_rechazado", "de_recibido", recibido_id, f"{tipo}: {resp}", usuario)
         con.commit()

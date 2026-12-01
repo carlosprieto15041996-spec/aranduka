@@ -2739,6 +2739,7 @@ class EmitirDEIn(BaseModel):
     fecha_emision: Optional[str] = None
     transmitir: bool = False
     vendedor: Optional[dict] = None        # autofactura (04): nombre, ci, direccion, tipo_id…
+    remision: Optional[dict] = None        # nota de remisión (07): transporte, entrega, vehículo, chofer
 
 
 @app.get("/facturacion-electronica", dependencies=[Perm("lectura")])
@@ -2761,7 +2762,8 @@ def emitir_de(data: EmitirDEIn):
         elif items:
             de_id = fe.emitir(con, items=items, tipo_de=data.tipo_de,
                               ruc_receptor=data.ruc_receptor, nombre_receptor=data.nombre_receptor,
-                              fecha_emision=data.fecha_emision, vendedor=data.vendedor)
+                              fecha_emision=data.fecha_emision, vendedor=data.vendedor,
+                              remision=data.remision)
         else:
             raise HTTPException(400, "Indique cartera_documento_id o items")
         if data.transmitir:

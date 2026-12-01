@@ -111,3 +111,24 @@ def test_autofactura_con_datos_del_vendedor(con):
     assert "<gCamAE>" in de["xml"] and "<dNumIDVen>1234567</dNumIDVen>" in de["xml"]
     assert "<gCamFE>" not in de["xml"]
     assert de["ruc_receptor"].startswith(config.get(con, "fe_ruc"))   # receptor = el emisor
+
+
+def test_nota_de_remision_sin_montos_y_evento_registrado(con):
+    from test_fe_xml import EMISOR
+    for k, v in EMISOR.items():
+        config.set(con, k, v)
+    with pytest.raises(fe.ErrorFE, match="remisión"):
+        fe.emitir(con, tipo_de="07", items=[{"descripcion": "Cemento", "cantidad": 200}])
+    rem = {"transporte": {"inicio": "2026-12-01"}, "entrega": {"direccion": "Ruta 2 km 132"},
+           "vehiculo": {"chapa": "AAAB123"},
+           "transportista": {"chofer": "Carlos Martínez", "ci_chofer": "2345678"}}
+    de_id = fe.emitir(con, tipo_de="07", items=[{"descripcion": "Cemento", "cantidad": 200}],
+                      ruc_receptor="80012345-0", nombre_receptor="Cliente SA", remision=rem)
+    de = con.execute("SELECT * FROM documento_electronico WHERE id = ?", (de_id,)).fetchone()
+    assert "<gCamNRE>" in de["xml"] and "<gTransp>" in de["xml"]
+    assert "<gTotSub>" not in de["xml"] and "<gCamIVA>" not in de["xml"] and de["total"] == 0
+    assert "dTotGralOpe=0" in fe.qr_data(con, de)["url"]
+    fe.transmitir(con, de_id)
+    fe.cancelar(con, de_id, "Traslado no realizado")
+    ev = fe.eventos_enviados(con, de["cdc"])
+    assert ev and ev[0]["tipo"] == "CANCELACION"
