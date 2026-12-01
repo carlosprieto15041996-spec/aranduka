@@ -51,9 +51,10 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
           if [ -z "$DATABASE_URL" ]; then
-            echo "::warning::No hay secret DATABASE_URL. Agregalo en Settings -> Secrets -> Actions."
-            echo "sin-secret" > SIN_BACKUP.txt
-            exit 0
+            # falla a propósito: un backup que no se hizo tiene que verse en rojo
+            # (GitHub avisa por email de las corridas programadas que fallan)
+            echo "::error::No hay secret DATABASE_URL: NO se hizo la copia. Agregalo en Settings -> Secrets -> Actions."
+            exit 1
           fi
           stamp=$(date -u +%Y%m%d-%H%M)
           mkdir -p "backup-$stamp"

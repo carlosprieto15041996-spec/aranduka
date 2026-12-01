@@ -472,9 +472,10 @@ _MIGRACIONES = [
     ("empresa", "exenta_anticipo_ire", "INTEGER NOT NULL DEFAULT 0"),
     ("empresa", "inicio_actividades", "TEXT"),
     ("empresa", "obligaciones_ruc", "TEXT"),
-    ("empresa", "ips_zona", "TEXT"),           # zona/código de planilla IPS (día de vto.)
+    ("empresa", "ips_zona", "TEXT"),
     # cuenta de resultado habitual del tercero (imputación automática de facturas)
     ("tercero", "cuenta_resultado", "TEXT"),
+    ("cuenta", "codigo_py", "TEXT"),
     # segundo factor de autenticación (TOTP), solo en la base de control
     ("usuario", "totp_secret", "TEXT"),
     ("usuario", "totp_activo", "INTEGER NOT NULL DEFAULT 0"),
@@ -623,6 +624,18 @@ def inicializar(con, forzar: bool = False) -> None:
                 con.commit()
         except Exception:
             pass
+    # numeración paraguaya de presentación: completa solo las que faltan (no pisa
+    # un código PY que el usuario haya cambiado). Va fuera del `if` de arriba
+    # porque una base con plan sembrado por otra vía (o sin sufijo `_e_`) también
+    # tiene que recibirla; en la base de control no hay cuentas y no hace nada.
+    try:
+        from .plan_base import CODIGO_PY
+        for cod, py in CODIGO_PY.items():
+            con.execute("UPDATE cuenta SET codigo_py = ? WHERE codigo = ? AND codigo_py IS NULL",
+                        (py, cod))
+        con.commit()
+    except Exception:
+        con.rollback()
     if clave:
         _INICIALIZADAS.add(clave)
 

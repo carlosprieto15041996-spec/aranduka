@@ -69,7 +69,6 @@ _GEMINI_FALLBACKS = [
     "gemini-2.5-flash-lite",
     "gemini-3.1-flash-lite",
     "gemini-2.5-flash",
-    "gemini-3-flash",
     "gemini-3.5-flash",
 ]
 # umbral: si flash-lite devuelve menos que esto, se reintenta con el modelo grande
@@ -279,6 +278,27 @@ def _en_turno(prov: str, claves: list[str]) -> list[str]:
         _TURNO[prov] = i + 1
     i %= len(claves)
     return claves[i:] + claves[:i]
+
+
+# Uso por día y por IA (en memoria: se reinicia con el servidor). Sirve para ver
+# cuánto cupo gratis se está gastando y cuándo una IA se queda sin cupo.
+_USO: dict[str, dict[str, dict[str, int]]] = {}
+
+
+def _contar(prov: str, que: str) -> None:
+    hoy = date.today().isoformat()
+    with _CUPO_LOCK:
+        dia = _USO.setdefault(hoy, {})
+        for viejo in sorted(_USO)[:-7]:          # se guardan los últimos 7 días
+            _USO.pop(viejo, None)
+        c = dia.setdefault(prov, {"lecturas": 0, "sin_cupo": 0, "errores": 0})
+        c[que] = c.get(que, 0) + 1
+
+
+def uso_ias() -> dict:
+    """{fecha: {IA: {lecturas, sin_cupo, errores}}} de los últimos días."""
+    with _CUPO_LOCK:
+        return {d: {p: dict(c) for p, c in v.items()} for d, v in sorted(_USO.items())}
 
 
 def estado_ias() -> dict:
@@ -711,6 +731,7 @@ def _cascada(prov: str, modelos: list[str], claves: list[str], pedir, plazo: flo
                         continue
                     if e.code == 429:
                         _enfriar(ranura, _ENFRIA_429)       # sin cupo: esta clave+modelo descansa
+                        _contar(prov, "sin_cupo")
                     elif e.code in (401, 403):
                         _enfriar(r_clave, 600)              # clave inválida o sin permiso
                     elif e.code == 404:
@@ -732,6 +753,7 @@ def _cascada(prov: str, modelos: list[str], claves: list[str], pedir, plazo: flo
         if campos is None:
             continue
         campos["modelo_ia"] = modelo
+        _contar(prov, "lecturas")
         # nos quedamos con el "menos dudoso"; entre dos igual de buenos, el de más ítems
         if mejor is None or (_lectura_dudosa(mejor) and not _lectura_dudosa(campos)) or (
                 _lectura_dudosa(mejor) == _lectura_dudosa(campos)

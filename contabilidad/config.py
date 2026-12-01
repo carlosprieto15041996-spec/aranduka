@@ -71,6 +71,8 @@ DEFAULTS: dict[str, str] = {
     "fe_denominacion_suc": "",
     "fe_actividad_codigo": "",           # actividad económica principal (como en el RUC)
     "fe_actividad_desc": "",
+    "representante_legal": "",           # libro laboral del MTESS (Res. 462/2026)
+    "mtess_numero_patronal": "",         # N° patronal del REOP
     "fe_tipo_regimen": "",
     "fe_tipo_transaccion": "1",          # 1 mercadería, 2 servicios, 3 mixto
     "fe_presencia": "1",                 # 1 presencial, 2 electrónica…

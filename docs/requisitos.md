@@ -94,9 +94,15 @@ Las reglas fiscales y laborales que estaban "a confirmar" se validaron con el
 Libro de Información Laboral del MTESS, actualización del RUC completa, sin
 "nómina DNIT"), mora (1,5 % mensual + multa escalonada), retención de INR en
 servicios del exterior, base del IVA de importación y depreciación fiscal lineal.
-Quedan como trabajo aparte: D1 (migrar el plan de cuentas a la numeración
-1-Activo … 5-Egresos), D2 (planilla de EEFF del Form. 158) y D3 (anexos de
-deducciones del IRP y comunicación mensual del REOP).
+Después se sumaron D1 (código paraguayo 1-Activo … 5-Egresos para cada cuenta,
+`plan_base.CODIGO_PY` guardado en `cuenta.codigo_py`, sin cambiar los códigos
+internos), D2 (planilla de EEFF del Form. 158, exportación `eeff-form158` →
+`<RUC>EF.xlsx`) y D3 (comunicación mensual de salarios del REOP, exportación
+`reop-mensual`; control anual del Libro de Información Laboral,
+`libro-informacion-laboral`; anexo de egresos del IRP-RSP, `irp-egresos`; las
+deducciones del IRP además se
+imputan en el registro RG 90/2021 con IMPUTA_IRP-RSP). Los libros diario y
+mayor salen foliados (`libro_folio_inicial`) para hojas sueltas rubricadas.
 
 ## Principios de gobernanza
 - Segregación de funciones por roles.

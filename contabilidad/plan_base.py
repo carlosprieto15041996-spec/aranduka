@@ -1,8 +1,13 @@
 """Plan de cuentas de arranque.
 
-Codificación de estilo PGC (los códigos son solo identificadores internos), con
-nomenclatura adaptada a Paraguay (IVA crédito/débito fiscal, IPS, IRP).
-Un plan de cuentas con codificación paraguaya propia queda para más adelante.
+Codificación interna de estilo PGC (los códigos son solo identificadores: el
+código los usa en asientos automáticos, reportes y tests), con nomenclatura
+adaptada a Paraguay (IVA crédito/débito fiscal, IPS, IRP).
+
+Lo que ve el usuario es la numeración paraguaya (`CODIGO_PY`): 1 Activo,
+2 Pasivo, 3 Patrimonio neto, 4 Ingresos, 5 Egresos, en niveles decimales
+(1.1.1.01). Se guarda en `cuenta.codigo_py` y se completa sola en las bases
+existentes (db.inicializar).
 
 Formato: (codigo, nombre, naturaleza, codigo_padre). Ordenado de padres a hijos.
 """
@@ -87,3 +92,37 @@ PLAN_BASE = [
     ("6620", "Intereses y gastos financieros", "GASTO", None),
     ("6800", "Depreciación de bienes de uso", "GASTO", None),
 ]
+
+
+# Numeración paraguaya de presentación (rubro.grupo.subgrupo.cuenta).
+# Las cuentas que crea el usuario sin código PY se muestran con su código interno.
+CODIGO_PY = {
+    # 1 ACTIVO — 1.1 corriente
+    "57": "1.1.1", "5700": "1.1.1.01", "5720": "1.1.1.02",
+    "43": "1.1.2", "4300": "1.1.2.01", "4310": "1.1.2.02", "4390": "1.1.2.03",
+    "4700": "1.1.3.01", "4770": "1.1.3.02", "4771": "1.1.3.03", "4774": "1.1.3.04",
+    "3": "1.1.4", "3000": "1.1.4.01",
+    # 1.2 no corriente
+    "2": "1.2", "21": "1.2.1", "2170": "1.2.1.01", "2180": "1.2.1.02", "2190": "1.2.1.03",
+    "2800": "1.2.1.99",
+    # 2 PASIVO — 2.1 corriente
+    "40": "2.1.1", "4000": "2.1.1.01",
+    "41": "2.1.2", "4100": "2.1.2.01", "4110": "2.1.2.02",
+    "4650": "2.1.3.01", "4660": "2.1.3.02", "4760": "2.1.3.03",
+    "4750": "2.1.4.01", "4751": "2.1.4.02", "4752": "2.1.4.03", "4753": "2.1.4.04",
+    "4754": "2.1.4.05",
+    "52": "2.1.5", "5200": "2.1.5.01",
+    # 2.2 no corriente
+    "55": "2.2.1", "5500": "2.2.1.01",
+    # 3 PATRIMONIO NETO
+    "10": "3.1", "1000": "3.1.01", "1200": "3.2.01", "1290": "3.2.02",
+    # 4 INGRESOS
+    "70": "4.1", "7000": "4.1.01", "7050": "4.1.02", "7600": "4.2.01", "7690": "4.2.02",
+    # 5 EGRESOS
+    "60": "5.1", "6000": "5.1.01", "6100": "5.1.02",
+    "62": "5.2", "6210": "5.2.01", "6220": "5.2.02", "6230": "5.2.03", "6240": "5.2.04",
+    "6250": "5.2.05", "6260": "5.2.06", "6270": "5.2.07", "6280": "5.2.08", "6290": "5.2.09",
+    "64": "5.3", "6400": "5.3.01", "6410": "5.3.02", "6420": "5.3.03", "6430": "5.3.04",
+    "6440": "5.3.05",
+    "6620": "5.4.01", "6800": "5.5.01",
+}

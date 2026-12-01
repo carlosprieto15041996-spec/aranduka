@@ -388,6 +388,18 @@ let CFG = {moneda_decimales:0, moneda_simbolo:"", moneda:"PYG"};
 let TOKEN = null;
 try { TOKEN = localStorage.getItem("contable_token"); } catch(e){}
 let EMPRESA = null;
+// numeración paraguaya del plan de cuentas (código interno -> 1.1.1.01), por empresa
+let CPY = {}, CPY_DE = undefined;
+async function cargarCPY(forzar){
+  if(!EMPRESA){ CPY = {}; CPY_DE = undefined; return; }
+  if(!forzar && CPY_DE===EMPRESA) return;
+  try{
+    const cs = await api("/cuentas");
+    CPY = Object.fromEntries(cs.filter(c=>c.codigo_py).map(c=>[c.codigo, c.codigo_py]));
+    CPY_DE = EMPRESA;
+  }catch(e){ CPY = {}; }
+}
+const cc = cod => CPY[cod] || cod;
 try { EMPRESA = localStorage.getItem("aranduka_empresa"); } catch(e){}
 function setEmpresa(slug){
   EMPRESA = slug || null;
@@ -398,7 +410,7 @@ function hdrs(base){ return A.buildHeaders(base, {token: TOKEN, empresa: EMPRESA
 
 // caché en memoria de las lecturas (GET) para que navegar entre secciones sea instantáneo
 const _cache = A.makeCache(12000);
-function bustCache(){ _cache.clear(); }
+function bustCache(){ _cache.clear(); CPY_DE = undefined; }
 async function api(path, opts){
   opts = opts || {};
   const isGet = !opts.method || opts.method === "GET";
@@ -571,7 +583,7 @@ async function verComprobante(id){
       <b>Referencia</b><span>${escH(a.referencia||"—")}</span>
       <b>Registrado por</b><span>${escH(a.creado_por||"—")} · ${escH(a.creado_en||"")}</span></div>
     <table><thead><tr><th>Código</th><th>Cuenta</th><th>Centro</th><th class="num">Debe</th><th class="num">Haber</th></tr></thead>
-      <tbody>${a.movimientos.map(m=>`<tr><td>${m.cuenta}</td>
+      <tbody>${a.movimientos.map(m=>`<tr><td>${cc(m.cuenta)}</td>
         <td>${escH(m.cuenta_nombre||m.cuenta)}${m.detalle?`<span class="muted"> · ${escH(m.detalle)}</span>`:""}</td>
         <td>${escH(m.centro_costo||"")}</td><td class="num">${fmtc(m.debe)}</td><td class="num">${fmtc(m.haber)}</td></tr>`).join("")}
       <tr class="total"><td colspan="3">TOTALES</td><td class="num">${num(td)}</td><td class="num">${num(th)}</td></tr>
@@ -1703,7 +1715,7 @@ async function route(){
   document.getElementById("periodo").style.display = TABS_PERIODO.has(current) ? "flex" : "none";
   const view = document.getElementById("view");
   view.innerHTML = '<p class="muted">Cargando…</p>';
-  try{ await tab[2](view); }
+  try{ await cargarCPY(); await tab[2](view); }
   catch(e){ showErr(e); view.innerHTML=""; }
 }
 
@@ -1796,6 +1808,7 @@ async function viewFacturas(view){
         <button class="gh" id="fb-compra">Nueva compra</button>
         <button class="gh" id="fb-venta">Nueva venta</button>
         <button class="gh" id="fb-nc">Nota de crédito / débito</button>
+        <button class="gh" id="fb-ias" title="Qué IA están activas, si sus claves andan y cuánto se usaron (solo administrador)">🤖 Estado de las IA</button>
       </div>
       <input type="file" id="fb-file" accept="image/*,application/pdf" multiple style="display:none">
       <div id="fb-form"></div>
@@ -2126,6 +2139,27 @@ async function viewFacturas(view){
   };
 
   document.getElementById("fb-compra").onclick = ()=>form("COMPRA");
+  document.getElementById("fb-ias").onclick = async ()=>{
+    const box = document.getElementById("fb-form");
+    box.innerHTML = '<p class="muted">Probando las claves de cada IA…</p>';
+    try{
+      const d = await api("/estudio/diagnostico-ocr?probar=1");
+      const ias = d.ias_ocr || {}, pr = d.prueba_claves || {}, uso = d.uso_ias || {};
+      const hoy = uso[Object.keys(uso).sort().pop()] || {};
+      const filas = Object.keys({...ias, ...pr}).map(n=>{
+        const claves = Object.entries(pr[n]||{}).map(([k,v])=>`${escH(k)}: ${v.estado==="ok"?"✅ ok":"⚠ "+escH(v.estado)}`
+          + (v.modelos_que_no_existen?` (modelos que no existen: ${escH(v.modelos_que_no_existen.join(", "))})`:"")).join("<br>");
+        const u = hoy[n] || {};
+        return `<tr><td><b>${escH(n)}</b></td><td>${claves||"—"}</td><td class="num">${(ias[n]||{}).en_espera??"—"}</td>
+          <td class="num">${u.lecturas||0}</td><td class="num">${u.sin_cupo||0}</td></tr>`;
+      }).join("");
+      box.innerHTML = `<div style="border-top:1px solid var(--line);margin-top:14px;padding-top:14px">
+        <h3>Estado de las IA del lector de facturas</h3>
+        <table><thead><tr><th>IA</th><th>Claves</th><th class="num">En espera</th><th class="num">Lecturas hoy</th><th class="num">Sin cupo hoy</th></tr></thead>
+        <tbody>${filas||'<tr><td colspan="5" class="muted">No hay ninguna IA configurada.</td></tr>'}</tbody></table>
+        <p class="muted">"En espera": combinaciones clave+modelo que se quedaron sin cupo y descansan un minuto. El uso se cuenta desde el último reinicio del servidor.</p></div>`;
+    }catch(e){ box.innerHTML=""; showErr(e); }
+  };
   document.getElementById("fb-venta").onclick = ()=>form("VENTA");
   document.getElementById("fb-foto").onclick = ()=>document.getElementById("fb-file").click();
   // Varias fotos de una vez: se leen de a 2 en segundo plano mientras el contador
@@ -2294,7 +2328,7 @@ async function viewDiario(view){
       .filter(x=>x!=null&&x!=="").join(" ").toLowerCase();
     a.movimientos.forEach((m,i)=>{
       html += `<tr class="click ld-row" data-id="${a.id}" data-q="${q.replace(/"/g,"&quot;")}" data-d="${m.debe||0}" data-h="${m.haber||0}" ${a.anulado?'style="opacity:.45"':''}>
-        <td>${i===0?a.fecha:""}</td><td>${i===0?a.id:""}</td><td>${m.cuenta}</td>
+        <td>${i===0?a.fecha:""}</td><td>${i===0?a.id:""}</td><td>${cc(m.cuenta)}</td>
         <td>${m.nombre}${m.debe?"":`<span class="muted"> · ${m.detalle||a.concepto}</span>`}</td>
         <td class="num">${fmtc(m.debe)}</td><td class="num">${fmtc(m.haber)}</td></tr>`;
     });
@@ -2329,7 +2363,7 @@ async function viewMayor(view){
     const rows = [];
     data.cuentas.forEach(c=>c.movimientos.forEach(m=>rows.push({c,m})));
     exportCSV("libro-mayor", [
-      {t:"Cuenta",raw:r=>r.c.cuenta},{t:"Nombre",raw:r=>r.c.nombre},{t:"Fecha",raw:r=>r.m.fecha},
+      {t:"Cuenta",raw:r=>cc(r.c.cuenta)},{t:"Nombre",raw:r=>r.c.nombre},{t:"Fecha",raw:r=>r.m.fecha},
       {t:"Asiento",raw:r=>r.m.asiento_id},{t:"Concepto",raw:r=>r.m.concepto},
       {t:"Debe",raw:r=>r.m.debe||""},{t:"Haber",raw:r=>r.m.haber||""},{t:"Saldo",raw:r=>r.m.saldo}], rows);
   }, "libro-mayor"));
@@ -2341,13 +2375,13 @@ async function viewMayor(view){
   const pinta = (q)=>{
     q = (q||"").trim().toLowerCase();
     cont.innerHTML = "";
-    const match = c=> !q || c.cuenta.includes(q) || c.nombre.toLowerCase().includes(q)
+    const match = c=> !q || c.cuenta.includes(q) || cc(c.cuenta).includes(q) || c.nombre.toLowerCase().includes(q)
       || c.movimientos.some(m=>`${m.fecha} ${m.asiento_id} ${m.concepto||""}`.toLowerCase().includes(q));
     const cuentas = data.cuentas.filter(match);
     if(!cuentas.length){ cont.innerHTML = '<p class="muted">Ninguna cuenta coincide con la búsqueda.</p>'; return; }
     cuentas.forEach(c=>{
       const p = el(`<div class="panel"></div>`);
-      let h = `<h2>${c.cuenta} · ${escH(c.nombre)} <span class="muted" style="font-weight:400">(${c.naturaleza.toLowerCase()})</span></h2>
+      let h = `<h2>${cc(c.cuenta)} · ${escH(c.nombre)} <span class="muted" style="font-weight:400">(${c.naturaleza.toLowerCase()})</span></h2>
         <table><thead><tr><th>Fecha</th><th>Asiento</th><th>Concepto</th>
         <th class="num">Debe</th><th class="num">Haber</th><th class="num">Saldo</th></tr></thead><tbody>
         <tr class="subtot"><td colspan="5">Saldo anterior</td><td class="num">${fmtc(c.saldo_anterior)}</td></tr>`;
@@ -2415,7 +2449,8 @@ async function viewCuentas(view){
   view.innerHTML = "";
   view.appendChild(repHead("Plan de cuentas", `${cuentas.length} cuentas · saldos al ${may.hasta}`, ()=>{
     exportCSV("plan-de-cuentas", [
-      {t:"Código",raw:r=>r.codigo},{t:"Nombre",raw:r=>r.nombre},{t:"Naturaleza",raw:r=>r.naturaleza},
+      {t:"Código",raw:r=>r.codigo_py||r.codigo},{t:"Código interno",raw:r=>r.codigo},
+      {t:"Nombre",raw:r=>r.nombre},{t:"Naturaleza",raw:r=>r.naturaleza},
       {t:"Tipo",raw:r=>r.imputable?"imputable":"grupo"},{t:"Saldo",raw:r=>saldos[r.codigo]??""}], cuentas);
   }, "plan-cuentas"));
   const p = el(`<div class="panel"></div>`);
@@ -2423,14 +2458,26 @@ async function viewCuentas(view){
   // nivel de indentación por profundidad de padres
   const nivel = c => { let n=0,x=c; while(x && x.codigo_padre){ x=byCode[x.codigo_padre]; n++; } return n; };
   p.innerHTML = `<table><thead><tr><th>Código</th><th>Cuenta</th><th>Naturaleza</th>
-    <th class="num">Saldo</th></tr></thead><tbody>` +
+    <th class="num">Saldo</th><th></th></tr></thead><tbody>` +
     cuentas.map(c=>{
       const s = saldos[c.codigo];
       return `<tr ${c.imputable?'class="click" data-c="'+c.codigo+'"':'style="color:var(--muted)"'}>
-        <td>${c.codigo}</td><td style="padding-left:${10+nivel(c)*16}px">${c.imputable?"":"▸ "}${escH(c.nombre)}</td>
+        <td>${escH(c.codigo_py||c.codigo)}${c.codigo_py?` <span class="muted" style="font-size:11px">${c.codigo}</span>`:""}</td>
+        <td style="padding-left:${10+nivel(c)*16}px">${c.imputable?"":"▸ "}${escH(c.nombre)}</td>
         <td>${c.naturaleza.toLowerCase()}</td>
-        <td class="num">${c.imputable&&s!=null?fmtc(s):""}</td></tr>`;
+        <td class="num">${c.imputable&&s!=null?fmtc(s):""}</td>
+        <td><button class="gh" data-py="${c.codigo}" title="Cambiar el código paraguayo">✎</button></td></tr>`;
     }).join("") + `</tbody></table>`;
+  p.querySelectorAll("[data-py]").forEach(b=>b.onclick=async ev=>{
+    ev.stopPropagation();
+    const c = byCode[b.dataset.py];
+    const v = window.prompt(`Código paraguayo de "${c.nombre}" (vacío = usar ${c.codigo}):`, c.codigo_py||"");
+    if(v===null) return;
+    try{
+      await apiJson(`/cuentas/${encodeURIComponent(c.codigo)}/codigo-py`, {codigo_py: v.trim()||null}, "PUT");
+      await cargarCPY(true); route();
+    }catch(e){ showErr(e); }
+  });
   p.querySelectorAll("tr.click").forEach(tr=>tr.onclick=()=>{
     current="mayor"; renderNav(); route().then(()=>{
       const f = document.getElementById("my-f"); if(f){ f.value = tr.dataset.c; f.dispatchEvent(new Event("input")); }
@@ -2575,12 +2622,22 @@ async function viewNomina(view){
     <div id="agu"></div>
     <div class="row"><label>Período <input id="n-per" value="${per}" size="8"></label>
       <button class="gh" id="n-load">Ver</button>
-      <button class="act" id="n-xls" style="margin-left:auto">⬇ Excel · Libro de sueldos + Planilla IPS</button></div>
+      <button class="act" id="n-xls" style="margin-left:auto">⬇ Excel · Libro de sueldos + Planilla IPS</button>
+      <button class="gh" id="n-lil" title="Control del libro del MTESS (Res. 462/2026) antes de confirmarlo en el REOP">⬇ Libro de Información Laboral (año)</button>
+      <button class="gh" id="n-reop" title="Comunicación mensual de liquidación de salarios (Res. MTESS 462/2026)">⬇ REOP mensual (MTESS)</button></div>
     <div id="n-out"></div>`;
   renderAguinaldo();
   document.getElementById("n-xls").onclick = ()=>{
     const p = document.getElementById("n-per").value;
     descargarUrl(`/export/libro-sueldos.xlsx?desde=${p}-01`, `libro-sueldos-${p}.xlsx`);
+  };
+  document.getElementById("n-lil").onclick = ()=>{
+    const a = document.getElementById("n-per").value.slice(0,4);
+    descargarUrl(`/export/libro-informacion-laboral.xlsx?desde=${a}-01-01`, `libro-informacion-laboral-${a}.xlsx`);
+  };
+  document.getElementById("n-reop").onclick = ()=>{
+    const p = document.getElementById("n-per").value;
+    descargarUrl(`/export/reop-mensual.xlsx?desde=${p}-01`, `reop-${p}.xlsx`);
   };
   const load = async ()=>{
     const p = document.getElementById("n-per").value;
@@ -2708,6 +2765,8 @@ async function viewFE(view){
         ${inp("fe_email","Email")}
         ${inp("fe_actividad_codigo","Código de actividad económica")}
         ${inp("fe_actividad_desc","Actividad económica")}
+        ${inp("representante_legal","Representante legal","(para el libro laboral del MTESS)")}
+        ${inp("mtess_numero_patronal","N° patronal del MTESS (REOP)")}
         ${sel("fe_tipo_transaccion","Tipo de operación",[["1","Venta de mercadería"],["2","Prestación de servicios"],["3","Mixto"]])}
       </div>
       <div style="margin-top:12px;display:flex;align-items:center;gap:10px">
@@ -2764,7 +2823,8 @@ async function viewFE(view){
       "fe_establecimiento","fe_punto","fe_tipo_contribuyente","fe_ambiente","fe_csc","fe_id_csc",
       "fe_timbrado_inicio","fe_nombre_fantasia","fe_direccion","fe_num_casa","fe_departamento",
       "fe_distrito","fe_distrito_desc","fe_ciudad","fe_ciudad_desc","fe_telefono","fe_email",
-      "fe_actividad_codigo","fe_actividad_desc","fe_tipo_transaccion"];
+      "fe_actividad_codigo","fe_actividad_desc","fe_tipo_transaccion",
+      "representante_legal","mtess_numero_patronal"];
     try{
       for(const k of claves){
         const v = document.getElementById("fe-"+k).value.trim();
@@ -2810,7 +2870,8 @@ async function viewFiscal(view){
       <span class="tools"><button class="gh" data-xlsx="declaracion-iva">⬇ Declaración IVA · Marangatú</button>
         <button class="gh" data-xlsx="libro-iva">⬇ Libro IVA</button>
         <button class="gh" data-xlsx="flujo-caja">⬇ Flujo de caja</button>
-        <button class="gh" data-xlsx="cierre-mensual">⬇ Cierre mensual</button></span></h2></div>
+        <button class="gh" data-xlsx="cierre-mensual">⬇ Cierre mensual</button>
+        <button class="gh" data-xlsx="eeff-form158" title="Planilla RUC+EF para el Form. 158 (obligación 948): balance, resultados, flujo, patrimonio, revalúo y notas">⬇ EEFF para la DNIT (Form. 158)</button></span></h2></div>
     ${decl&&decl.formulario_120?(()=>{const f=decl.formulario_120;const val=decl.validacion||{ok:true,errores:[]};return `
     <div class="panel"><h2><span>Declaración de IVA para Marangatú · ${periodo}</span>
       <span class="tools">
@@ -3063,7 +3124,8 @@ async function renderIRP(anio, over){
         <button class="act" id="irp-calc" style="margin-top:8px;padding:6px 12px">Recalcular</button>
       </div>
     </div>
-    <div style="margin-top:10px"><button class="gh" id="irp-ddjj">Ver DDJJ informativa completa (form. 515)</button></div>
+    <div style="margin-top:10px"><button class="gh" id="irp-ddjj">Ver DDJJ informativa completa (form. 515)</button>
+      <button class="gh" id="irp-egr" title="Comprobantes del año por categoría de la RG 69/2020">⬇ Anexo de egresos (Excel)</button></div>
     <div id="irp-ddjj-box"></div>`;
   document.getElementById("irp-calc").onclick = ()=>renderIRP(anio, {
     ingresos_trabajo: document.getElementById("irp-it").value,
@@ -3073,6 +3135,7 @@ async function renderIRP(anio, over){
     anticipos: document.getElementById("irp-an").value,
   });
   document.getElementById("irp-ddjj").onclick = ()=>renderDDJJ(anio);
+  document.getElementById("irp-egr").onclick = ()=>descargarUrl(`/export/irp-egresos.xlsx?desde=${anio}-01-01`, `irp-egresos-${anio}.xlsx`);
 }
 
 async function renderDDJJ(anio){
@@ -3356,13 +3419,14 @@ async function viewAuditoria(view){
 
 /* ---------------- Estados financieros ---------------- */
 function filaCta(cod, nombre, importe, cls){
-  return A.filaCtaHTML(cod, nombre, importe, cls, +CFG.moneda_decimales);
+  return A.filaCtaHTML(cc(cod), nombre, importe, cls, +CFG.moneda_decimales);
 }
 async function viewReportes(view){
   view.innerHTML = `<div class="row">
     <button class="gh" data-r="bc">Balance de sumas y saldos</button>
     <button class="gh" data-r="bg">Balance general</button>
-    <button class="gh" data-r="er">Estado de resultados</button></div><div id="rep"></div>`;
+    <button class="gh" data-r="er">Estado de resultados</button>
+    <button class="act" style="margin-left:auto" data-xlsx="eeff-form158" title="Balance, resultados, flujo, patrimonio, bienes de uso y notas, comparativo con el año anterior">⬇ EEFF para Form. 158</button></div><div id="rep"></div>`;
   const rep = document.getElementById("rep");
   const abrirCta = ()=>rep.querySelectorAll("tr.click").forEach(tr=>tr.onclick=()=>{
     current="mayor"; renderNav(); route().then(()=>{ const f=document.getElementById("my-f");
@@ -3375,13 +3439,13 @@ async function viewReportes(view){
       rep.innerHTML = "";
       rep.appendChild(repHead("Balance de sumas y saldos", `${PER.desde} a ${PER.hasta} · ` +
         (r.cuadra?'<span class="ok">cuadra</span>':'<span class="bad">descuadre</span>'),
-        ()=>exportCSV("sumas-y-saldos",[{t:"Código",raw:x=>x.cuenta},{t:"Cuenta",raw:x=>x.nombre},
+        ()=>exportCSV("sumas-y-saldos",[{t:"Código",raw:x=>cc(x.cuenta)},{t:"Cuenta",raw:x=>x.nombre},
           {t:"Debe",raw:x=>x.debe},{t:"Haber",raw:x=>x.haber},{t:"S.Deudor",raw:x=>x.saldo_deudor},
           {t:"S.Acreedor",raw:x=>x.saldo_acreedor}], r.filas), "sumas-y-saldos"));
       const p = el(`<div class="panel"></div>`);
       p.innerHTML = `<table><thead><tr><th>Código</th><th>Cuenta</th><th class="num">Sumas Debe</th>
         <th class="num">Sumas Haber</th><th class="num">Saldo deudor</th><th class="num">Saldo acreedor</th></tr></thead><tbody>`+
-        r.filas.map(x=>`<tr class="click" data-c="${x.cuenta}"><td>${x.cuenta}</td><td>${x.nombre}</td>
+        r.filas.map(x=>`<tr class="click" data-c="${x.cuenta}"><td>${cc(x.cuenta)}</td><td>${x.nombre}</td>
           <td class="num">${fmtc(x.debe)}</td><td class="num">${fmtc(x.haber)}</td>
           <td class="num">${fmtc(x.saldo_deudor)}</td><td class="num">${fmtc(x.saldo_acreedor)}</td></tr>`).join("")+
         `<tr class="total"><td colspan="2">TOTALES</td><td class="num">${num(r.total_debe)}</td>
@@ -3421,7 +3485,7 @@ async function viewReportes(view){
       const s = r.resumen;
       rep.innerHTML = "";
       rep.appendChild(repHead("Estado de resultados", `${PER.desde} a ${PER.hasta}`,
-        ()=>exportCSV("estado-resultados",[{t:"Código",raw:x=>x.cuenta},{t:"Cuenta",raw:x=>x.nombre},
+        ()=>exportCSV("estado-resultados",[{t:"Código",raw:x=>cc(x.cuenta)},{t:"Cuenta",raw:x=>x.nombre},
           {t:"Importe",raw:x=>x.importe}], r.ingresos.concat(r.gastos)), "estados-financieros"));
       const ventas = r.ingresos.filter(i=>i.cuenta.startsWith("70"));
       const otrosIng = r.ingresos.filter(i=>!i.cuenta.startsWith("70"));

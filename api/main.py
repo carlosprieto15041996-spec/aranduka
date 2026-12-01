@@ -346,6 +346,11 @@ class CuentaIn(BaseModel):
     naturaleza: str
     codigo_padre: Optional[str] = None
     imputable: bool = True
+    codigo_py: Optional[str] = None
+
+
+class CodigoPyIn(BaseModel):
+    codigo_py: Optional[str] = None
 
 
 class LineaIn(BaseModel):
@@ -377,8 +382,23 @@ def listar_cuentas():
 def crear_cuenta(c: CuentaIn):
     con = db()
     try:
-        cuentas.crear(con, c.codigo, c.nombre, c.naturaleza, c.codigo_padre, c.imputable)
+        cuentas.crear(con, c.codigo, c.nombre, c.naturaleza, c.codigo_padre, c.imputable,
+                      codigo_py=c.codigo_py)
         return dict(cuentas.obtener(con, c.codigo))
+    except ErrorCuenta as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.put("/cuentas/{codigo}/codigo-py", dependencies=[Perm("cuenta.crear")])
+def cambiar_codigo_py(codigo: str, c: CodigoPyIn, request: Request):
+    usr = getattr(request.state, "usuario", None)
+    con = db()
+    try:
+        cuentas.cambiar_codigo_py(con, codigo, c.codigo_py,
+                                  usuario=usr["usuario"] if usr else "sistema")
+        return dict(cuentas.obtener(con, codigo))
     except ErrorCuenta as e:
         raise HTTPException(400, str(e))
     finally:
@@ -1121,6 +1141,7 @@ def salud_ocr(probar: bool = False):
         _ocr.configurar_gemini(_ocr.claves_del_entorno(("ARANDUKA_GEMINI_API_KEY", "GEMINI_API_KEY")))
         _ocr.configurar_libres(True)
         out["ias_ocr"] = _ocr.estado_ias()
+        out["uso_ias"] = _ocr.uso_ias()
         if probar:
             # pide la lista de modelos con cada clave: dice cuál anda y cuál no
             _ocr.configurar_vision(os.environ.get("ARANDUKA_OCR_API_KEY") or os.environ.get("ANTHROPIC_API_KEY") or "",
@@ -2597,12 +2618,13 @@ def exportar_xlsx(informe: str, desde: Optional[str] = None, hasta: Optional[str
     con = db()
     try:
         data = fn(con, desde, hasta)
+        archivo = export_excel.nombre_archivo(con, informe)
     finally:
         con.close()
     return Response(
         content=data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{informe}.xlsx"'})
+        headers={"Content-Disposition": f'attachment; filename="{archivo}"'})
 
 
 # ---------- RUC / padrón / facturación electrónica ----------

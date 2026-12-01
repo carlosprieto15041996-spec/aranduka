@@ -25,7 +25,7 @@ Este README explica **qué hace** cada módulo, con ejemplos de uso. Para **cóm
 
 **Fases 1–11 completas.** Además: cierre de ejercicio y libros fiscales, vacaciones / liquidación final / IRP anual, centros de costo y activos fijos, interfaz web con login y formularios de alta, empaquetado (`pyproject.toml`, Docker) y copias programadas.
 
-Pendientes conocidos (ver `docs/requisitos.md` y `docs/despliegue.md`): factura electrónica: probarla contra el ambiente de pruebas de la SET con un certificado real (XML v150, firma, QR, envío, consulta por CDC y reintento ya están; autofactura y nota de remisión todavía no se envían); deducciones de IRP con comprobante y formularios oficiales (falta el formato oficial de cada uno); plan de cuentas con codificación paraguaya propia.
+Pendientes conocidos (ver `docs/requisitos.md` y `docs/despliegue.md`): factura electrónica: probarla contra el ambiente de pruebas de la SET con un certificado real (XML v150, firma, QR, envío, consulta por CDC y reintento ya están; autofactura y nota de remisión todavía no se envían); deducciones de IRP con comprobante y formularios oficiales (falta el formato oficial de cada uno).
 
 Ver [docs/requisitos.md](docs/requisitos.md) para el detalle priorizado.
 
@@ -132,8 +132,10 @@ proyecto contable/
 │   ├── marangatu.py     Libro de ventas/compras y formulario 120 para la SET (Marangatú)
 │   ├── ocr.py           Lectura de facturas por foto: parser de campos + extractor conectable
 │   ├── export_excel.py  Exportación a Excel (.xlsx): logo, recuadros, fórmulas reales
+│   ├── anexos_laboral_irp.py  Libro de Información Laboral (MTESS 462/2026) y anexo de egresos IRP-RSP
+│   ├── eeff_form158.py  Planilla <RUC>EF de estados financieros para el Form. 158 (RG 49/14)
 │   ├── importar.py      Carga masiva / migración desde CSV o Excel (plan, terceros, saldos, asientos, facturas)
-│   └── plan_base.py     Plan de cuentas de arranque (codificación PGC, nombres PY)
+│   └── plan_base.py     Plan de cuentas de arranque (código interno PGC; se muestra con numeración paraguaya 1.1.1.01)
 ├── api/
 │   └── main.py          FastAPI (API REST + sirve la interfaz web en /ui)
 ├── web/
@@ -309,7 +311,7 @@ SPA de un solo archivo (`web/index.html`), sin dependencias ni paso de build; la
 | Facturas | Carga de facturas de compra y venta: **por foto (OCR)** o a mano; ítems con IVA 10% / 5% / exentas; genera asiento + cuentas por cobrar/pagar + factura electrónica. Listado **ordenado por fecha** (con toggle asc/desc). Incluye **notas de crédito y débito** que ajustan una factura previa |
 | Libro diario | Diario en columnas con totales del período; clic → comprobante; formulario de alta con cuadre en vivo y centro de costo |
 | Libro mayor | Mayor por cuenta con saldo anterior / período / final, buscador y drill-down al comprobante |
-| Plan de cuentas | Árbol de cuentas con saldo actual; clic → libro mayor de la cuenta |
+| Plan de cuentas | Árbol de cuentas con numeración paraguaya (1 Activo … 5 Egresos, editable con ✎) y saldo actual; clic → libro mayor de la cuenta |
 | Estados financieros | Sumas y saldos, balance general clasificado y estado de resultados con subtotales; imprimir / exportar CSV |
 | Cobrar / Pagar | Documentos pendientes, antigüedad de saldos y formularios de alta (tercero, factura, cobro/pago) |
 | Inventario | Valoración de existencias, alerta de stock mínimo y formularios (producto, entrada, salida) |
@@ -331,6 +333,9 @@ Con `seguridad_activa = 1`, la interfaz muestra una **pantalla de inicio de sesi
 - **Libro mayor** por cuenta con saldo anterior, movimientos del período y saldo final; buscador y drill-down al comprobante.
 - **Plan de cuentas** en árbol con saldo actual de cada cuenta imputable; clic → libro mayor de esa cuenta.
 - **Estados financieros**: balance de sumas y saldos, **balance general clasificado** (activo corriente / no corriente, con subtotales) y **estado de resultados con subtotales** (utilidad bruta, resultado operativo, resultado del ejercicio).
+- **EEFF para el Form. 158** (Reportes → ⬇ EEFF para Form. 158): planilla `<RUC sin DV>EF.xlsx` comparativa con el año anterior y con los códigos paraguayos: balance general, estado de resultados, flujo de efectivo (indirecto), variación del patrimonio neto, cuadro de revalúo y depreciación de bienes de uso y notas (las partes que no salen de la contabilidad quedan marcadas "[completar por el contador]"). El modelo oficial de los anexos de la RG 49/14 no se pudo obtener: confirmar con el contador el orden de rubros y si Marangatú pide .xls/.ods.
+- **Libro de Información Laboral** (Nómina → ⬇ Libro de Información Laboral): control anual del libro que el MTESS arma en el REOP con la comunicación mensual de salarios (Res. MTESS 462/2026): carátula, detalle por trabajador y mes (días, horas extra, bonificación, vacaciones, aguinaldo, IPS), control de los 12 meses (marca los meses sin liquidar) y altas/bajas.
+- **Anexo de egresos del IRP-RSP** (IRP → ⬇ Anexo de egresos): comprobantes de compra del año con una categoría sugerida según los artículos de la RG 69/2020 (salud, educación, vivienda, seguros, movilidad, esparcimiento…), control mínimo del comprobante (art. 27) y resumen por categoría con fórmulas.
 - **Números en formato contable**: negativos entre paréntesis y en rojo, cero como "–", alineados a la derecha.
 - **Imprimir** (CSS de impresión que oculta la navegación), **Exportar a Excel** y **CSV** en cada informe. El `.xlsx` sale como un papel de trabajo contable: logo en la esquina, encabezado centrado (empresa · informe · período), tablas dentro de un recuadro (bordes), títulos centrados, importes a la derecha (negativos en rojo entre paréntesis) y **fórmulas de Excel reales** en subtotales, totales, saldos con arrastre, saldo deudor/acreedor e IVA a pagar — el archivo recalcula solo.
 
