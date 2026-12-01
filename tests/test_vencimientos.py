@@ -87,7 +87,8 @@ def test_periodos_en_mes():
     ractu = v.POR_SLUG["ruc_actualizacion"]
     assert v.periodos_en_mes(ractu, _ficha(ruc="80012341"), "2026-11") == ["2026"]   # dígito 1 -> nov
     assert v.periodos_en_mes(ractu, _ficha(ruc="80012341"), "2026-04") == []
-    assert v.periodos_en_mes(ractu, _ficha(ruc="80012345"), "2026-04") == []         # dígito 5: sin mes
+    assert v.periodos_en_mes(ractu, _ficha(ruc="80012345"), "2026-05") == ["2026"]   # dígito 5 -> may
+    assert v.periodos_en_mes(ractu, _ficha(ruc="80012344"), "2026-04") == []         # dígito 4: sin mes
 
 
 # ---------------------------------------------------------------- estado + grilla
@@ -205,3 +206,40 @@ def test_migrar_tarea_mes_iva(control):
     fila = control.execute("SELECT * FROM presentacion WHERE empresa_slug=? AND obligacion='iva_f120'",
                            (e["slug"],)).fetchone()
     assert fila["presentado"] == 1 and fila["periodo"] == "2026-07"
+
+
+# ------------------------------------------- reglas confirmadas con la DNIT (dic-2026)
+def test_ire_simple_vence_el_tercer_mes_y_tiene_anticipos():
+    # portal DNIT, Vencimiento Ley 6380/19: DJ 3er mes; anticipos abr/jun/ago/oct
+    assert v.vencimiento("ire_simple_f501", "2026", "80012345", 12).startswith("2027-03")
+    meses = [v.vencimiento("anticipo_ire_simple", f"2027-T{k}", "80012345", 12)[5:7]
+             for k in (1, 2, 3, 4)]
+    assert meses == ["04", "06", "08", "10"]
+    simple = {o.slug for o in v.obligaciones_de(_ficha(regimen_renta="ire_simple"))}
+    assert "anticipo_ire_simple" in simple and "anticipo_ire" not in simple
+    exenta = {o.slug for o in v.obligaciones_de(
+        _ficha(regimen_renta="ire_simple", exenta_anticipo_ire=True))}
+    assert "anticipo_ire_simple" not in exenta
+    ant = v.POR_SLUG["anticipo_ire_simple"]
+    assert v.periodos_en_mes(ant, _ficha(regimen_renta="ire_simple"), "2027-06") == ["2027-T2"]
+
+
+def test_anticipos_ire_general_con_otro_cierre():
+    # cierre en junio: noviembre, enero, marzo y mayo (tabla del portal DNIT)
+    meses = [v._mes_anticipo_ire(6, k) for k in (1, 2, 3, 4)]
+    assert meses == [11, 1, 3, 5]
+
+
+def test_eeff_usa_el_calendario_de_informativas():
+    # RUC terminado en 0: DJ del IRE el 7 (perpetuo), EEFF el 8 (informativas)
+    assert v.vencimiento("ire_anual_f500", "2026", "80012340", 12) == "2027-04-07"
+    assert v.vencimiento("eeff_948", "2026", "80012340", 12) == "2027-04-08"
+
+
+def test_reglas_confirmadas_ya_no_son_dudosas():
+    for slug in ("reg_comprobantes_mensual", "anticipo_ire", "anticipo_ire_simple", "ire_simple_f501",
+                 "resimple_pago", "resimple_f502", "irp_capital_f516", "ret_idu_f526"):
+        assert not v.POR_SLUG[slug].dudoso, slug
+    for slug in ("reg_comprobantes_anual", "eeff_948", "nomina_dnit", "ips_obrero_patronal",
+                 "mtess_reop", "ruc_actualizacion"):
+        assert v.POR_SLUG[slug].dudoso, slug
