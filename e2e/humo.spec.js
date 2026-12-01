@@ -52,8 +52,8 @@ test("primer ingreso, alta de cliente y carga de factura", async ({ page }) => {
   await page.getByRole("button", { name: "Libro diario" }).click();
   const diario = page.locator("table tbody");
   await expect(diario).toContainText("Distribuidora Sur SA", { timeout: 10000 });
-  await expect(diario).toContainText("5.1.01");   // compras de mercaderías (6000 interno)
-  await expect(diario).toContainText("1.1.3.01"); // IVA crédito fiscal (4700 interno)
+  await expect(diario).toContainText("5.01.02");  // compras de mercaderías (6000 interno)
+  await expect(diario).toContainText("1.01.03.001"); // IVA crédito fiscal (4700 interno)
 
   expect(errores, "no debería haber errores de consola/JS").toEqual([]);
 });

@@ -135,7 +135,7 @@ proyecto contable/
 │   ├── anexos_laboral_irp.py  Libro de Información Laboral (MTESS 462/2026) y anexo de egresos IRP-RSP
 │   ├── eeff_form158.py  Planilla <RUC>EF de estados financieros para el Form. 158 (RG 49/14)
 │   ├── importar.py      Carga masiva / migración desde CSV o Excel (plan, terceros, saldos, asientos, facturas)
-│   └── plan_base.py     Plan de cuentas de arranque (código interno PGC; se muestra con numeración paraguaya 1.1.1.01)
+│   └── plan_base.py     Plan de cuentas de arranque (código interno PGC; se muestra con numeración paraguaya del manual del estudio, 1.01.01.001)
 ├── api/
 │   └── main.py          FastAPI (API REST + sirve la interfaz web en /ui)
 ├── web/
@@ -311,7 +311,7 @@ SPA de un solo archivo (`web/index.html`), sin dependencias ni paso de build; la
 | Facturas | Carga de facturas de compra y venta: **por foto (OCR)** o a mano; ítems con IVA 10% / 5% / exentas; genera asiento + cuentas por cobrar/pagar + factura electrónica. Listado **ordenado por fecha** (con toggle asc/desc). Incluye **notas de crédito y débito** que ajustan una factura previa |
 | Libro diario | Diario en columnas con totales del período; clic → comprobante; formulario de alta con cuadre en vivo y centro de costo |
 | Libro mayor | Mayor por cuenta con saldo anterior / período / final, buscador y drill-down al comprobante |
-| Plan de cuentas | Árbol de cuentas con numeración paraguaya (1 Activo … 5 Egresos, editable con ✎) y saldo actual; clic → libro mayor de la cuenta |
+| Plan de cuentas | Árbol de cuentas con numeración paraguaya (1 Activo … 5 Costos y gastos, formato 1.01.01.001 del manual del estudio; editable con ✎) y saldo actual; clic → libro mayor de la cuenta |
 | Estados financieros | Sumas y saldos, balance general clasificado y estado de resultados con subtotales; imprimir / exportar CSV |
 | Cobrar / Pagar | Documentos pendientes, antigüedad de saldos y formularios de alta (tercero, factura, cobro/pago) |
 | Inventario | Valoración de existencias, alerta de stock mínimo y formularios (producto, entrada, salida) |

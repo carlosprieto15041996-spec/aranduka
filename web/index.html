@@ -388,7 +388,7 @@ let CFG = {moneda_decimales:0, moneda_simbolo:"", moneda:"PYG"};
 let TOKEN = null;
 try { TOKEN = localStorage.getItem("contable_token"); } catch(e){}
 let EMPRESA = null;
-// numeración paraguaya del plan de cuentas (código interno -> 1.1.1.01), por empresa
+// numeración paraguaya del plan de cuentas (código interno -> 1.01.01.001), por empresa
 let CPY = {}, CPY_DE = undefined;
 async function cargarCPY(forzar){
   if(!EMPRESA){ CPY = {}; CPY_DE = undefined; return; }
