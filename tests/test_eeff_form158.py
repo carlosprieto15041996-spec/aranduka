@@ -110,4 +110,5 @@ def test_notas_tienen_ruc_y_composicion(con):
     assert "Disponibilidades" in textos and "Bienes de uso" in textos
     assert "[completar por el contador]" in textos
     assert "Nota 6. 2.1.4 Deudas fiscales" in textos
-    assert "Nota 7. 3.1 Capital" in textos       # grupo por el código PY padre
+    assert "Nota 7. 3.1 Capital" in textos
+    assert "RG DNIT 49/2026" in textos            # utilidades y reservas       # grupo por el código PY padre

@@ -219,6 +219,23 @@ def _pagina(ws, apaisado=False):
     ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
     ws.print_options.horizontalCentered = True
     ws.print_title_rows = "1:5"
+    # cada hoja impresa lleva su número de folio (libros en hojas sueltas, Ley 3228/2007)
+    ws.oddFooter.center.text = "Folio &P"
+    ws.oddFooter.center.size = 8
+    ws.oddFooter.right.text = "&A"
+    ws.oddFooter.right.size = 7
+
+
+def _foliar(wb, con):
+    """Libros oficiales (diario, mayor): la numeración de folios sigue desde
+    `libro_folio_inicial` (config), para continuar la del libro rubricado."""
+    try:
+        ini = int(config.get(con, "libro_folio_inicial", "1") or 1)
+    except (TypeError, ValueError):
+        ini = 1
+    for ws in wb.worksheets:
+        ws.page_setup.firstPageNumber = ini
+        ws.page_setup.useFirstPageNumber = True
 
 
 def _guardar(wb) -> bytes:
@@ -243,13 +260,14 @@ def plan_cuentas(con, desde=None, hasta=None) -> bytes:
     ws = _hoja(wb, con, "Plan de Cuentas",
                f"{len(lista)} cuentas · saldos al {may['hasta'] or date.today().isoformat()}", primero=True)
     filas = [{
-        "codigo": r["codigo"], "nombre": r["nombre"],
+        "codigo": r["codigo"], "py": r["codigo_py"] or "", "nombre": r["nombre"],
         "naturaleza": r["naturaleza"].capitalize(),
         "tipo": "Imputable" if r["imputable"] else "Grupo",
         "saldo": saldos.get(r["codigo"]) if r["imputable"] else None,
     } for r in lista]
     _tabla(ws, [
         {"t": "Código", "k": "codigo", "w": 12, "align": "center"},
+        {"t": "Código PY", "k": "py", "w": 12, "align": "center"},
         {"t": "Cuenta", "k": "nombre", "w": 44},
         {"t": "Naturaleza", "k": "naturaleza", "w": 14},
         {"t": "Tipo", "k": "tipo", "w": 12},
@@ -280,6 +298,7 @@ def libro_diario(con, desde=None, hasta=None) -> bytes:
     L = info["letras"]
     _fila_control(ws, dec, f'={L["debe"]}{info["tot"]}-{L["haber"]}{info["tot"]}',
                   "Descuadre (Debe − Haber, debe ser 0)", ncols=7)
+    _foliar(wb, con)
     return _guardar(wb)
 
 
@@ -319,6 +338,7 @@ def libro_mayor(con, desde=None, hasta=None) -> bytes:
                           "d": m["debe"] or None, "h": m["haber"] or None, "s": None})
         _tabla(ws, cols, filas, dec, sumar=["d", "h"],
                titulo_bloque=f"{c['cuenta']} · {c['nombre']}  ({c['naturaleza'].lower()})")
+    _foliar(wb, con)
     return _guardar(wb)
 
 
@@ -894,6 +914,56 @@ def nombre_archivo(con, informe: str) -> str:
     return f"{informe}.xlsx"
 
 
+# ------------------------------------------------- MTESS: comunicación mensual (REOP)
+def reop_mensual(con, desde=None, hasta=None) -> bytes:
+    """Comunicación mensual de liquidación de salarios al MTESS (REOP, Res. MTESS
+    462/2026 — Manual Maestro v3, D3): un renglón por trabajador con lo
+    liquidado en el mes. Sirve de base para cargar/confirmar el mes en el REOP y
+    arma el Libro de Información Laboral del año."""
+    dec = config.get_int(con, "moneda_decimales", 2)
+    periodo = (desde or date.today().isoformat())[:7]
+    filas = []
+    for n in con.execute(
+            "SELECT n.id, n.dias_trabajados, n.total_devengado, n.liquido, "
+            "e.ci, e.nombre, e.cargo, e.fecha_ingreso, e.forma_pago "
+            "FROM nomina n JOIN empleado e ON e.id = n.empleado_id "
+            "WHERE n.periodo = ? AND n.tipo = 'MENSUAL' AND n.estado != 'ANULADA' "
+            "ORDER BY e.nombre", (periodo,)).fetchall():
+        lin = {r["codigo"]: r["importe"] for r in con.execute(
+            "SELECT codigo, SUM(importe) AS importe FROM nomina_linea WHERE nomina_id = ? "
+            "GROUP BY codigo", (n["id"],)).fetchall()}
+        filas.append({
+            "ci": n["ci"], "nombre": n["nombre"], "cargo": n["cargo"],
+            "fecha_ingreso": n["fecha_ingreso"], "forma_pago": n["forma_pago"],
+            "dias": n["dias_trabajados"],
+            "salario": lin.get("SAL", 0),
+            "horas_extra": sum(lin.get(k, 0) for k in ("HED", "HEN", "FER")),
+            "otros": sum(lin.get(k, 0) for k in ("COM", "GRA", "OTD", "BFA")),
+            "total_devengado": n["total_devengado"],
+            "ips_obrero": lin.get("IPS-O", 0),
+            "liquido": n["liquido"],
+        })
+    wb = Workbook()
+    ws = _hoja(wb, con, "REOP mensual",
+               f"Comunicación de liquidación de salarios · período {periodo} · Res. MTESS 462/2026",
+               primero=True)
+    _tabla(ws, [
+        {"t": "CI", "k": "ci", "w": 13, "align": "center"},
+        {"t": "Trabajador", "k": "nombre", "w": 30},
+        {"t": "Cargo", "k": "cargo", "w": 18},
+        {"t": "Ingreso", "k": "fecha_ingreso", "w": 12},
+        {"t": "Forma de pago", "k": "forma_pago", "w": 14},
+        {"t": "Días", "k": "dias", "num": True, "w": 7, "fmt": "0"},
+        {"t": "Salario", "k": "salario", "num": True, "w": 15},
+        {"t": "Horas extra", "k": "horas_extra", "num": True, "w": 14},
+        {"t": "Otros devengos", "k": "otros", "num": True, "w": 15},
+        {"t": "Total devengado", "k": "total_devengado", "num": True, "w": 16},
+        {"t": "IPS obrero", "k": "ips_obrero", "num": True, "w": 14},
+        {"t": "Líquido", "k": "liquido", "num": True, "w": 15},
+    ], filas, dec)
+    return _guardar(wb)
+
+
 DISPONIBLES = {
     "plan-cuentas": (plan_cuentas, "Plan de Cuentas"),
     "libro-diario": (libro_diario, "Libro Diario"),
@@ -914,4 +984,5 @@ DISPONIBLES = {
     "resultado-centros": (resultado_centros, "Resultado por Centro de Costo"),
     "comparativo-centros": (comparativo_centros, "Centros de costo: real vs. presupuesto"),
     "libro-retenciones": (libro_retenciones, "Libro de Retenciones"),
+    "reop-mensual": (reop_mensual, "MTESS — comunicación mensual de salarios (REOP)"),
 }

@@ -432,6 +432,19 @@ def _notas(wb, con, dec, cpy, desde, hasta, bg):
             _recuadro(ws, r_ini, 1, r, 3)
             r += 2
             n += 1
+    ep = reportes.estado_patrimonio(con, desde, hasta)
+    acum = next((c for c in ep["componentes"] if c["componente"] == "Resultados acumulados"), None)
+
+    def gs(x):
+        return f"{x or 0:,.0f}".replace(",", ".")
+    titulo(f"Nota {n}. Composición y destino de utilidades y reservas (RG DNIT 49/2026)")
+    texto(f"Resultados acumulados al inicio: {gs(acum and acum['saldo_inicial'])}; al cierre: "
+          f"{gs(acum and acum['saldo_final'])}. Resultado del ejercicio: {gs(ep['resultado_periodo'])}. "
+          "Detallar por ejercicio de origen: lo distribuido (fecha, acta e IDU retenido), lo "
+          "capitalizado, la reserva legal, las reservas facultativas y lo que queda a disposición "
+          f"de la asamblea. {falta}")
+    r += 1
+    n += 1
     titulo(f"Nota {n}. Contingencias y hechos posteriores al cierre")
     texto(falta)
     ws._fila = r

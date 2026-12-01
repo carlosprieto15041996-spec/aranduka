@@ -472,7 +472,7 @@ _MIGRACIONES = [
     ("empresa", "exenta_anticipo_ire", "INTEGER NOT NULL DEFAULT 0"),
     ("empresa", "inicio_actividades", "TEXT"),
     ("empresa", "obligaciones_ruc", "TEXT"),
-    ("empresa", "ips_zona", "TEXT"),           # zona/código de planilla IPS (día de vto.)
+    ("empresa", "ips_zona", "TEXT"),
     # cuenta de resultado habitual del tercero (imputación automática de facturas)
     ("tercero", "cuenta_resultado", "TEXT"),
     ("cuenta", "codigo_py", "TEXT"),
