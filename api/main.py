@@ -2952,6 +2952,50 @@ def evento_de_recibido(rid: int, data: DEEventoIn, request: Request):
         con.close()
 
 
+class MarangatuConsultaIn(BaseModel):
+    csv: str
+
+
+class MarangatuComprasIn(BaseModel):
+    csv: str
+    claves: list[str]
+    cuenta: Optional[str] = None
+
+
+def _csv_consulta(texto: str) -> str:
+    if len(texto) > 5_000_000:
+        raise HTTPException(413, "El archivo es demasiado grande: bajalo por mes")
+    return texto
+
+
+@app.post("/marangatu-consulta/conciliar", dependencies=[Perm("lectura")])
+def marangatu_consulta_conciliar(data: MarangatuConsultaIn):
+    """Cruza el CSV "Consulta de Comprobantes Electrónicos" de Marangatú con lo
+    registrado. No escribe nada."""
+    from contabilidad import marangatu_consulta as mc
+    con = db()
+    try:
+        return mc.conciliar(con, _csv_consulta(data.csv))
+    except mc.ErrorConsulta as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/marangatu-consulta/compras", status_code=201, dependencies=[Perm("cartera.documento")])
+def marangatu_consulta_compras(data: MarangatuComprasIn, request: Request):
+    from contabilidad import marangatu_consulta as mc
+    from contabilidad.facturas import ErrorFactura
+    con = db()
+    try:
+        return mc.registrar_compras(con, _csv_consulta(data.csv), data.claves[:500],
+                                    cuenta=data.cuenta, usuario=_quien(request))
+    except (mc.ErrorConsulta, ErrorFactura) as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
 @app.post("/facturacion-electronica/{de_id}/cancelar", dependencies=[Perm("de.cancelar")])
 def cancelar_de(de_id: int, motivo: str):
     con = db()

@@ -3001,7 +3001,9 @@ async function viewFiscal(view){
     ${/^ire_/.test(CFG.regimen_renta||"")?'<div id="ire-panel" class="panel"><h2>IRE anual — formulario 500</h2><p class="muted">Cargando…</p></div>':""}
     ${CFG.regimen_renta==="resimple"?'<div class="panel"><h2>RESIMPLE</h2><p class="muted">Este cliente tributa por el régimen RESIMPLE: <b>4 cuotas trimestrales</b> según el tramo de ingresos brutos del año anterior (no una cuota fija mensual), y presenta la <b>declaración jurada anual de ingresos brutos, Formulario 502</b> (vto. ~26 de febrero). Aranduka todavía no calcula este régimen — hay que hacerlo a mano en Marangatú.</p></div>':""}
     ${(CFG.regimen_renta==="irp"||/^ire_/.test(CFG.regimen_renta||""))?'<div id="ant-panel" class="panel"><h2>Anticipos</h2><p class="muted">Cargando…</p></div>':""}
+    <div id="conc-panel" class="panel"></div>
     <div id="imp-panel"></div>`;
+  renderConciliacionMarangatu();
   renderImportaciones(periodo);
   if(CFG.regimen_renta==="irp") renderIRP(anio);
   if(/^ire_/.test(CFG.regimen_renta||"")) renderIRE(anio);
@@ -3020,6 +3022,67 @@ async function viewFiscal(view){
     `Reabrir la declaración de IVA de ${periodo}? Los períodos posteriores que ya la arrastraron NO se recalculan solos.`,
     "Reabrir", async ()=>{ try{ await api(`/marangatu/${periodo}/reabrir`, {method:"POST"}); route(); }
       catch(e){ showErr(e); } });
+}
+
+/* Conciliación con el reporte "Consulta de Comprobantes Electrónicos" de Marangatú */
+function renderConciliacionMarangatu(){
+  const el = document.getElementById("conc-panel");
+  if(!el) return;
+  el.innerHTML = `<h2><span>Conciliar con Marangatú</span>
+      <span class="tools"><button class="act" id="conc-sub">⬆ Subir CSV de Marangatú</button>
+      <input type="file" id="conc-file" accept=".csv,text/csv,.txt" style="display:none"></span></h2>
+    <p class="muted" style="margin:0 0 8px;font-size:12px">En Marangatú: Consultas › Comprobantes Electrónicos, descargá el CSV del mes. Aranduka lo cruza con lo registrado y te muestra qué compras o ventas faltan, qué importes no coinciden y qué está cancelado en la SET pero sigue registrado acá. Revisalo antes de presentar el IVA para no duplicar ni perder comprobantes. No modifica nada hasta que elijas cargar compras.</p>
+    <div id="conc-res"></div>`;
+  let csvTexto = "";
+  const res = el.querySelector("#conc-res");
+  const e = s=>String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;");
+  const cols = [{t:"Fecha",k:"fecha"},{t:"",f:r=>r.lado==="COMPRA"?"Compra":"Venta"},
+    {t:"Comprobante",f:r=>e(r.clase)+" "+e(r.numero)},{t:"Contraparte",f:r=>e(r.nombre)+(r.ruc?`<br><span class="mut">RUC ${e(r.ruc)}</span>`:"")},
+    {t:"Total",num:1,f:r=>num(r.total)}];
+  const conciliar = async ()=>{
+    clrErr(); res.innerHTML = '<p class="muted">Conciliando…</p>';
+    let r;
+    try{ r = await apiJson("/marangatu-consulta/conciliar", {csv: csvTexto}); }
+    catch(err){ res.innerHTML = ""; showErr(err); return; }
+    const s = r.resumen || {};
+    const faltan = r.faltan_en_aranduka || [];
+    const cargables = faltan.filter(x=>x.lado==="COMPRA" && x.clase==="FAC");
+    res.innerHTML = `<p>${r.filas} comprobantes del ${r.desde||"?"} al ${r.hasta||"?"} ·
+        <span class="badge ok">${s.coinciden||0} coinciden</span>
+        ${s.diferencias?`<span class="badge bad">${s.diferencias} con diferencias</span>`:""}
+        ${faltan.length?`<span class="badge warn">${faltan.length} faltan en Aranduka</span>`:""}
+        ${s.faltan_en_marangatu?`<span class="badge warn">${s.faltan_en_marangatu} no están en Marangatú</span>`:""}
+        ${s.no_aprobados_registrados?`<span class="badge bad">${s.no_aprobados_registrados} cancelados en la SET</span>`:""}</p>` +
+      ((r.errores||[]).length?`<p class="bad">Filas con problemas: ${r.errores.map(x=>"línea "+x.linea+": "+e(x.problema)).join(" · ")}</p>`:"") +
+      ((r.ajenos||[]).length?`<p class="bad">${r.ajenos.length} filas no son de esta empresa (¿el CSV es de otro RUC?).</p>`:"") +
+      ((r.no_aprobados_registrados||[]).length?"<h3>Cancelados o rechazados en la SET pero registrados acá</h3>"+tbl(cols.concat([{t:"Estado SET",f:x=>e(x.estado)}]), r.no_aprobados_registrados):"") +
+      ((r.diferencias||[]).length?"<h3>Con diferencias</h3>"+tbl(cols.concat([{t:"Qué difiere",f:x=>e(x.problema)}]), r.diferencias):"") +
+      (faltan.length?"<h3>Faltan en Aranduka</h3>"+tbl([{t:"",f:x=>x.lado==="COMPRA"&&x.clase==="FAC"?`<input type="checkbox" data-conc-k="${e(x.cdc||(x.numero+"|"+x.ruc))}" checked>`:""}].concat(cols), faltan) +
+        (cargables.length?`<p class="row" style="margin-top:8px"><button class="act" id="conc-cargar">Registrar compras marcadas</button>
+          <span class="muted" style="font-size:12px">Se cargan con una línea por tasa de IVA (el CSV no trae los ítems). Las ventas y las notas se cargan a mano.</span></p>`:""):"") +
+      ((r.faltan_en_marangatu||[]).length?"<h3>Electrónicos registrados acá que la SET no lista</h3>"+tbl(cols, r.faltan_en_marangatu):"");
+    const b = res.querySelector("#conc-cargar");
+    if(b) b.onclick = async ()=>{
+      const claves = [...res.querySelectorAll("[data-conc-k]:checked")].map(c=>c.dataset.concK);
+      if(!claves.length) return;
+      if(!window.confirm(`¿Registrar ${claves.length} compra(s) con los datos de Marangatú?`)) return;
+      clrErr(); b.disabled = true;
+      try{ const x = await apiJson("/marangatu-consulta/compras", {csv: csvTexto, claves});
+        bustCache(); await conciliar();
+        res.insertAdjacentHTML("afterbegin", `<p class="ok">Compras registradas: ${x.creadas.length}${x.saltadas.length?` · no cargadas: ${x.saltadas.map(s=>e(s.numero||s.clave)+" ("+e(s.motivo)+")").join(", ")}`:""}</p>`);
+      }catch(err){ showErr(err); b.disabled = false; }
+    };
+  };
+  el.querySelector("#conc-sub").onclick = ()=>el.querySelector("#conc-file").click();
+  el.querySelector("#conc-file").onchange = async (ev)=>{
+    const f = ev.target.files[0]; if(!f) return;
+    // Marangatú puede bajar el CSV en UTF-8 o en Windows-1252 (Excel): probar los dos
+    const buf = await f.arrayBuffer();
+    try{ csvTexto = new TextDecoder("utf-8", {fatal:true}).decode(buf); }
+    catch(_){ csvTexto = new TextDecoder("windows-1252").decode(buf); }
+    ev.target.value = "";
+    conciliar();
+  };
 }
 
 async function renderImportaciones(periodo){
