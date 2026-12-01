@@ -642,6 +642,7 @@ CREATE TABLE IF NOT EXISTS empresa (
     exenta_anticipo_ire   INTEGER NOT NULL DEFAULT 0,  -- promedio de IRE ≤ tope: sin anticipos
     inicio_actividades    TEXT,                        -- fecha ISO de inicio de actividades
     obligaciones_ruc      TEXT,                        -- texto libre: lo que muestra el RUC en Marangatú
+    ips_zona              TEXT,                        -- zona/código de planilla IPS: fija el día de vto.
     activa        INTEGER NOT NULL DEFAULT 1,
     creado_en     TEXT NOT NULL DEFAULT (datetime('now'))
 );

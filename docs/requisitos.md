@@ -87,6 +87,17 @@ Basado en `sistema contable.docx`. Se distingue entre **imprescindibles** (M —
 - **Retenciones de IVA / renta a terceros** (`retenciones`): PRACTICADA (la empresa es agente de retención y retiene al proveedor al pagarle → cuentas 4752/4753 a pagar) y SUFRIDA (un cliente nos retiene al cobrarnos → 4770/4771 anticipos a favor). Se generan al registrar el cobro/pago (`cartera.aplicar(retencion_iva=…)`) o de forma independiente. Libro de retenciones exportable a Excel; el formulario 120 descuenta las retenciones de IVA sufridas. Tasa configurable (`py_ret_iva_tasa`, `es_agente_retencion`).
 - Pendiente: confirmar el layout con la versión vigente del portal, libro mayor oficial paginado, comprobante de retención electrónico (SIFEN), anulación de cobros/pagos.
 
+## Validación normativa (Manual Maestro v3, dic. 2026)
+Las reglas fiscales y laborales que estaban "a confirmar" se validaron con el
+[Manual Maestro](manual_maestro_2026.md) del estudio y se aplicaron: calendario
+(A1–A13: 956 y 948 con el calendario de informativas, IPS por zona patronal,
+Libro de Información Laboral del MTESS, actualización del RUC completa, sin
+"nómina DNIT"), mora (1,5 % mensual + multa escalonada), retención de INR en
+servicios del exterior, base del IVA de importación y depreciación fiscal lineal.
+Quedan como trabajo aparte: D1 (migrar el plan de cuentas a la numeración
+1-Activo … 5-Egresos), D2 (planilla de EEFF del Form. 158) y D3 (anexos de
+deducciones del IRP y comunicación mensual del REOP).
+
 ## Principios de gobernanza
 - Segregación de funciones por roles.
 - Los asientos no se borran: se anulan con asiento inverso.

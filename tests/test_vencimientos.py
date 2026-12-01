@@ -46,9 +46,11 @@ def test_vencimiento_anticipos_ire_por_trimestre():
 
 
 def test_vencimiento_obligacion_dudosa_sin_regla_confirmada():
-    # ruc_actualizacion sólo conoce 3 dígitos; term. 0 -> sin fecha
-    assert v.vencimiento("ruc_actualizacion", "2026", "80012340") is None
+    # ruc_actualizacion: tabla completa (RG 79/2021 art. 10) — term. 0 -> octubre
+    assert v.vencimiento("ruc_actualizacion", "2026", "80012340").startswith("2026-10")
     assert v.vencimiento("ruc_actualizacion", "2026", "80012341").startswith("2026-11")
+    # la comunicación mensual del MTESS sigue sin día confirmado
+    assert v.POR_SLUG["mtess_reop"].dudoso
 
 
 # ---------------------------------------------------------------- catálogo
@@ -88,7 +90,12 @@ def test_periodos_en_mes():
     assert v.periodos_en_mes(ractu, _ficha(ruc="80012341"), "2026-11") == ["2026"]   # dígito 1 -> nov
     assert v.periodos_en_mes(ractu, _ficha(ruc="80012341"), "2026-04") == []
     assert v.periodos_en_mes(ractu, _ficha(ruc="80012345"), "2026-05") == ["2026"]   # dígito 5 -> may
-    assert v.periodos_en_mes(ractu, _ficha(ruc="80012344"), "2026-04") == []         # dígito 4: sin mes
+    assert v.periodos_en_mes(ractu, _ficha(ruc="80012344"), "2026-04") == ["2026"]   # dígito 4 -> abr
+    assert v.periodos_en_mes(ractu, _ficha(ruc="80012340"), "2026-10") == ["2026"]   # dígito 0 -> oct
+    # Libro de Información Laboral del MTESS: marzo, por el año anterior
+    lib = v.POR_SLUG["mtess_libro_anual"]
+    assert v.periodos_en_mes(lib, fi, "2027-03") == ["2026"]
+    assert v.periodos_en_mes(lib, fi, "2027-04") == []
 
 
 # ---------------------------------------------------------------- estado + grilla
@@ -240,6 +247,48 @@ def test_reglas_confirmadas_ya_no_son_dudosas():
     for slug in ("reg_comprobantes_mensual", "anticipo_ire", "anticipo_ire_simple", "ire_simple_f501",
                  "resimple_pago", "resimple_f502", "irp_capital_f516", "ret_idu_f526"):
         assert not v.POR_SLUG[slug].dudoso, slug
-    for slug in ("reg_comprobantes_anual", "eeff_948", "nomina_dnit", "ips_obrero_patronal",
-                 "mtess_reop", "ruc_actualizacion"):
-        assert v.POR_SLUG[slug].dudoso, slug
+    # Manual Maestro v3 (A2, A7, A10, A12): confirmadas
+    for slug in ("reg_comprobantes_anual", "eeff_948", "ips_obrero_patronal", "ruc_actualizacion",
+                 "mtess_libro_anual"):
+        assert not v.POR_SLUG[slug].dudoso, slug
+    assert v.POR_SLUG["mtess_reop"].dudoso                   # sin día fijo publicado
+    assert "nomina_dnit" not in v.POR_SLUG                   # no existe ante la DNIT (A9)
+
+
+# ---------------------------------------------------------------- Manual Maestro v3
+def test_ips_vence_segun_la_zona_patronal():
+    assert v.dia_ips("0001") == 11 and v.dia_ips("2") == 11
+    assert v.dia_ips("0004") == 20 and v.dia_ips("0007") == 17
+    assert v.dia_ips("0051") == 14 and v.dia_ips("01") == 14
+    assert v.dia_ips("domestico") == 10
+    assert v.dia_ips("") is None and v.dia_ips("0010") is None
+    # sin zona cargada: mes sin día
+    assert v.vencimiento("ips_obrero_patronal", "2026-08", "80012345") is None
+    # zona 0003 -> día 20 del mes siguiente (20/09/2026 es domingo -> lunes 21)
+    assert v.vencimiento("ips_obrero_patronal", "2026-08", "80012345", ips_zona="0003") == "2026-09-21"
+
+
+def test_libro_laboral_mtess_ultimo_habil_de_marzo():
+    # 31/03/2027 es miércoles -> ese mismo día
+    assert v.vencimiento("mtess_libro_anual", "2026", None) == "2027-03-31"
+    # 31/03/2029 es sábado -> se adelanta al viernes 30 (último hábil)
+    assert v.vencimiento("mtess_libro_anual", "2028", None) <= "2029-03-30"
+
+
+def test_eeff_solo_ire_general():
+    assert not v.POR_SLUG["eeff_948"].aplica(_ficha(tipo_persona="juridica", regimen_renta="ire_simple"))
+    assert v.POR_SLUG["eeff_948"].aplica(_ficha(tipo_persona="juridica", regimen_renta="ire_general"))
+
+
+def test_registro_anual_956_usa_calendario_de_informativas():
+    # RUC terminado en 0 -> día 8 de febrero (cierre diciembre)
+    assert v.vencimiento("reg_comprobantes_anual", "2026", "80012340", 12) == "2027-02-08"
+
+
+def test_ficha_guarda_la_zona_ips(control):
+    e = empresas.crear(control, "Con IPS SA", "80017726-6",
+                       ficha={"tiene_empleados": True, "ips_zona": "0006"})
+    assert empresas.obtener(control, e["slug"])["ips_zona"] == "0006"
+    import pytest as _pt
+    with _pt.raises(empresas.ErrorEmpresa):
+        empresas.actualizar(control, e["slug"], {"ips_zona": "zona-x"})

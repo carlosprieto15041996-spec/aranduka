@@ -1177,6 +1177,7 @@ class _FichaFiscalIn(BaseModel):
     exenta_anticipo_ire: Optional[bool] = None
     inicio_actividades: Optional[str] = None
     obligaciones_ruc: Optional[str] = None
+    ips_zona: Optional[str] = None
 
 
 class EmpresaIn(_FichaFiscalIn):
@@ -2127,6 +2128,7 @@ class FacturaIn(BaseModel):
     imagen: Optional[str] = None
     subtipo: str = "LOCAL"                 # LOCAL | IMPORTACION | SERVICIO_EXTERIOR
     autoliquidar_iva: bool = False         # autofactura de servicio del exterior (opt-in)
+    retener_inr: bool = False              # INR del servicio del exterior (sin banco/procesadora)
     centro_costo: Optional[str] = None     # centro de la línea de ingreso/gasto
 
 
@@ -2174,7 +2176,7 @@ def crear_factura(f: FacturaIn):
             pagar_inmediato=f.pagar_inmediato, cuenta_tesoreria=f.cuenta_tesoreria,
             emitir_de=f.emitir_de, origen=f.origen, imagen=f.imagen,
             subtipo=f.subtipo, autoliquidar_iva=f.autoliquidar_iva,
-            centro_costo=f.centro_costo)
+            centro_costo=f.centro_costo, retener_inr=f.retener_inr)
         return facturas_mod.obtener(con, fid)
     except ErrorFactura as e:
         raise HTTPException(400, str(e))
@@ -2210,9 +2212,10 @@ class DespachoImportacionIn(BaseModel):
     tercero_id: int
     numero_di: str
     fecha: str
-    base_imponible_iva: float
+    base_imponible_iva: Optional[float] = None   # sin ella: CIF + aranceles + tasas (+30 % casual)
     iva_pagado: float
     iva_tasa: float = 0.10
+    importador_casual: bool = False
     valor_cif: float = 0.0
     aranceles: float = 0.0
     tasas_aduaneras: float = 0.0

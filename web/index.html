@@ -1044,6 +1044,8 @@ async function pantallaEmpresas(msg, editar){
         <label style="font-weight:400"><input type="checkbox" id="en-inf" ${ed&&ed.es_agente_informacion?"checked":""}> Obligado a DJ informativas (Registro de comprobantes, nómina)</label>
         <label style="font-weight:400"><input type="checkbox" id="en-emp" ${ed&&ed.tiene_empleados?"checked":""}> Tiene empleados (IPS / MTESS)</label>
         <label style="font-weight:400"><input type="checkbox" id="en-exa" ${ed&&ed.exenta_anticipo_ire?"checked":""}> Exenta de anticipos de IRE</label>
+        <label style="font-weight:400" title="Fija el día de vencimiento del IPS (Res. C.A. IPS 018-001/2020)">Zona patronal IPS
+          <select id="en-ipsz">${[["","— sin cargar —"],["0001","0001 / 0002 (día 11)"],["0003","0003 / 0004 / 0005 (día 20)"],["0006","0006 / 0007 / 0008 (día 17)"],["0051","0051 a 9999 (día 14)"],["01","Cód. 01 / 02 agro (día 14)"],["domestico","Seguro doméstico (día 10)"]].map(([v,t])=>`<option value="${v}" ${ed&&String(ed.ips_zona||"")===v?"selected":""}>${t}</option>`).join("")}</select></label>
         <label for="en-ia" style="margin-top:6px">Inicio de actividades <span class="muted">(opcional)</span></label>
         <input id="en-ia" type="date" value="${v("inicio_actividades")}">
         <label for="en-obl">Obligaciones activas del RUC <span class="muted">(texto de Marangatú)</span></label>
@@ -1156,6 +1158,7 @@ async function pantallaEmpresas(msg, editar){
       es_agente_informacion: document.getElementById("en-inf").checked,
       tiene_empleados: document.getElementById("en-emp").checked,
       exenta_anticipo_ire: document.getElementById("en-exa").checked,
+      ips_zona: document.getElementById("en-ipsz").value || null,
       inicio_actividades: document.getElementById("en-ia").value || null,
       obligaciones_ruc: document.getElementById("en-obl").value.trim() || null,
     };
@@ -1933,6 +1936,8 @@ async function viewFacturas(view){
           </select></label>
           <label id="ff-autoliq-wrap" style="display:none;align-items:center;gap:6px">
             <input type="checkbox" id="ff-autoliq"> Autoliquidar IVA (pago directo, sin percepción bancaria)</label>
+          <label id="ff-inr-wrap" style="display:none;align-items:center;gap:6px" title="Sin banco ni procesadora de por medio, el pagador retiene el INR (4,5 % efectivo, Ley 6380 art. 73-77)">
+            <input type="checkbox" id="ff-inr"> Retener INR (4,5 %)</label>
         </div>`:""}
         <table><thead><tr><th>Descripción</th><th class="num">Cantidad</th><th class="num">Precio unit. (c/IVA)</th><th>IVA</th><th class="num">Importe</th></tr></thead>
           <tbody id="ff-items"></tbody></table>
@@ -1973,6 +1978,7 @@ async function viewFacturas(view){
     if(subtipoSel) subtipoSel.onchange = ()=>{
       const st = subtipoSel.value;
       document.getElementById("ff-autoliq-wrap").style.display = st==="SERVICIO_EXTERIOR" ? "flex" : "none";
+      document.getElementById("ff-inr-wrap").style.display = st==="SERVICIO_EXTERIOR" ? "flex" : "none";
       document.getElementById("ff-save").disabled = st==="IMPORTACION";
       document.getElementById("ff-save").title = st==="IMPORTACION"
         ? "Las importaciones se cargan desde ⚙ Importaciones (necesitan el detalle del despacho aduanero)" : "";
@@ -2109,7 +2115,8 @@ async function viewFacturas(view){
         items, origen: ocr?"OCR":"MANUAL", imagen: ocr?.imagen||null,
         emitir_de: tipo==="VENTA" && !edit,
         subtipo, autoliquidar_iva: subtipo==="SERVICIO_EXTERIOR" &&
-          !!document.getElementById("ff-autoliq")?.checked};
+          !!document.getElementById("ff-autoliq")?.checked,
+        retener_inr: subtipo==="SERVICIO_EXTERIOR" && !!document.getElementById("ff-inr")?.checked};
       try{
         if(edit) await apiJson("/facturas/"+edit.id, cuerpo, "PUT");
         else await apiJson("/facturas", cuerpo);

@@ -20,7 +20,7 @@ class ErrorEmpresa(Exception):
 _COLS = ("id, slug, nombre, ruc, dv, tipo_persona, regimen_iva, regimen_renta, "
          "mes_cierre, actividad, email, telefono, notas, "
          "es_agente_retencion, es_agente_percepcion, es_agente_informacion, "
-         "tiene_empleados, exenta_anticipo_ire, inicio_actividades, obligaciones_ruc, "
+         "tiene_empleados, exenta_anticipo_ire, inicio_actividades, obligaciones_ruc, ips_zona, "
          "activa, creado_en")
 
 TIPOS_PERSONA = ("fisica", "juridica")
@@ -31,7 +31,7 @@ CAMPOS_FISCAL_BOOL = ("es_agente_retencion", "es_agente_percepcion", "es_agente_
                       "tiene_empleados", "exenta_anticipo_ire")
 CAMPOS_FICHA = ("nombre", "ruc", "tipo_persona", "regimen_iva", "regimen_renta",
                 "mes_cierre", "actividad", "email", "telefono", "notas",
-                "inicio_actividades", "obligaciones_ruc", *CAMPOS_FISCAL_BOOL)
+                "inicio_actividades", "obligaciones_ruc", "ips_zona", *CAMPOS_FISCAL_BOOL)
 
 
 def _ruc_y_dv(ruc: str | None):
@@ -86,6 +86,13 @@ def _normalizar_ficha(datos: dict) -> dict:
     for campo in ("actividad", "email", "telefono", "notas", "obligaciones_ruc"):
         if campo in datos:
             out[campo] = (datos[campo] or "").strip() or None
+    if "ips_zona" in datos:
+        z = (str(datos["ips_zona"] or "")).strip() or None
+        from .vencimientos import dia_ips
+        if z and dia_ips(z) is None:
+            raise ErrorEmpresa("ips_zona: zona patronal IPS no reconocida "
+                               "(ej. 0001, 0004, 0007, 0051, 01, domestico)")
+        out["ips_zona"] = z
     if "inicio_actividades" in datos:
         v = (datos["inicio_actividades"] or "").strip()
         if v:

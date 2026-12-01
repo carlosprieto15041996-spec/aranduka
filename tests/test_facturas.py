@@ -921,3 +921,36 @@ def test_cantidades_con_decimales_cuadran_al_guarani():
     t = facturas.calcular_totales(its, 0)
     assert (t["gravado_10"] + t["iva_10"] + t["gravado_5"] + t["iva_5"]
             + t["exento"] + t["exportacion"]) == t["total"]
+
+
+def test_servicio_exterior_retiene_inr_al_pagar(con):
+    """Manual Maestro v3, B3: sin banco/procesadora el pagador retiene el INR
+    (4,5 % efectivo) y le paga al proveedor del exterior el neto."""
+    from contabilidad import retenciones
+    aws = terceros.crear(con, "PROVEEDOR", "AWS", es_exterior=True)
+    fid = facturas.registrar(con, "COMPRA", aws, "AWS-INR", "2026-01-15",
+                             [Item("Hosting", 1_000_000, 1, 0.10)],
+                             subtipo="SERVICIO_EXTERIOR", autoliquidar_iva=True,
+                             retener_inr=True, condicion="CONTADO", cuenta="6280")
+    f = facturas.obtener(con, fid)
+    pago = con.execute("SELECT asiento_id FROM aplicacion WHERE documento_id = ?",
+                       (f["documento_id"],)).fetchone()
+    a = asientos.obtener(con, pago["asiento_id"])
+    movs = {m["cuenta"]: (m["debe"], m["haber"]) for m in a["movimientos"]}
+    assert movs["4000"] == (1_000_000, 0)          # se cancela todo lo adeudado
+    assert movs["4753"] == (0, 45_000)             # INR retenido: 4,5 %
+    assert movs["5720"] == (0, 955_000)            # al proveedor le llega el neto
+    rets = con.execute("SELECT * FROM retencion WHERE tercero_id = ? AND tipo = 'RENTA'",
+                       (aws,)).fetchall()
+    assert len(rets) == 1 and rets[0]["importe"] == 45_000
+    # a crédito no se puede retener al cargar: se retiene al pagar
+    with pytest.raises(ErrorFactura):
+        facturas.registrar(con, "COMPRA", aws, "AWS-INR2", "2026-01-16",
+                           [Item("Hosting", 1_000_000, 1, 0.10)],
+                           subtipo="SERVICIO_EXTERIOR", autoliquidar_iva=True,
+                           retener_inr=True, condicion="CREDITO", cuenta="6280")
+    # y solo para servicios del exterior
+    local = terceros.crear(con, "PROVEEDOR", "Local SA")
+    with pytest.raises(ErrorFactura):
+        facturas.registrar(con, "COMPRA", local, "L-1", "2026-01-16",
+                           [Item("Algo", 110_000, 1, 0.10)], retener_inr=True)
