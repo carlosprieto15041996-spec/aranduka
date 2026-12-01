@@ -2701,9 +2701,10 @@ async function viewNomina(view){
 
 /* ---------------- Factura electrónica ---------------- */
 async function viewFE(view){
-  const [des, par, cert, pend] = await Promise.all([api("/facturacion-electronica"), api("/parametros"),
+  const [des, par, cert, pend, recib] = await Promise.all([api("/facturacion-electronica"), api("/parametros"),
     api("/facturacion-electronica/certificado").catch(()=>({cargado:false})),
-    api("/facturacion-electronica/pendientes").catch(()=>[])]);
+    api("/facturacion-electronica/pendientes").catch(()=>[]),
+    api("/de-recibidos").catch(()=>[])]);
   const esc = s=>String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;");
   const DEPARTAMENTOS_SIFEN = [["1","Capital"],["2","Concepción"],["3","San Pedro"],["4","Cordillera"],
     ["5","Guairá"],["6","Caaguazú"],["7","Caazapá"],["8","Itapúa"],["9","Misiones"],["10","Paraguarí"],
@@ -2782,7 +2783,56 @@ async function viewFE(view){
         <a href="#" data-tok="/facturacion-electronica/${r.id}/xml" data-tok-tipo="application/xml">XML</a>${
         r.estado==='APROBADO'?` · <a href="#" data-cancelar="${r.id}">Cancelar</a>`:""}${
         cert.cargado && ['FIRMADO','RECHAZADO'].includes(r.estado)?` · <a href="#" data-consultar="${r.id}" title="Preguntar a la SET si ya tiene este documento">Consultar en la SET</a>`:""}`}], des)
-    : '<p class="muted">Sin documentos electrónicos. Se generan al facturar una venta o desde una integración.</p>') + "</div>";
+    : '<p class="muted">Sin documentos electrónicos. Se generan al facturar una venta o desde una integración.</p>') + "</div>" + `
+    <div class="panel"><h2><span>Facturas electrónicas recibidas (${recib.length})</span>
+      <span class="tools"><button class="act" id="rec-sub">⬆ Importar XML de proveedores</button>
+      <input type="file" id="rec-file" accept=".xml,text/xml,application/xml" multiple style="display:none"></span></h2>
+      <p class="muted" style="margin:0 0 8px;font-size:12px">El comprobante legal es el XML aprobado por la SET, no el PDF (KuDE): queda guardado acá con la base y sus copias. Se controla el CDC, que el receptor sea esta empresa y que no se cargue dos veces. Antes de usar el crédito fiscal, verificá el CDC en la SET. La conformidad impide que el proveedor la cancele; la disconformidad le pide una nota de crédito; el desconocimiento avisa que nunca hiciste esa operación.</p>
+      <p id="rec-res" class="muted"></p>` + (recib.length ? tbl(
+    [{t:"Fecha",k:"fecha_emision"},{t:"Proveedor",f:r=>esc(r.nombre_emisor)+`<br><span class="mut">RUC ${esc(r.ruc_emisor)}-${esc(r.dv_emisor)}</span>`},
+     {t:"Nº",f:r=>esc(r.numero)},{t:"Total",num:1,f:r=>num(r.total)},
+     {t:"SET",f:r=>r.estado_sifen==="APROBADO"?'<span class="ok">aprobado</span>':r.estado_sifen==="NO_ENCONTRADO"?'<span class="bad">no existe</span>':'<span class="muted">sin verificar</span>'},
+     {t:"Estado",f:r=>(r.factura_id?'<span class="ok">compra registrada</span>':'<span class="muted">sin registrar</span>')+(r.evento?`<br><span class="mut">${r.evento.toLowerCase()}</span>`:"")},
+     {t:"",f:r=>`<a href="#" data-tok="/de-recibidos/${r.id}/xml" data-tok-tipo="application/xml">XML</a> · <a href="#" data-rec-ver="${r.id}">Verificar</a>`+
+        (!r.factura_id && r.tipo_de==="01" && !["DISCONFORMIDAD","DESCONOCIMIENTO"].includes(r.evento)?` · <a href="#" data-rec-compra="${r.id}">Registrar compra</a>`:"")+
+        (!r.evento?` · <a href="#" data-rec-ev="CONFORMIDAD" data-id="${r.id}">Conformidad</a> · <a href="#" data-rec-ev="DISCONFORMIDAD" data-id="${r.id}">Disconformidad</a>`+
+          (!r.factura_id?` · <a href="#" data-rec-ev="DESCONOCIMIENTO" data-id="${r.id}">Desconocer</a>`:""):"")}], recib)
+    : '<p class="muted">Todavía no importaste ninguna. Subí los XML que te mandan los proveedores por correo.</p>') + "</div>";
+
+  const recRes = view.querySelector("#rec-res");
+  const recargar = ()=>{ bustCache(); setTimeout(()=>viewFE(view), 900); };
+  view.querySelector("#rec-sub").onclick = ()=>view.querySelector("#rec-file").click();
+  view.querySelector("#rec-file").onchange = async (e)=>{
+    clrErr(); const ok = [], mal = [];
+    for(const f of e.target.files){
+      try{ const r = await apiJson("/de-recibidos", {xml: await f.text()}); ok.push(r.numero || f.name); }
+      catch(err){ mal.push(`${f.name}: ${A.humanizeError(err)}`); }
+    }
+    recRes.textContent = `Importados: ${ok.length}` + (mal.length ? ` · Con problemas: ${mal.join(" | ")}` : "");
+    if(ok.length) recargar();
+  };
+  view.querySelectorAll("[data-rec-ver]").forEach(a=>a.onclick = async (e)=>{
+    e.preventDefault(); clrErr();
+    try{ const r = await api(`/de-recibidos/${a.dataset.recVer}/verificar`, {method:"POST"});
+      recRes.textContent = (r.mensaje || "Estado en la SET: " + r.estado_sifen) + " · Consulta pública: " + r.consulta_publica;
+      recargar(); }catch(err){ showErr(err); }
+  });
+  view.querySelectorAll("[data-rec-compra]").forEach(a=>a.onclick = async (e)=>{
+    e.preventDefault(); clrErr();
+    try{ const r = await apiJson(`/de-recibidos/${a.dataset.recCompra}/compra`, {});
+      recRes.textContent = "Compra registrada." + (r.aviso ? " " + r.aviso : ""); recargar(); }catch(err){ showErr(err); }
+  });
+  view.querySelectorAll("[data-rec-ev]").forEach(a=>a.onclick = async (e)=>{
+    e.preventDefault(); clrErr();
+    const tipo = a.dataset.recEv;
+    let motivo = "";
+    if(tipo !== "CONFORMIDAD"){
+      motivo = window.prompt(tipo==="DISCONFORMIDAD" ? "¿Qué está mal en la factura? (monto, cantidad, precio…)" : "¿Por qué desconocés esta operación?");
+      if(motivo == null) return;
+    } else if(!window.confirm("¿Confirmás que recibiste los bienes o servicios y aceptás esta factura? Después el proveedor ya no la puede cancelar.")) return;
+    try{ const r = await apiJson(`/de-recibidos/${a.dataset.id}/evento`, {tipo, motivo});
+      recRes.textContent = `${tipo.toLowerCase()} enviada: ${(r.respuesta||{}).mensaje||"ok"}`; recargar(); }catch(err){ showErr(err); }
+  });
 
   const btnR = view.querySelector("#fe-reintentar");
   if(btnR) btnR.onclick = async ()=>{

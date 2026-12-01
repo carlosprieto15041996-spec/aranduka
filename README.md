@@ -119,6 +119,7 @@ proyecto contable/
 │   ├── dashboard.py     Indicadores agregados para el cuadro de mando
 │   ├── ruc.py           RUC de Paraguay: dígito verificador y validación
 │   ├── facturacion_electronica.py  Documento electrónico SIFEN (CDC, XML, transmisor)
+│   ├── de_recibidos.py  XML SIFEN recibidos de proveedores: importar, registrar compra, verificar, eventos del receptor
 │   ├── integraciones.py Bandeja de eventos de sistemas externos (e-commerce, TPV, CRM)
 │   ├── seguridad.py     Usuarios, roles, sesiones y verificación de la auditoría
 │   ├── backups.py       Copias de seguridad en caliente (backup / restaurar / verificar)
@@ -465,6 +466,9 @@ fe.kude(con, de_id)                   # datos para la representación gráfica +
 - El **CDC** (Código de Control, 44 dígitos) se calcula según el manual técnico de SIFEN: tipo DE + RUC + DV + establecimiento + punto + número + tipo contribuyente + fecha + tipo emisión + código de seguridad + DV del CDC.
 - El **XML** generado sigue la estructura de SIFEN (subconjunto representativo).
 - `TransmisorSimulado` aprueba localmente y es el que se usa mientras no haya certificado. Con el certificado del emisor en `ARANDUKA_FE_CERT_P12` (ruta al .p12 o base64) y `ARANDUKA_FE_CERT_PASS`, `transmitir` usa `TransmisorSIFEN`: firma el DE (XMLDSig RSA-SHA256 sobre `<DE>`, `firmar`), agrega el QR definitivo (`gCamFuFD`, con el `DigestValue` real) y lo envía a `siRecepDE` con TLS mutuo. `POST /facturacion-electronica/{id}/firmar` firma sin enviar. Cancelar un DE aprobado (`/cancelar`) e inutilizar un rango de números (`/facturacion-electronica/inutilizar`) mandan el evento firmado a `siRecepEvento`; el estado local solo cambia si la SET lo aprueba. El XML sigue el esquema `siRecepDE_v150` (factura y notas de crédito/débito, con la factura asociada); los datos del emisor que pide la SET (dirección, departamento/distrito/ciudad, actividad económica, inicio del timbrado) se cargan en la pantalla Factura electrónica y, con certificado cargado, no se emite un DE si falta alguno. Pendiente: probar contra el ambiente de test de la SET; autofactura (04) y nota de remisión (07) todavía no se envían.
+- **Cancelación**: una factura electrónica (01) solo se cancela dentro de las 48 horas desde que la SET la aprobó (`aprobado_en`); después corresponde nota de crédito.
+- **KuDE**: leyenda "KuDE de …", subtotales exento/5 %/10 % y liquidación del IVA, CDC impreso en grupos de 4 dígitos y QR.
+- **Facturas electrónicas recibidas** (pantalla Factura electrónica → Importar XML): se lee el XML del proveedor, se controla el CDC (módulo 11), que el receptor sea esta empresa y que el CDC no se cargue dos veces; el XML queda guardado en la base (`de_recibido`). Desde ahí se registra la compra sin tipeo, se verifica el CDC en la SET (con certificado) y se envían los eventos del receptor: conformidad, disconformidad y desconocimiento (`siRecepEvento`). Sin certificado los eventos son simulados.
 
 ### Integraciones (e-commerce, TPV, CRM)
 

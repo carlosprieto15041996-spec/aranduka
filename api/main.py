@@ -2856,6 +2856,102 @@ def inutilizar_de(tipo_de: str, desde: int, hasta: int, motivo: str):
         con.close()
 
 
+# ---------- documentos electrónicos RECIBIDOS (XML de proveedores) ----------
+class DERecibidoIn(BaseModel):
+    xml: str
+
+
+class DERecibidoCompraIn(BaseModel):
+    cuenta: Optional[str] = None
+
+
+class DEEventoIn(BaseModel):
+    tipo: str
+    motivo: str = ""
+    fecha_recepcion: Optional[str] = None
+    total: bool = True
+
+
+def _quien(request: Request) -> str:
+    u = getattr(request.state, "usuario", None)
+    return (u or {}).get("usuario") or "sistema"
+
+
+@app.get("/de-recibidos", dependencies=[Perm("lectura")])
+def listar_de_recibidos():
+    from contabilidad import de_recibidos
+    con = db()
+    try:
+        return de_recibidos.listar(con)
+    finally:
+        con.close()
+
+
+@app.post("/de-recibidos", status_code=201, dependencies=[Perm("cartera.documento")])
+def importar_de_recibido(data: DERecibidoIn, request: Request):
+    from contabilidad import de_recibidos
+    if len(data.xml) > 2_000_000:
+        raise HTTPException(413, "El XML es demasiado grande")
+    con = db()
+    try:
+        return de_recibidos.importar_xml(con, data.xml, _quien(request))
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/de-recibidos/{rid}/xml", response_class=PlainTextResponse, dependencies=[Perm("lectura")])
+def xml_de_recibido(rid: int):
+    con = db()
+    try:
+        r = con.execute("SELECT xml FROM de_recibido WHERE id = ?", (rid,)).fetchone()
+        if r is None:
+            raise HTTPException(404, "No existe")
+        return PlainTextResponse(r["xml"], media_type="application/xml")
+    finally:
+        con.close()
+
+
+@app.post("/de-recibidos/{rid}/compra", status_code=201, dependencies=[Perm("cartera.documento")])
+def compra_de_recibido(rid: int, data: DERecibidoCompraIn, request: Request):
+    from contabilidad import de_recibidos
+    from contabilidad.facturas import ErrorFactura
+    con = db()
+    try:
+        return de_recibidos.registrar_compra(con, rid, cuenta=data.cuenta, usuario=_quien(request))
+    except (ErrorFE, ErrorFactura) as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/de-recibidos/{rid}/verificar", dependencies=[Perm("cartera.documento")])
+def verificar_de_recibido(rid: int, request: Request):
+    from contabilidad import de_recibidos
+    con = db()
+    try:
+        return de_recibidos.verificar(con, rid, usuario=_quien(request))
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/de-recibidos/{rid}/evento", dependencies=[Perm("de.transmitir")])
+def evento_de_recibido(rid: int, data: DEEventoIn, request: Request):
+    from contabilidad import de_recibidos
+    con = db()
+    try:
+        return de_recibidos.enviar_evento(con, rid, data.tipo, motivo=data.motivo,
+                                          fecha_recepcion=data.fecha_recepcion, total=data.total,
+                                          usuario=_quien(request))
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
 @app.post("/facturacion-electronica/{de_id}/cancelar", dependencies=[Perm("de.cancelar")])
 def cancelar_de(de_id: int, motivo: str):
     con = db()

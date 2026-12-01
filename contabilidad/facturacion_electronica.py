@@ -490,6 +490,9 @@ SIFEN_WS_CONSULTA = {
     "test": "https://sifen-test.set.gov.py/de/ws/consultas/consulta.wsdl",
     "produccion": "https://sifen.set.gov.py/de/ws/consultas/consulta.wsdl",
 }
+# Plazo para cancelar una factura electrónica aprobada; después, nota de crédito
+# (Guía técnica SIFEN 2026, sección 3.2)
+PLAZO_CANCELACION_FE_HORAS = 48
 # Respuestas de la consulta de DE por CDC (siConsDE)
 CONS_ENCONTRADO = "0422"
 CONS_NO_EXISTE = "0420"
@@ -756,6 +759,10 @@ def _guardar_resultado(con, de_id, estado, resp, usuario, accion="transmitir"):
     import json
     con.execute("UPDATE documento_electronico SET estado = ?, respuesta = ? WHERE id = ?",
                 (estado, json.dumps(resp, ensure_ascii=False), de_id))
+    if estado == "APROBADO":
+        con.execute("UPDATE documento_electronico SET aprobado_en = ? WHERE id = ? "
+                    "AND aprobado_en IS NULL",
+                    (datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), de_id))
     auditar(con, accion, "documento_electronico", de_id, estado, usuario)
 
 
@@ -906,6 +913,12 @@ def cancelar(con: sqlite3.Connection, de_id: int, motivo: str,
         raise ErrorFE(f"DE {de_id} no existe")
     if de["estado"] != "APROBADO":
         raise ErrorFE("Solo se cancela un DE aprobado")
+    if de["tipo_de"] == "01" and de["aprobado_en"]:
+        horas = (datetime.now() - datetime.fromisoformat(de["aprobado_en"])).total_seconds() / 3600
+        if horas > PLAZO_CANCELACION_FE_HORAS:
+            raise ErrorFE(
+                f"Pasaron más de {PLAZO_CANCELACION_FE_HORAS} horas desde que la SET aprobó la "
+                "factura: ya no se cancela, corresponde emitir una nota de crédito")
     resp = (transmisor or transmisor_por_defecto(con)).enviar_evento(
         evento_cancelacion(de["cdc"], motivo))
     if resp.get("estado") != "APROBADO":
@@ -1093,6 +1106,15 @@ def kude_html(con: sqlite3.Connection, de_id: int) -> str:
               if not ok]
     aviso = (f"<p class='warn'>QR provisional: falta {' y '.join(faltan)}.</p>"
              if faltan else "")
+
+    def tot(nombre):
+        m = re.search(rf"<{nombre}>([^<]*)</{nombre}>", de["xml"])
+        return float(m.group(1)) if m else 0.0
+    liquidacion = (
+        f"Subtotal exento: {tot('dSubExe'):,.0f} · Gravado 5%: {tot('dSub5'):,.0f} · "
+        f"Gravado 10%: {tot('dSub10'):,.0f}<br>Liquidación del IVA: 5% {tot('dIVA5'):,.0f} · "
+        f"10% {tot('dIVA10'):,.0f} · <b>Total IVA {tot('dTotIVA'):,.0f}</b>")
+    cdc_grupos = " ".join(k["cdc"][i:i + 4] for i in range(0, len(k["cdc"]), 4))
     return f"""<!doctype html><html lang="es"><meta charset="utf-8">
 <title>KuDE {k['numero']}</title>
 <style>
@@ -1106,7 +1128,7 @@ def kude_html(con: sqlite3.Connection, de_id: int) -> str:
 </style>
 <div class="grid">
   <div>
-    <h1>KuDE — {k['tipo']}</h1>
+    <h1>KuDE de {k['tipo'][:1].upper() + k['tipo'][1:]}</h1>
     <p class="muted">Representación gráfica del Documento Electrónico</p>
     <div class="box"><b>{k['emisor']['razon_social']}</b><br>RUC {k['emisor']['ruc']}<br>
       Timbrado {k['timbrado']} · {k['numero']}<br>Fecha de emisión: {k['fecha_emision']}</div>
@@ -1117,9 +1139,12 @@ def kude_html(con: sqlite3.Connection, de_id: int) -> str:
 </div>
 <table><thead><tr><th>Descripción</th><th class="n">Cant.</th><th class="n">P. unit.</th><th class="n">Total</th></tr></thead>
 <tbody>{filas}</tbody></table>
+<div class="box">{liquidacion}</div>
 <div class="box"><b>Total del documento: {k['total']:,.0f} Gs</b><br>
   Estado SIFEN: {k['estado']} · Ambiente: {k['ambiente']}</div>
-<div class="box muted" style="font-size:11px;word-break:break-all">CDC: {k['cdc']}</div>
+<div class="box" style="font-size:12px;letter-spacing:.5px">CDC: <b>{cdc_grupos}</b><br>
+  <span class="muted">Consultá la validez de este documento con el CDC o el QR en ekuatia.set.gov.py.
+  El documento legal es el XML aprobado por la SET; este KuDE es su representación gráfica.</span></div>
 {aviso}
 </html>"""
 

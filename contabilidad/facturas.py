@@ -847,6 +847,8 @@ def eliminar(con: sqlite3.Connection, factura_id: int, usuario: str = "sistema",
     if doc and doc["asiento_id"]:
         aids.add(doc["asiento_id"])
     con.execute("DELETE FROM factura_item WHERE factura_id = ?", (factura_id,))
+    # el XML recibido se conserva; solo deja de apuntar a la compra borrada
+    con.execute("UPDATE de_recibido SET factura_id = NULL WHERE factura_id = ?", (factura_id,))
     con.execute("DELETE FROM factura WHERE id = ?", (factura_id,))
     con.execute("DELETE FROM documento WHERE id = ?", (f["documento_id"],))
     for aid in aids:
