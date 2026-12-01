@@ -1086,7 +1086,7 @@ def version():
 
 
 @app.get("/estudio/diagnostico-ocr", dependencies=[Perm("*")])
-def salud_ocr():
+def salud_ocr(probar: bool = False):
     """Diagnóstico: qué motores de lectura de facturas están disponibles."""
     out = {}
     try:
@@ -1121,6 +1121,11 @@ def salud_ocr():
         _ocr.configurar_gemini(_ocr.claves_del_entorno(("ARANDUKA_GEMINI_API_KEY", "GEMINI_API_KEY")))
         _ocr.configurar_libres(True)
         out["ias_ocr"] = _ocr.estado_ias()
+        if probar:
+            # pide la lista de modelos con cada clave: dice cuál anda y cuál no
+            _ocr.configurar_vision(os.environ.get("ARANDUKA_OCR_API_KEY") or os.environ.get("ANTHROPIC_API_KEY") or "",
+                                   None, os.environ.get("ARANDUKA_OCR_WORKSPACE", ""))
+            out["prueba_claves"] = _ocr.probar_claves()
     except Exception as e:  # noqa: BLE001
         out["ias_ocr"] = f"NO — {e}"
     out["ocr_fotos_cada_5_min_por_ip"] = _OCR_POR_5MIN

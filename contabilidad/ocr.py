@@ -168,6 +168,77 @@ def configurar_libres(activo: bool = True, entorno: dict | None = None) -> None:
         _LIBRES[nombre] = {"url": p["url"], "claves": claves, "modelos": modelos}
 
 
+# ------------------------------------------------- prueba de claves (diagnóstico)
+_URL_MODELOS = {
+    "Gemini": "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+    "Groq": "https://api.groq.com/openai/v1/models",
+    "OpenRouter": "https://openrouter.ai/api/v1/key",       # valida la clave
+    "Mistral": "https://api.mistral.ai/v1/models",
+    "Anthropic": "https://api.anthropic.com/v1/models?limit=1000",
+}
+
+
+def _probar_una(prov: str, clave: str, modelos: list[str], timeout: float = 15) -> dict:
+    """Un pedido liviano (listar modelos) para saber si la clave sirve. No gasta
+    cupo de lectura. Devuelve {estado, detalle, modelos_faltantes} sin la clave."""
+    import urllib.request
+    hdr = {"Accept": "application/json"}
+    if prov == "Gemini":
+        hdr["x-goog-api-key"] = clave
+    elif prov == "Anthropic":
+        hdr.update({"x-api-key": clave, "anthropic-version": "2023-06-01"})
+        if _VISION_WORKSPACE:
+            hdr["anthropic-workspace-id"] = _VISION_WORKSPACE
+    else:
+        hdr["Authorization"] = f"Bearer {clave}"
+    try:
+        req = urllib.request.Request(_URL_MODELOS[prov], headers=hdr)
+        cuerpo = json.loads(urllib.request.urlopen(req, timeout=timeout).read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            msg = e.read()[:200].decode(errors="replace")
+        except Exception:  # noqa: BLE001
+            msg = ""
+        estado = {400: "clave inválida", 401: "clave inválida", 403: "sin permiso",
+                  429: "sin cupo ahora"}.get(e.code, f"error HTTP {e.code}")
+        return {"estado": estado, "detalle": re.sub(r"\s+", " ", msg)[:160]}
+    except Exception as e:  # noqa: BLE001
+        return {"estado": "sin conexión", "detalle": f"{type(e).__name__}: {str(e)[:120]}"}
+    out = {"estado": "ok"}
+    lista = cuerpo.get("models") or cuerpo.get("data")
+    if isinstance(lista, list) and modelos:
+        ids = {str(m.get("id") or m.get("name") or "").removeprefix("models/") for m in lista
+               if isinstance(m, dict)}
+        faltan = [m for m in modelos if m not in ids and not m.endswith("-latest")
+                  and m != "openrouter/free"]
+        if faltan:
+            out["modelos_que_no_existen"] = faltan
+    return out
+
+
+def probar_claves() -> dict:
+    """Prueba cada clave configurada (Gemini, Groq, OpenRouter, Mistral, Anthropic).
+    Para el diagnóstico: dice cuál anda y cuál no, sin mostrar las claves."""
+    tareas = []
+    gem_mod = [_GEMINI_MODELO] + [m for m in _GEMINI_FALLBACKS if m != _GEMINI_MODELO]
+    for i, k in enumerate(_GEMINI_KEYS, 1):
+        tareas.append(("Gemini", i, k, gem_mod))
+    for nombre, p in _LIBRES.items():
+        for i, k in enumerate(p["claves"], 1):
+            tareas.append((nombre, i, k, p["modelos"]))
+    if _VISION_KEY:
+        tareas.append(("Anthropic", 1, _VISION_KEY, [_VISION_MODELO]))
+    if not tareas:
+        return {}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, len(tareas))) as ex:
+        res = list(ex.map(lambda t: (t[0], t[1], _probar_una(t[0], t[2], t[3])), tareas))
+    out: dict = {}
+    for prov, i, r in res:
+        out.setdefault(prov, {})[f"clave {i}"] = r
+    return out
+
+
 # ------------------------------------------------- cupo: turnos y espera ante 429
 _ENFRIA_429 = int(os.environ.get("ARANDUKA_OCR_ESPERA_429", "60"))
 _ENFRIADO: dict[str, float] = {}     # ranura -> momento (monotonic) en que vuelve
@@ -422,7 +493,9 @@ def _vision_campos(ruta: str, insistir_items: bool = False) -> dict:
         prompt += ("\n\nIMPORTANTE: mirá con atención la TABLA DE DETALLE / RENGLONES y "
                    "cargá CADA fila en 'items'. No devuelvas 'items' vacío si hay renglones.")
     _hdrs = {"anthropic-workspace-id": _VISION_WORKSPACE} if _VISION_WORKSPACE else None
-    cli = anthropic.Anthropic(api_key=_VISION_KEY, default_headers=_hdrs)
+    # con tope: sin timeout el SDK espera hasta 10 minutos y el endpoint se cuelga
+    cli = anthropic.Anthropic(api_key=_VISION_KEY, default_headers=_hdrs, timeout=_TIMEOUT_PAGA,
+                              max_retries=0)
     msg = cli.messages.create(
         model=_VISION_MODELO, max_tokens=2000,
         messages=[{"role": "user", "content": [bloque, {"type": "text", "text": prompt}]}],
@@ -588,7 +661,15 @@ def _lectura_dudosa(c: dict) -> bool:
     return False
 
 
-def _cascada(prov: str, modelos: list[str], claves: list[str], pedir, plazo: float) -> dict:
+def _espera(limite: float | None) -> float:
+    """Timeout de un pedido: el normal, recortado a lo que queda hasta `limite`."""
+    if limite is None:
+        return _GEMINI_TIMEOUT
+    return max(5.0, min(_GEMINI_TIMEOUT, limite - time.monotonic()))
+
+
+def _cascada(prov: str, modelos: list[str], claves: list[str], pedir, plazo: float,
+             limite: float | None = None) -> dict:
     """Prueba los modelos de un proveedor en orden (del más rápido al más grande)
     hasta tener una lectura confiable.
 
@@ -603,8 +684,12 @@ def _cascada(prov: str, modelos: list[str], claves: list[str], pedir, plazo: flo
     for mi, modelo in enumerate(modelos):
         if mi > 0 and time.monotonic() - t_ini > plazo:
             break                                    # sin tiempo para escalar
+        if limite is not None and time.monotonic() > limite - 5:
+            break                                    # se acabó el tiempo de la foto
         campos = None
         for clave in _en_turno(prov, claves):
+            if limite is not None and time.monotonic() > limite - 5:
+                break
             r_clave = f"{prov}|{_huella(clave)}"
             ranura = f"{r_clave}|{modelo}"
             if _enfriado(r_clave) or _enfriado(ranura):
@@ -613,7 +698,8 @@ def _cascada(prov: str, modelos: list[str], claves: list[str], pedir, plazo: flo
             # queda tiempo (el endpoint no puede colgarse).
             for intento in range(2 if mi == 0 else 1):
                 try:
-                    campos = pedir(modelo, clave)
+                    campos = (pedir(modelo, clave) if limite is None
+                              else pedir(modelo, clave, timeout=_espera(limite)))
                     break
                 except _ue.HTTPError as e:
                     ult = e
@@ -660,7 +746,8 @@ def _cascada(prov: str, modelos: list[str], claves: list[str], pedir, plazo: flo
     return mejor
 
 
-def _gemini_campos(ruta: str, insistir_items: bool = False, plazo: float = 55) -> dict:
+def _gemini_campos(ruta: str, insistir_items: bool = False, plazo: float = 55,
+                   limite: float | None = None) -> dict:
     """Lee la factura con Google Gemini (REST, sin SDK)."""
     import urllib.request
     datos, media = _bytes_y_media(ruta)
@@ -675,19 +762,20 @@ def _gemini_campos(ruta: str, insistir_items: bool = False, plazo: float = 55) -
     data = json.dumps(cuerpo).encode()
     modelos = [_GEMINI_MODELO] + [m for m in _GEMINI_FALLBACKS if m != _GEMINI_MODELO]
 
-    def _pedir(modelo: str, clave: str) -> dict:
+    def _pedir(modelo: str, clave: str, timeout: float = _GEMINI_TIMEOUT) -> dict:
         url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
                f"{modelo}:generateContent")
         req = urllib.request.Request(url, data=data, method="POST", headers={
             "Content-Type": "application/json", "x-goog-api-key": clave})
-        resp = json.loads(urllib.request.urlopen(req, timeout=_GEMINI_TIMEOUT).read())
+        resp = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
         return _json_de(resp["candidates"][0]["content"]["parts"][0]["text"], "Gemini")
 
     return _cascada("Gemini", modelos, _GEMINI_KEYS or ([_GEMINI_KEY] if _GEMINI_KEY else []),
-                    _pedir, plazo)
+                    _pedir, plazo, limite)
 
 
-def _libre_campos(nombre: str, ruta: str, insistir_items: bool = False, plazo: float = 40) -> dict:
+def _libre_campos(nombre: str, ruta: str, insistir_items: bool = False, plazo: float = 40,
+                  limite: float | None = None) -> dict:
     """Lee la factura con una IA gratis compatible con la API de chat de OpenAI."""
     import urllib.request
     p = _LIBRES[nombre]
@@ -696,7 +784,7 @@ def _libre_campos(nombre: str, ruta: str, insistir_items: bool = False, plazo: f
         raise ErrorOCR(f"{nombre} no lee PDF")
     b64 = base64.standard_b64encode(datos).decode()
 
-    def _pedir(modelo: str, clave: str) -> dict:
+    def _pedir(modelo: str, clave: str, timeout: float = _GEMINI_TIMEOUT) -> dict:
         cuerpo = {
             "model": modelo, "temperature": 0, "max_tokens": 3000,
             "messages": [{"role": "user", "content": [
@@ -707,13 +795,13 @@ def _libre_campos(nombre: str, ruta: str, insistir_items: bool = False, plazo: f
         req = urllib.request.Request(p["url"], data=json.dumps(cuerpo).encode(), method="POST",
                                      headers={"Content-Type": "application/json",
                                               "Authorization": f"Bearer {clave}"})
-        resp = json.loads(urllib.request.urlopen(req, timeout=_GEMINI_TIMEOUT).read())
+        resp = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
         contenido = resp["choices"][0]["message"]["content"]
         if isinstance(contenido, list):          # algunos devuelven partes
             contenido = "".join(x.get("text", "") for x in contenido if isinstance(x, dict))
         return _json_de(contenido, nombre)
 
-    return _cascada(nombre, p["modelos"], p["claves"], _pedir, plazo)
+    return _cascada(nombre, p["modelos"], p["claves"], _pedir, plazo, limite)
 
 
 def _normalizar_vision(d: dict) -> dict:
@@ -981,6 +1069,8 @@ def _con_reintento(fn, ruta: str, t_ini: float, **kw) -> dict:
     la versión mejorada (sin sombras ni arrugas) y se queda con la mejor.
     Solo si queda tiempo: el endpoint tiene que responder antes de ~100 s."""
     import time as _t
+    if fn is _gemini_campos or isinstance(fn, functools.partial):
+        kw.setdefault("limite", t_ini + _PLAZO_GRATIS)   # tope de toda la foto
     campos = fn(ruta, insistir_items=True, **kw)
     if campos.get("confianza", 0) >= _GEMINI_ESCALA and not campos.get("monto_dudoso"):
         return campos
@@ -1029,6 +1119,11 @@ def _pide_segunda_opinion(c: dict) -> bool:
 # Tope para esperar a las IAs que leen en paralelo: el endpoint tiene que
 # responder antes de que lo corte el proxy (~100 s). La que no llegó, no cuenta.
 _PLAZO_IAS = float(os.environ.get("ARANDUKA_OCR_PLAZO", "75"))
+# Presupuesto de tiempo de una foto (el proxy de Render corta a ~100 s):
+#   las IA gratis, hasta _PLAZO_GRATIS s en total; Anthropic, a lo sumo
+#   _TIMEOUT_PAGA s más; y Tesseract, lo que quede.
+_PLAZO_GRATIS = float(os.environ.get("ARANDUKA_OCR_PLAZO_GRATIS", "50"))
+_TIMEOUT_PAGA = float(os.environ.get("ARANDUKA_OCR_TIMEOUT_PAGA", "30"))
 
 
 def _log(msg: str) -> None:
@@ -1174,17 +1269,18 @@ def _extraer(ruta: str, t_ini: float) -> dict:
     else:
         # una por vez hasta que alguna lea (la que no tiene cupo falla al instante)
         lecturas, err, resto = [], None, list(tareas)
-        while resto and not lecturas:
+        while resto and not lecturas and time.monotonic() - t_ini < _PLAZO_GRATIS - 8:
             una, e = _leer_en_paralelo([resto.pop(0)], ruta, t_ini)
             lecturas, err = una, e or err
         if (lecturas and resto and _CONSENSO == "dudosa"
-                and _pide_segunda_opinion(lecturas[0][1]) and time.monotonic() - t_ini < 50):
+                and _pide_segunda_opinion(lecturas[0][1])
+                and time.monotonic() - t_ini < _PLAZO_GRATIS - 10):
             otras, e = _leer_en_paralelo(resto[:2], ruta, t_ini)
             lecturas += otras
             err = e or err
     combinado = _combinar(lecturas) if lecturas else None
     if _VISION_KEY and (combinado is None or combinado[0].get("confianza", 0) < 0.5) and (
-            not lecturas or time.monotonic() - t_ini < 60):
+            time.monotonic() - t_ini < _PLAZO_GRATIS + 10):
         pagas, e2 = _leer_en_paralelo([("ExtractorVision", _vision_campos)], ruta, t_ini)
         err = e2 or err
         if pagas:
