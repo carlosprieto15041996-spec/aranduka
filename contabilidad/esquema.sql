@@ -553,6 +553,20 @@ CREATE TABLE IF NOT EXISTS documento_electronico (
     aprobado_en          TEXT,                 -- cuándo lo aprobó la SET (plazo de cancelación)
     creado_en            TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- eventos SIFEN enviados (cancelación, inutilización, conformidad, …): XML,
+-- código de respuesta (0600 = registrado) y protocolo de autorización (dProtAut)
+CREATE TABLE IF NOT EXISTS evento_sifen (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    tipo        TEXT NOT NULL,
+    referencia  TEXT,                      -- CDC del documento o rango inutilizado
+    xml         TEXT NOT NULL,
+    estado      TEXT,
+    codigo      TEXT,
+    protocolo   TEXT,
+    respuesta   TEXT,
+    creado_en   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE UNIQUE INDEX IF NOT EXISTS ix_de_numero
     ON documento_electronico(tipo_de, establecimiento, punto, numero);
 

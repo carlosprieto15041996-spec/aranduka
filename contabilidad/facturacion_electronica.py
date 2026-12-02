@@ -95,15 +95,39 @@ MOTIVOS_NCDE = {
 }
 
 
+def ambiente_sifen(con: sqlite3.Connection) -> str:
+    """'test' o 'produccion': lo configurado en la empresa o, si no, SIFEN_ENV
+    ('test' | 'prod')."""
+    amb = (config.get(con, "fe_ambiente", "") or "").strip()
+    if not amb:
+        amb = {"prod": "produccion", "produccion": "produccion"}.get(
+            os.environ.get("SIFEN_ENV", "").strip().lower(), "test")
+    return amb
+
+
+_ENV_EMISOR = {"fe_timbrado": "SIFEN_TIMBRADO_NUMERO",
+               "fe_timbrado_inicio": "SIFEN_TIMBRADO_FECHA_INICIO",
+               "fe_csc": "SIFEN_CSC_TOKEN", "fe_id_csc": "SIFEN_CSC_ID"}
+
+
+def _cfg(con, clave: str, defecto=None):
+    """Configuración de la empresa; si está vacía, la variable SIFEN_* equivalente."""
+    v = config.get(con, clave, defecto)
+    if (v is None or str(v).strip() == "") and clave in _ENV_EMISOR:
+        v = os.environ.get(_ENV_EMISOR[clave], "").strip() or v
+    return v
+
+
 def emisor_config(con: sqlite3.Connection) -> dict:
-    c = {k: config.get(con, k) for k in (
+    c = {k: _cfg(con, k) for k in (
         "fe_ruc", "fe_dv", "fe_razon_social", "fe_timbrado", "fe_establecimiento",
         "fe_punto", "fe_tipo_contribuyente", "fe_tipo_emision", "fe_ambiente")}
     faltan = [k for k, v in c.items() if not v]
     if faltan:
         raise ErrorFE(f"Faltan parámetros del emisor: {', '.join(faltan)}")
     for k in (*FE_EMISOR_SIFEN, *FE_EMISOR_OPCIONAL):
-        c[k] = (config.get(con, k, "") or "").strip()
+        c[k] = (_cfg(con, k, "") or "").strip()
+    c["fe_ambiente"] = ambiente_sifen(con)
     return c
 
 
@@ -111,8 +135,6 @@ def validar_para_sifen(emisor: dict, tipo_de: str, cdc_asociado: str | None = No
     faltan = faltantes_sifen(emisor)
     if faltan:
         raise ErrorFE("Para enviar a la SET faltan datos del emisor: " + "; ".join(faltan))
-    if tipo_de == "07":
-        raise ErrorFE(f"{TIPOS_DE[tipo_de]}: todavía no se puede enviar a SIFEN desde Aranduka")
     if tipo_de in ("05", "06") and not cdc_asociado:
         raise ErrorFE("La nota de crédito/débito tiene que referirse a una factura electrónica "
                       "(CDC de la factura asociada)")
@@ -314,6 +336,104 @@ def _autofactura(emisor: dict, v: dict) -> str:
     )
 
 
+MOTIVOS_REMISION = {"1": "Traslado por ventas", "2": "Traslado por consignación",
+                    "3": "Exportación", "4": "Traslado por compra",
+                    "5": "Importación", "6": "Traslado por devolución",
+                    "7": "Traslado entre locales de la empresa",
+                    "8": "Traslado de bienes por transformación",
+                    "9": "Traslado de bienes por reparación", "10": "Traslado por emisor móvil",
+                    "11": "Exhibición o demostración", "12": "Participación en ferias",
+                    "13": "Traslado de encomienda", "14": "Decomiso", "99": "Otro"}
+RESPONSABLES_REMISION = {"1": "Emisor de la factura", "2": "Poseedor de la factura y bienes",
+                         "3": "Empresa transportista", "4": "Despachante de Aduanas",
+                         "5": "Agente de transporte o intermediario"}
+
+
+def _item_remision(it: dict) -> str:
+    return _grupo(
+        "gCamItem",
+        _tag("dCodInt", it["codigo"]) if it.get("codigo") else "",
+        _tag("dDesProSer", it["descripcion"]),
+        _tag("cUniMed", 77), _tag("dDesUniMed", "UNI"),
+        _tag("dCantProSer", _num(float(it.get("cantidad", 1)), 4)))
+
+
+def _remision(emisor: dict, r: dict, fecha: str | None) -> str:
+    """gCamNRE: motivo del traslado y responsable de la emisión."""
+    mot = str(r.get("motivo") or "1")
+    resp = str(r.get("responsable") or "1")
+    return _grupo(
+        "gCamNRE",
+        _tag("iMotEmiNR", mot), _tag("dDesMotEmiNR", MOTIVOS_REMISION.get(mot, "Otro")),
+        _tag("iRespEmiNR", resp),
+        _tag("dDesRespEmiNR", RESPONSABLES_REMISION.get(resp, "Emisor de la factura")),
+        _tag("dKmR", int(r["km"])) if r.get("km") else "",
+        _tag("dFecEm", r.get("fecha_factura") or fecha or ""))
+
+
+def _lugar(prefijo: str, l: dict, emisor: dict | None = None) -> str:
+    """Dirección de salida (Sal) o de entrega (Ent) del traslado."""
+    e = emisor or {}
+    dep = str(l.get("departamento") or e.get("fe_departamento", ""))
+    return _grupo(
+        f"gCam{prefijo}",
+        _tag(f"dDirLoc{prefijo}", l.get("direccion") or e.get("fe_direccion", "")),
+        _tag(f"dNumCas{prefijo}", l.get("num_casa") or e.get("fe_num_casa") or "0"),
+        _tag(f"cDep{prefijo}", dep), _tag(f"dDesDep{prefijo}", DEPARTAMENTOS.get(dep, "")),
+        _tag(f"cCiu{prefijo}", l.get("ciudad") or e.get("fe_ciudad", "")),
+        _tag(f"dDesCiu{prefijo}", l.get("ciudad_desc") or e.get("fe_ciudad_desc", "")))
+
+
+def _transporte(emisor: dict, r: dict) -> str:
+    """gTransp: modalidad, fechas, salida/entrega, vehículo y transportista."""
+    t = r.get("transporte") or {}
+    v = r.get("vehiculo") or {}
+    c = r.get("transportista") or {}
+    propio = str(t.get("tipo") or "1") == "1"
+    ruc_t = str(c.get("ruc") or (f"{emisor['fe_ruc']}-{emisor['fe_dv']}" if propio else ""))
+    base, _, dv = ruc_t.partition("-")
+    return _grupo(
+        "gTransp",
+        _tag("iTipTrans", "1" if propio else "2"),
+        _tag("dDesTipTrans", "Propio" if propio else "Tercero"),
+        _tag("iModTrans", 1), _tag("dDesModTrans", "Terrestre"),
+        _tag("iRespFlete", t.get("resp_flete") or 1),
+        _tag("dIniTras", t.get("inicio") or r.get("fecha_inicio", "")),
+        _tag("dFinTras", t.get("fin") or t.get("inicio") or r.get("fecha_inicio", "")),
+        _lugar("Sal", r.get("salida") or {}, emisor),
+        _lugar("Ent", r.get("entrega") or {}),
+        _grupo("gVehTras",
+               _tag("dTiVehTras", v.get("tipo") or "Camión"),
+               _tag("dMarVeh", v.get("marca") or ""),
+               _tag("dTipIdenVeh", 2), _tag("dNroIDVeh", v.get("chapa") or ""),
+               _tag("dNroMatVeh", v.get("chapa") or "")),
+        _grupo("gCamTrans",
+               _tag("iNatTrans", 1 if base else 2),
+               _tag("dNomTrans", c.get("nombre") or (emisor["fe_razon_social"] if propio else "")),
+               _tag("dRucTrans", base) if base else "",
+               _tag("dDVTrans", dv or (digito_verificador(base) if base else "")) if base else "",
+               _tag("dNumIDChof", "".join(ch for ch in str(c.get("ci_chofer") or "") if ch.isalnum())),
+               _tag("dNomChof", c.get("chofer") or ""),
+               _tag("dDomFisc", c.get("domicilio") or emisor.get("fe_direccion", "")),
+               _tag("dDirChof", c.get("direccion_chofer") or "")))
+
+
+def validar_remision(r: dict | None) -> None:
+    r = r or {}
+    faltan = []
+    if not (r.get("transporte") or {}).get("inicio") and not r.get("fecha_inicio"):
+        faltan.append("fecha de inicio del traslado")
+    if not (r.get("entrega") or {}).get("direccion"):
+        faltan.append("dirección de entrega")
+    if not (r.get("vehiculo") or {}).get("chapa"):
+        faltan.append("chapa del vehículo")
+    tr = r.get("transportista") or {}
+    if not (tr.get("chofer") and tr.get("ci_chofer")):
+        faltan.append("nombre y cédula del chofer")
+    if faltan:
+        raise ErrorFE("Para la nota de remisión falta: " + ", ".join(faltan))
+
+
 def _condicion(de: dict, total: float) -> str:
     if de.get("plazo_dias"):
         return _grupo("gCamCond", _tag("iCondOpe", 2), _tag("dDCondOpe", "Crédito"),
@@ -329,8 +449,13 @@ def _xml(emisor, de: dict, items: list[dict]) -> str:
     """XML del DE según el esquema siRecepDE v150 (factura y notas de crédito/débito,
     en guaraníes, precios con IVA incluido)."""
     tipo = int(de["tipo_de"])
-    filas, importes = zip(*(_item(it) for it in items))
-    totales, total, _ = _totales(list(importes))
+    if tipo == 7:
+        # nota de remisión: solo cantidades, sin valores ni IVA
+        filas = tuple(_item_remision(it) for it in items)
+        totales, total = "", 0
+    else:
+        filas, importes = zip(*(_item(it) for it in items))
+        totales, total, _ = _totales(list(importes))
     tipo_tra = emisor.get("fe_tipo_transaccion") or "1"
     presencia = emisor.get("fe_presencia") or "1"
     tipo_emi = str(emisor["fe_tipo_emision"])
@@ -341,6 +466,8 @@ def _xml(emisor, de: dict, items: list[dict]) -> str:
                              _tag("dDesIndPres", PRESENCIAS.get(presencia, "Otro")))
     elif tipo == 4:
         especificos = _autofactura(emisor, de.get("vendedor") or {})
+    elif tipo == 7:
+        especificos = _remision(emisor, de.get("remision") or {}, de.get("fecha_emision"))
     elif tipo in (5, 6):
         cod, desc = MOTIVOS_NCDE.get((de.get("motivo") or "AJUSTE").upper(),
                                      MOTIVOS_NCDE["AJUSTE"])
@@ -353,7 +480,7 @@ def _xml(emisor, de: dict, items: list[dict]) -> str:
                           _tag("dDesTipDocAso", "Electrónico"),
                           _tag("dCdCDERef", de["cdc_asociado"]))
 
-    ope_com = _grupo(
+    ope_com = "" if tipo == 7 else _grupo(
         "gOpeCom",
         *((_tag("iTipTra", tipo_tra),
            _tag("dDesTipTra", TIPOS_TRANSACCION.get(tipo_tra, "Venta de mercadería")))
@@ -375,7 +502,8 @@ def _xml(emisor, de: dict, items: list[dict]) -> str:
                  _tag("dFeIniT", emisor.get("fe_timbrado_inicio", "")))
         + _grupo("gDatGralOpe", _tag("dFeEmiDE", de["fecha_hora"]), ope_com,
                  _emisor(emisor), _receptor(de))
-        + _grupo("gDtipDE", especificos, condicion, *filas)
+        + _grupo("gDtipDE", especificos, condicion, *filas,
+                 _transporte(emisor, de.get("remision") or {}) if tipo == 7 else "")
         + totales
         + asociado
         + "</DE>"
@@ -395,7 +523,7 @@ def emitir(con: sqlite3.Connection, *, items: list[dict], tipo_de: str = "01",
           nombre_receptor: str | None = None, cartera_documento_id: int | None = None,
           codigo_seguridad: str | None = None, plazo_dias: int | None = None,
           cdc_asociado: str | None = None, motivo: str | None = None,
-          vendedor: dict | None = None,
+          vendedor: dict | None = None, remision: dict | None = None,
           usuario: str = "sistema", commit: bool = True) -> int:
     """Genera el DE. `plazo_dias` > 0 = venta a crédito; `cdc_asociado` y `motivo`
     son para las notas de crédito/débito (CDC de la factura que corrigen).
@@ -408,6 +536,14 @@ def emitir(con: sqlite3.Connection, *, items: list[dict], tipo_de: str = "01",
     if tipo_de == "04":
         if not (vendedor and vendedor.get("nombre") and vendedor.get("ci")):
             raise ErrorFE("La autofactura necesita el nombre y la cédula del vendedor")
+        # la compra a un no contribuyente no tiene IVA: ítems exentos (iAfecIVA 3)
+        for it in items:
+            it["iva"] = 0
+    if tipo_de == "07":
+        # nota de remisión: respalda el traslado, sin valores (Manual Técnico v150)
+        validar_remision(remision)
+        for it in items:
+            it.setdefault("precio_unitario", 0)
     if tipo_de not in TIPOS_DE:
         raise ErrorFE(f"Tipo de documento electrónico inválido: {tipo_de}")
     if not items:
@@ -427,7 +563,8 @@ def emitir(con: sqlite3.Connection, *, items: list[dict], tipo_de: str = "01",
         it["cantidad"] = float(it["cantidad"])
         it["precio_unitario"] = float(it["precio_unitario"])
 
-    total = round(sum(round(it["cantidad"] * it["precio_unitario"], 2) for it in items), 2)
+    total = (0 if tipo_de == "07" else
+             round(sum(round(it["cantidad"] * it["precio_unitario"], 2) for it in items), 2))
 
     # bajo concurrencia (dos DE emitiéndose casi al mismo tiempo) dos
     # transacciones pueden calcular el mismo "próximo número" antes de que
@@ -445,7 +582,7 @@ def emitir(con: sqlite3.Connection, *, items: list[dict], tipo_de: str = "01",
               "ruc_receptor": ruc_receptor, "nombre_receptor": nombre_receptor,
               "cdc": cdc, "codigo_seguridad": codigo_seguridad, "fecha_hora": fecha_hora,
               "plazo_dias": plazo_dias, "cdc_asociado": cdc_asociado, "motivo": motivo,
-              "vendedor": vendedor}
+              "vendedor": vendedor, "remision": remision}
         if tipo_de == "04":
             # en la autofactura el receptor es el propio comprador (el emisor)
             de["ruc_receptor"] = f"{emisor['fe_ruc']}-{emisor['fe_dv']}"
@@ -561,7 +698,8 @@ def cargar_certificado(p12: bytes | None = None, clave: str | None = None) -> tu
     los backups.
     """
     if p12 is None:
-        fuente = os.environ.get("ARANDUKA_FE_CERT_P12", "").strip()
+        fuente = (os.environ.get("ARANDUKA_FE_CERT_P12", "")
+                  or os.environ.get("SIFEN_P12_PATH", "")).strip()
         if not fuente:
             return None
         if os.path.isfile(fuente):
@@ -572,7 +710,7 @@ def cargar_certificado(p12: bytes | None = None, clave: str | None = None) -> tu
                 p12 = base64.b64decode(fuente, validate=True)
             except ValueError as ex:
                 raise ErrorFE("ARANDUKA_FE_CERT_P12 no es una ruta existente ni base64 válido") from ex
-        clave = os.environ.get("ARANDUKA_FE_CERT_PASS")
+        clave = os.environ.get("ARANDUKA_FE_CERT_PASS") or os.environ.get("SIFEN_P12_PASSWORD")
     from cryptography.hazmat.primitives.serialization import (Encoding, NoEncryption,
                                                               PrivateFormat, pkcs12)
     try:
@@ -764,7 +902,9 @@ class TransmisorSIFEN(Transmisor):
                  f'<rEnviEventoDe xmlns="{SIFEN_NS}"><dId>1</dId>'
                  f'<dEvReg>{cuerpo}</dEvReg></rEnviEventoDe>'
                  '</soap:Body></soap:Envelope>')
-        return self.interpretar(self._post(sobre, SIFEN_WS_EVENTOS[self.ambiente]))
+        resp = self.interpretar(self._post(sobre, SIFEN_WS_EVENTOS[self.ambiente]))
+        resp["xml_firmado"] = firmado
+        return resp
 
     def consultar(self, cdc: str) -> dict:
         """Pregunta a la SET si tiene el DE con ese CDC (`siConsDE`).
@@ -799,7 +939,7 @@ def transmisor_por_defecto(con: sqlite3.Connection) -> Transmisor:
     certificado = cargar_certificado()
     if certificado is None:
         return TransmisorSimulado()
-    return TransmisorSIFEN(config.get(con, "fe_ambiente", "test") or "test",
+    return TransmisorSIFEN(ambiente_sifen(con),
                            certificado=certificado)
 
 
@@ -946,6 +1086,32 @@ def consultar(con: sqlite3.Connection, de_id: int, transmisor: Transmisor | None
     return {"de_id": de_id, **cons}
 
 
+def enviar_evento_registrado(con: sqlite3.Connection, transmisor, tipo: str, referencia: str,
+                             xml: str) -> dict:
+    """Envía un evento a siRecepEvento y deja registro: el XML enviado (firmado si
+    hubo certificado), el código de respuesta (0600 = registrado) y el protocolo
+    de autorización (dProtAut)."""
+    import json
+    t = transmisor or transmisor_por_defecto(con)
+    resp = t.enviar_evento(xml)
+    con.execute(
+        "INSERT INTO evento_sifen (tipo, referencia, xml, estado, codigo, protocolo, respuesta) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (tipo, referencia, resp.pop("xml_firmado", None) or xml, resp.get("estado"),
+         resp.get("codigo"), resp.get("protocolo"), json.dumps(resp, ensure_ascii=False)))
+    return resp
+
+
+def eventos_enviados(con: sqlite3.Connection, referencia: str | None = None) -> list[dict]:
+    sql = ("SELECT id, tipo, referencia, estado, codigo, protocolo, creado_en "
+           "FROM evento_sifen")
+    p: list = []
+    if referencia:
+        sql += " WHERE referencia = ?"
+        p.append(referencia)
+    return [dict(r) for r in con.execute(sql + " ORDER BY id DESC", p).fetchall()]
+
+
 def _registrar_evento(con, tabla_id, accion, detalle, resp, usuario):
     import json
     auditar(con, accion, "documento_electronico", tabla_id,
@@ -967,8 +1133,8 @@ def cancelar(con: sqlite3.Connection, de_id: int, motivo: str,
             raise ErrorFE(
                 f"Pasaron más de {PLAZO_CANCELACION_FE_HORAS} horas desde que la SET aprobó la "
                 "factura: ya no se cancela, corresponde emitir una nota de crédito")
-    resp = (transmisor or transmisor_por_defecto(con)).enviar_evento(
-        evento_cancelacion(de["cdc"], motivo))
+    resp = enviar_evento_registrado(con, transmisor, "CANCELACION", de["cdc"],
+                                    evento_cancelacion(de["cdc"], motivo))
     if resp.get("estado") != "APROBADO":
         _registrar_evento(con, de_id, "cancelar_rechazado", motivo, resp, usuario)
         con.commit()
@@ -1002,8 +1168,9 @@ def inutilizar(con: sqlite3.Connection, tipo_de: str, desde: int, hasta: int, mo
     if usados:
         raise ErrorFE("No se puede inutilizar: estos números ya tienen un DE "
                       f"aprobado, firmado o cancelado: {', '.join(usados)}")
-    resp = (transmisor or transmisor_por_defecto(con)).enviar_evento(evento_inutilizacion(
-        emisor["fe_timbrado"], est, punto, desde, hasta, tipo_de, motivo))
+    resp = enviar_evento_registrado(
+        con, transmisor, "INUTILIZACION", f"{tipo_de} {est}-{punto} {desde}-{hasta}",
+        evento_inutilizacion(emisor["fe_timbrado"], est, punto, desde, hasta, tipo_de, motivo))
     if resp.get("estado") != "APROBADO":
         raise ErrorFE(f"La SET rechazó la inutilización: {resp.get('mensaje') or resp}")
     for f in en_rango:
@@ -1058,8 +1225,9 @@ def qr_data(con: sqlite3.Connection, de: sqlite3.Row, *, digest_value: str = "")
     """
     if not digest_value and "xml" in de.keys():
         digest_value = digest_de(de["xml"])
-    id_csc = config.get(con, "fe_id_csc", "0001") or "0001"
-    csc = config.get(con, "fe_csc", "") or ""
+    id_csc = (config.get(con, "fe_id_csc", "") or os.environ.get("SIFEN_CSC_ID", "")
+              or "0001")
+    csc = config.get(con, "fe_csc", "") or os.environ.get("SIFEN_CSC_TOKEN", "") or ""
     xml = de["xml"] if "xml" in de.keys() else ""
 
     def campo(nombre, defecto=""):
@@ -1084,7 +1252,7 @@ def qr_data(con: sqlite3.Connection, de: sqlite3.Row, *, digest_value: str = "")
     ]
     query = "&".join(f"{k}={v}" for k, v in pares)
     hash_qr = hashlib.sha256((query + csc).encode("utf-8")).hexdigest()
-    base = QR_BASE_TEST if config.get(con, "fe_ambiente", "test") != "produccion" else QR_BASE
+    base = QR_BASE_TEST if ambiente_sifen(con) != "produccion" else QR_BASE
     url = f"{base}?{query}&cHashQR={hash_qr}"
     return {"url": url, "hash_qr": hash_qr, "firmado": bool(digest_value),
             "csc_configurado": bool(csc)}
@@ -1171,6 +1339,10 @@ def kude_html(con: sqlite3.Connection, de_id: int) -> str:
         r"<dDesProSer>(.*?)</dDesProSer>.*?<dCantProSer>(.*?)</dCantProSer>.*?"
         r"<dPUniProSer>(.*?)</dPUniProSer>.*?<dTotBruOpeItem>(.*?)</dTotBruOpeItem>",
         de["xml"], re.S)
+    if de["tipo_de"] == "07":
+        # la remisión no lleva valores: solo descripción y cantidad
+        items = [(d, c, 0, 0) for d, c in re.findall(
+            r"<dDesProSer>(.*?)</dDesProSer>.*?<dCantProSer>(.*?)</dCantProSer>", de["xml"], re.S)]
     filas = "".join(
         f"<tr><td>{html.escape(d)}</td><td class='n'>{c}</td>"
         f"<td class='n'>{float(p):,.0f}</td><td class='n'>{float(t):,.0f}</td></tr>"

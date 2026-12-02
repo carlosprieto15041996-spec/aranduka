@@ -128,8 +128,7 @@ def test_validacion_para_la_set(con):
     with pytest.raises(fe.ErrorFE, match="CDC de la factura"):
         fe.validar_para_sifen(emisor, "05")
     fe.validar_para_sifen(emisor, "04")          # autofactura: ya se puede enviar
-    with pytest.raises(fe.ErrorFE, match="todavía no"):
-        fe.validar_para_sifen(emisor, "07")      # nota de remisión: todavía no
+    fe.validar_para_sifen(emisor, "07")          # nota de remisión también
 
 
 def test_con_certificado_no_emite_sin_datos_del_emisor(con, monkeypatch):
