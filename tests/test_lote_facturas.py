@@ -138,3 +138,25 @@ def test_rechaza_lo_que_no_es_factura(api):
                  files={"archivo": ("x.html", b"<script>alert(1)</script>", "text/html")})
     assert r.status_code == 400
     assert api.get("/facturas-lote", headers=api.hdr).json() == []
+
+
+def test_borrar_o_editar_una_factura_de_la_bandeja(con):
+    """Antes: borrar una compra registrada desde la bandeja daba error 500 (la
+    lectura la seguía apuntando por clave foránea)."""
+    from contabilidad import facturas, lote_facturas, terceros
+    from contabilidad.facturas import Item
+    prov = terceros.crear(con, "PROVEEDOR", "Prov Bandeja SA")
+    bid = lote_facturas.crear(con, "f.jpg", None, estado="LISTO", resultado={"campos": {}})
+    fid = facturas.registrar(con, "COMPRA", prov, "001-001-0000901", "2026-12-01",
+                             [Item("Algo", 110_000, 1, 0.10)], cuenta="6000")
+    lote_facturas.marcar_registrada(con, bid, fid)
+    con.commit()
+    # editar: la lectura queda vinculada a la factura nueva
+    nuevo = facturas.editar(con, fid, tercero_id=prov, numero="001-001-0000901",
+                            fecha="2026-12-01", items=[Item("Algo", 220_000, 1, 0.10)])
+    b = con.execute("SELECT estado, factura_id FROM borrador_factura WHERE id = ?", (bid,)).fetchone()
+    assert b["estado"] == "REGISTRADA" and b["factura_id"] == nuevo
+    # borrar: anda y la lectura vuelve a la bandeja para revisarla de nuevo
+    facturas.eliminar(con, nuevo)
+    b = con.execute("SELECT estado, factura_id FROM borrador_factura WHERE id = ?", (bid,)).fetchone()
+    assert b["estado"] == "LISTO" and b["factura_id"] is None

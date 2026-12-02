@@ -847,7 +847,7 @@ def reimputar(con: sqlite3.Connection, factura_id: int, cuenta: str,
 
 
 def eliminar(con: sqlite3.Connection, factura_id: int, usuario: str = "sistema",
-            commit: bool = True) -> None:
+            commit: bool = True, reabrir_borrador: bool = True) -> None:
     """Borra una factura sin movimientos (sin cobros/pagos ni e-factura) y su asiento."""
     f = con.execute("SELECT * FROM factura WHERE id = ?", (factura_id,)).fetchone()
     if f is None:
@@ -866,6 +866,13 @@ def eliminar(con: sqlite3.Connection, factura_id: int, usuario: str = "sistema",
     con.execute("DELETE FROM factura_item WHERE factura_id = ?", (factura_id,))
     # el XML recibido se conserva; solo deja de apuntar a la compra borrada
     con.execute("UPDATE de_recibido SET factura_id = NULL WHERE factura_id = ?", (factura_id,))
+    # la lectura de la bandeja de la que salió esta factura (FK borrador_factura
+    # -> factura: sin esto el DELETE fallaba con error 500). Al borrar, la lectura
+    # vuelve a la bandeja para revisarla de nuevo; al editar, `editar` la vuelve
+    # a vincular a la factura nueva.
+    con.execute("UPDATE borrador_factura SET factura_id = NULL"
+                + (", estado = 'LISTO'" if reabrir_borrador else "")
+                + " WHERE factura_id = ?", (factura_id,))
     con.execute("DELETE FROM factura WHERE id = ?", (factura_id,))
     con.execute("DELETE FROM documento WHERE id = ?", (f["documento_id"],))
     for aid in aids:
@@ -895,11 +902,15 @@ def editar(con: sqlite3.Connection, factura_id: int, *, tercero_id: int, numero:
     if centro_costo == "":          # no vino: se conserva el que tenía
         centro_costo = f["centro_costo"]
     try:
-        eliminar(con, factura_id, usuario=usuario, commit=False)
+        borradores = [r["id"] for r in con.execute(
+            "SELECT id FROM borrador_factura WHERE factura_id = ?", (factura_id,)).fetchall()]
+        eliminar(con, factura_id, usuario=usuario, commit=False, reabrir_borrador=False)
         nuevo_id = registrar(con, tipo, tercero_id, numero, fecha, items, timbrado=timbrado,
                              condicion=condicion, cuenta=cuenta, emitir_de=emitir_de,
                              origen=origen, imagen=imagen, subtipo=subtipo,
                              centro_costo=centro_costo, usuario=usuario, commit=False)
+        for bid in borradores:
+            con.execute("UPDATE borrador_factura SET factura_id = ? WHERE id = ?", (nuevo_id, bid))
         con.commit()
     except (asientos.ErrorAsiento, cartera.ErrorCartera) as e:
         con.rollback()
