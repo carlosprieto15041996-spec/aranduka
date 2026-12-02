@@ -456,6 +456,9 @@ factura **escrita a mano**. Extraé TODOS los datos con máxima precisión. Devo
 - "fecha": fecha en formato "AAAA-MM-DD" o null
 - "condicion": "CONTADO" o "CREDITO" o null
 - "cdc": los 44 dígitos del CDC si es factura electrónica, o null
+- "moneda": la moneda de la factura ("PYG" si es en guaraníes, "USD" si es en dólares, \
+etc.; en el KuDE figura como "Moneda: ...") o null
+- "tipo_cambio": el tipo de cambio impreso si la factura es en moneda extranjera, TEXTO, o null
 - "items": lista con TODOS los renglones del detalle, uno por línea, cada uno:
     { "descripcion",
       "cantidad" (TEXTO, tal cual figura),
@@ -480,6 +483,11 @@ NÚMEROS (clave — no te equivoques):
 centavos ni decimales. "20.811.600" son veinte millones; "2.460" son dos mil cuatrocientos sesenta.
 - Devolvé cada importe como TEXTO EXACTO como aparece impreso (ej "20.811.600"). \
 NO lo conviertas a número, NO le saques ni le agregues dígitos.
+- EXCEPCIÓN: si la factura es en moneda extranjera (Moneda: USD, dólares), los \
+importes SÍ tienen decimales con coma ("8.005,14" son ocho mil cinco con 14 \
+centavos). Copialos igual, tal cual figuran, con su coma decimal, y NO los pases a guaraníes.
+- El "numero" es el de la FACTURA (al lado de "Factura electrónica N°"), no el de \
+una "Remisión asociada" ni el de una orden de compra.
 
 ESTRUCTURA DEL KuDE (factura electrónica):
 - Las columnas "Valor de Venta" (Exentas / 5% / 10%) YA INCLUYEN el IVA.
@@ -892,11 +900,75 @@ def _sin_json(nombre: str, contenido) -> None:
             _enfriar(f"{nombre}|{_huella(k)}", _PAUSA_SIN_JSON)
 
 
+def _moneda(v) -> str:
+    """'PYG' para guaraníes (o si no se sabe); el código ISO si es extranjera."""
+    t = str(v or "").strip().upper()
+    if not t or "GUARA" in t or t in ("PYG", "GS", "GS.", "₲"):
+        return "PYG"
+    if "USD" in t or "DOLAR" in t or "DÓLAR" in t or "US$" in t or t == "U$S":
+        return "USD"
+    if "BRL" in t or "REAL" in t or "R$" in t:
+        return "BRL"
+    if "ARS" in t or "PESO" in t:
+        return "ARS"
+    if "EUR" in t or "EURO" in t:
+        return "EUR"
+    return "PYG"
+
+
+def _num_decimal(s: str) -> float:
+    """Importe en moneda extranjera de un KuDE: la coma es decimal ("8.005,14",
+    "0,4455"); el punto, de miles, salvo que esté seguido de 1-2 o 4+ dígitos
+    ("6388.65", "0.4455") y no forme grupos de 3."""
+    s = s.strip().replace(" ", "").replace("US$", "").replace("USD", "").replace("$", "").strip(".-")
+    if not s:
+        return 0.0
+    if "," in s:
+        s = s.replace(".", "").replace(",", ".")
+    elif "." in s and re.fullmatch(r"\d{1,3}(\.\d{3})+", s):
+        s = s.replace(".", "")
+    try:
+        return float(s)
+    except ValueError:
+        return 0.0
+
+
+def _a_guaranies(campos: dict, moneda: str, tc: float) -> None:
+    """Pasa a guaraníes, con el tipo de cambio de la factura, una factura en
+    moneda extranjera (la contabilidad y el IVA se llevan en Gs.)."""
+    total_ext = campos["total"]
+    total = round(total_ext * tc)
+    for _t, base, iva in _TASAS:
+        bruto = campos[base] + campos[iva]
+        campos[iva] = round(campos[iva] * tc)
+        campos[base] = round(bruto * tc) - campos[iva] if bruto else 0
+    campos["exento"] = round(campos["exento"] * tc)
+    desg = sum(campos[k] for k in ("gravado_10", "iva_10", "gravado_5", "iva_5", "exento"))
+    if total and desg and desg != total and abs(desg - total) <= 3:
+        k = max(("gravado_10", "gravado_5", "exento"), key=lambda x: campos[x])
+        campos[k] += total - desg           # diferencia de redondeo
+    campos["total"] = total
+    for it in campos["items"]:
+        it["precio_unitario"] = round(it["precio_unitario"] * tc, 2)
+    suma = sum(i["cantidad"] * i["precio_unitario"] for i in campos["items"])
+    if total and suma and abs(suma - total) <= total * 0.02:
+        for it in campos["items"]:
+            it["precio_unitario"] = round(it["precio_unitario"] * total / suma, 4)
+    campos["moneda"], campos["tipo_cambio"], campos["total_moneda"] = moneda, tc, total_ext
+    campos.setdefault("revisar", []).append(
+        f"Factura en {moneda} (total {total_ext:,.2f}) al tipo de cambio {tc:,.2f} de la "
+        f"factura: los montos se pasaron a guaraníes (Gs. {total:,.0f}). Revisá el cambio."
+        .replace(",", "X").replace(".", ",").replace("X", "."))
+
+
 def _normalizar_vision(d: dict) -> dict:
     g = lambda k: d.get(k)
+    moneda = _moneda(g("moneda"))
+    tc = _num_decimal(str(g("tipo_cambio") or "")) if moneda != "PYG" else 0.0
+    monto = _num_decimal if moneda != "PYG" else _num
     def n(k):
         v = d.get(k)
-        return _num(str(v)) if v not in (None, "") else 0.0
+        return monto(str(v)) if v not in (None, "") else 0.0
     campos = {
         "ruc": None, "ruc_emisor": None, "ruc_receptor": None,
         "nombre_emisor": g("nombre_emisor"), "nombre_receptor": g("nombre_receptor"),
@@ -919,7 +991,7 @@ def _normalizar_vision(d: dict) -> dict:
             campos[k] = re.sub(r"\s", "", str(v))
     campos["ruc"] = campos["ruc_emisor"]
     if g("cdc"):
-        mc = re.search(r"\d{44}", str(g("cdc")))
+        mc = re.search(r"\d{44}", re.sub(r"[\s.\-]", "", str(g("cdc"))))
         if mc:
             campos["cdc"] = mc.group(0)
     f = g("fecha")
@@ -943,8 +1015,8 @@ def _normalizar_vision(d: dict) -> dict:
             continue
         desc = str(it.get("descripcion") or "").strip()
         cant = _num(str(it.get("cantidad", 1))) or 1
-        pu = _num(str(it.get("precio_unitario", 0)))
-        imp = _num(str(it.get("importe", 0)))
+        pu = monto(str(it.get("precio_unitario", 0)))
+        imp = monto(str(it.get("importe", 0)))
         # si vino el total del renglón pero no el unitario, lo derivo
         if pu <= 0 and imp > 0:
             pu = round(imp / cant, 2) if cant else imp
@@ -1019,6 +1091,14 @@ def _normalizar_vision(d: dict) -> dict:
         if tot and (not desg or abs(desg - tot) > tot * 0.02):
             _desglose_desde_total(campos, tot)
 
+    if moneda != "PYG":
+        if tc > 1:
+            _a_guaranies(campos, moneda, tc)
+        else:
+            dudoso = True
+            campos.setdefault("revisar", []).append(
+                f"La factura es en {moneda} y no se leyó el tipo de cambio: pasá los "
+                "montos a guaraníes a mano.")
     conf = d.get("confianza")
     try:
         conf = float(conf)
@@ -1093,11 +1173,56 @@ def _controles(campos: dict) -> dict:
     cdc = campos.get("cdc")
     if cdc and digito_verificador(cdc[:43]) != int(cdc[43]):
         avisos.append("El CDC no es válido (dígito verificador): revisá que esté bien leído.")
+    elif cdc:
+        _datos_del_cdc(campos, cdc, avisos)
     if campos.get("fecha") and campos["fecha"] > date.today().isoformat():
         avisos.append(f"La fecha {campos['fecha']} es futura: probablemente se leyó mal.")
     if avisos:
         campos["confianza"] = min(campos.get("confianza", 0), 0.8)
     return campos
+
+
+def _ruc_valido(v) -> bool:
+    from .ruc import digito_verificador, normalizar
+    try:
+        num, dv = normalizar(v)
+        return dv == digito_verificador(num)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _datos_del_cdc(campos: dict, cdc: str, avisos: list) -> None:
+    """El CDC (44 dígitos, con DV válido) trae el número de factura, el RUC del
+    emisor y la fecha de emisión: son más confiables que lo leído en la foto
+    (que puede tomar, p. ej., el número de una remisión asociada)."""
+    del_cdc = {
+        "numero": f"{cdc[11:14]}-{cdc[14:17]}-{cdc[17:24]}",
+        "ruc_emisor": f"{int(cdc[2:10])}-{cdc[10]}",
+        "fecha": f"{cdc[25:29]}-{cdc[29:31]}-{cdc[31:33]}",
+    }
+    try:
+        date.fromisoformat(del_cdc["fecha"])
+    except ValueError:
+        del del_cdc["fecha"]
+    nombres = {"numero": "número de factura", "ruc_emisor": "RUC del emisor", "fecha": "fecha"}
+    for k, v in del_cdc.items():
+        leido = campos.get(k)
+        if leido == v:
+            continue
+        if k == "ruc_emisor" and leido:
+            if re.sub(r"\D", "", str(leido)) == re.sub(r"\D", "", v):
+                continue
+            if _ruc_valido(leido):
+                # dos RUC válidos que no coinciden: no se adivina cuál está bien
+                avisos.append(f"El RUC del emisor leído ({leido}) no coincide con el del "
+                              f"CDC ({v}): revisá cuál es el correcto.")
+                continue
+        if leido:
+            avisos.append(f"El {nombres[k]} leído ({leido}) no coincide con el CDC: "
+                          f"se tomó el del CDC ({v}).")
+        campos[k] = v
+        if k == "ruc_emisor":
+            campos["ruc"] = v
 
 
 _EXTRACTOR: Extractor | None = None

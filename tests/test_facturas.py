@@ -459,7 +459,7 @@ def test_parser_ocr_fe_pdf_moderna():
     texto = ("FERRETERIA SAN JOSE S.A.\nRUC: 80055555-4  Timbrado: 16739521\n"
              "Factura Electronica 001-002-0000345\nFecha de emision: 2026-08-15\n"
              "Condicion: CREDITO\n"
-             "CDC: 01800555551001002000003452202608151234567891\n"
+             "CDC: 01800555554001002000034522026081511234567898\n"
              "Gravado 10%: 4.000.000   IVA (10%): 400.000\nExentas: 500.000\n"
              "Total del documento: 4.900.000\nRUC receptor: 80017726-6\n")
     c = ocr.parsear_texto(texto)
@@ -467,7 +467,7 @@ def test_parser_ocr_fe_pdf_moderna():
     assert c["fecha"] == "2026-08-15"
     assert c["gravado_10"] == 4_000_000 and c["iva_10"] == 400_000
     assert c["exento"] == 500_000 and c["total"] == 4_900_000
-    assert c["cdc"] == "01800555551001002000003452202608151234567891"
+    assert c["cdc"] == "01800555554001002000034522026081511234567898"
     assert c["confianza"] == 1.0
 
 
