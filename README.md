@@ -132,6 +132,7 @@ proyecto contable/
 │   ├── retenciones.py   Retenciones de IVA / renta a terceros (practicadas y sufridas)
 │   ├── marangatu.py     Libro de ventas/compras y formulario 120 para la SET (Marangatú)
 │   ├── ocr.py           Lectura de facturas por foto: parser de campos + extractor conectable
+│   ├── lote_facturas.py Bandeja de facturas leídas en lote (hasta 50) para revisar antes de registrar
 │   ├── export_excel.py  Exportación a Excel (.xlsx): logo, recuadros, fórmulas reales
 │   ├── anexos_laboral_irp.py  Libro de Información Laboral (MTESS 462/2026) y anexo de egresos IRP-RSP
 │   ├── eeff_form158.py  Planilla <RUC>EF de estados financieros para el Form. 158 (RG 49/14)
@@ -416,7 +417,7 @@ En la pestaña **Fiscal y cierre**, sección "Declaración de IVA para Marangat�
 - **Cuenta sugerida** (`cuenta_sugerida` + `cuenta_motivo`): la última usada con ese tercero; si es nuevo, la que el estudio usó en facturas parecidas de la misma empresa (por las palabras del detalle); después la que eligió la IA del plan de cuentas, el rubro, las reglas por palabra clave y, al final, la cuenta por defecto. La pantalla muestra el porqué.
 
 - **Varias IA gratis en equipo**: Gemini, Groq, OpenRouter y Mistral (cada una con `ARANDUKA_<PROVEEDOR>_API_KEY`, varias claves separadas por coma). La que no tiene cupo se saltea sola; si una lectura sale dudosa, otras dos la leen y se vota campo por campo (`ocr_consenso`). Claude (pago) queda de último respaldo.
-- **Hasta 50 fotos a la vez**: se leen de a 2 en segundo plano y al guardar una factura se abre la siguiente.
+- **Hasta 50 fotos, PDF o XML a la vez (bandeja de facturas leídas)**: se suben al servidor y se leen de a 2 en segundo plano (el XML SIFEN, al instante y sin IA). Quedan en la bandeja de Facturas aunque se cierre la pantalla o se recargue. Nada se registra solo: cada una se abre para revisarla y corregirla, y recién al tocar "Registrar factura" pasa a la contabilidad; enseguida se abre la siguiente. Las que no se pudieron leer se reintentan o se descartan (descartar borra también la foto). Módulo: `contabilidad/lote_facturas.py`; rutas `/facturas-lote`.
 - Motor local: `pip install ".[ocr]"` + instalar el binario **tesseract** (con el idioma `spa`).
 - Motor en la nube (Google Vision, AWS Textract, un modelo de visión): implementar `contabilidad.ocr.Extractor` y registrarlo con `ocr.set_extractor(...)`.
 - Sin motor, la imagen igual queda adjunta a la factura y el contador completa los campos a mano.

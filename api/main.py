@@ -2152,6 +2152,7 @@ class FacturaIn(BaseModel):
     retener_inr: bool = False              # INR del servicio del exterior (sin banco/procesadora)
     centro_costo: Optional[str] = None     # centro de la línea de ingreso/gasto
     cdc: Optional[str] = None              # CDC si es un comprobante electrónico SIFEN
+    borrador_id: Optional[int] = None      # viene de la bandeja de facturas leídas
 
 
 FACTURAS_DIR = WEB_DIR.parent / "data" / "facturas"
@@ -2199,6 +2200,9 @@ def crear_factura(f: FacturaIn):
             emitir_de=f.emitir_de, origen=f.origen, imagen=f.imagen,
             subtipo=f.subtipo, autoliquidar_iva=f.autoliquidar_iva,
             centro_costo=f.centro_costo, retener_inr=f.retener_inr, cdc=f.cdc)
+        if f.borrador_id:
+            from contabilidad import lote_facturas
+            lote_facturas.marcar_registrada(con, f.borrador_id, fid)
         return facturas_mod.obtener(con, fid)
     except ErrorFactura as e:
         raise HTTPException(400, str(e))
@@ -2406,6 +2410,49 @@ def _completar_borrador(con, campos: dict, motor, aviso, nombre_adjunto) -> dict
 _OCR_POR_5MIN = int(os.environ.get("ARANDUKA_OCR_LIMITE", "60"))
 
 
+def _configurar_ocr(con) -> None:
+    """Prepara el lector (claves de IA, modelo, plan de cuentas) con la
+    configuración de la empresa de `con`."""
+    _ia = config.get(con, "ocr_ia_activo", "1") == "1"
+    _ocr_key = (os.environ.get("ARANDUKA_OCR_API_KEY") or os.environ.get("ANTHROPIC_API_KEY") or "")
+    _gem_key = ocr_mod.claves_del_entorno(("ARANDUKA_GEMINI_API_KEY", "GEMINI_API_KEY"))
+    ocr_mod.configurar_vision(_ocr_key if (_ia and _ocr_key) else "",
+                              config.get(con, "ocr_ia_modelo", "claude-sonnet-5"),
+                              os.environ.get("ARANDUKA_OCR_WORKSPACE", ""))
+    ocr_mod.configurar_gemini(_gem_key if _ia else "",
+                              config.get(con, "ocr_gemini_modelo", "gemini-flash-lite-latest"))
+    # las demás IA gratis (Groq, OpenRouter, Mistral) que tengan clave en el entorno
+    ocr_mod.configurar_libres(_ia)
+    ocr_mod.configurar_consenso(config.get(con, "ocr_consenso", "dudosa"))
+    # pasarle el plan de cuentas de la empresa al modelo para que elija el código exacto
+    try:
+        ocr_mod.configurar_cuentas([
+            dict(x) for x in con.execute(
+                "SELECT codigo, nombre, naturaleza FROM cuenta "
+                "WHERE activa = 1 AND imputable = 1 AND naturaleza IN ('GASTO','INGRESO','ACTIVO','PASIVO') "
+                "ORDER BY naturaleza, codigo")])
+    except Exception:
+        ocr_mod.configurar_cuentas(None)
+
+
+def _leer_con_ocr(con, ruta: Path, nombre_adjunto: str) -> dict:
+    """Lee la factura del archivo `ruta` y devuelve el borrador para el formulario."""
+    _configurar_ocr(con)
+    try:
+        r = ocr_mod.extraer(str(ruta))
+        campos, motor, aviso = r["campos"], r["motor"], None
+    except ocr_mod.ErrorOCR as e:
+        campos, motor, aviso = ocr_mod.parsear_texto(""), None, str(e)
+    try:
+        print(f"[OCR] motor={motor} conf={campos.get('confianza')} "
+              f"items={len(campos.get('items') or [])} total={campos.get('total')} "
+              f"dudoso={campos.get('monto_dudoso')} "
+              f"rubro={campos.get('rubro')} num={campos.get('numero')} aviso={aviso}")
+    except Exception:
+        pass
+    return _completar_borrador(con, campos, motor, aviso, nombre_adjunto)
+
+
 @app.post("/facturas/ocr", dependencies=[Perm("cartera.documento"), LimiteIP("ocr", _OCR_POR_5MIN, 300)])
 async def factura_ocr(archivo: UploadFile = File(...)):
     """Sube la foto de una factura y devuelve un borrador con los datos leídos."""
@@ -2425,46 +2472,208 @@ async def factura_ocr(archivo: UploadFile = File(...)):
     destino = Path(tmp)
     try:
         nombre_adjunto = adjuntos_mod.guardar(con, guardado, ext)
-        _ia = config.get(con, "ocr_ia_activo", "1") == "1"
-        _ocr_key = (os.environ.get("ARANDUKA_OCR_API_KEY") or os.environ.get("ANTHROPIC_API_KEY") or "")
-        _gem_key = ocr_mod.claves_del_entorno(("ARANDUKA_GEMINI_API_KEY", "GEMINI_API_KEY"))
-        ocr_mod.configurar_vision(_ocr_key if (_ia and _ocr_key) else "",
-                                  config.get(con, "ocr_ia_modelo", "claude-sonnet-5"),
-                                  os.environ.get("ARANDUKA_OCR_WORKSPACE", ""))
-        ocr_mod.configurar_gemini(_gem_key if _ia else "",
-                                  config.get(con, "ocr_gemini_modelo", "gemini-flash-lite-latest"))
-        # las demás IA gratis (Groq, OpenRouter, Mistral) que tengan clave en el entorno
-        ocr_mod.configurar_libres(_ia)
-        ocr_mod.configurar_consenso(config.get(con, "ocr_consenso", "dudosa"))
-        # pasarle el plan de cuentas de la empresa al modelo para que elija el código exacto
-        try:
-            ocr_mod.configurar_cuentas([
-                dict(x) for x in con.execute(
-                    "SELECT codigo, nombre, naturaleza FROM cuenta "
-                    "WHERE activa = 1 AND imputable = 1 AND naturaleza IN ('GASTO','INGRESO','ACTIVO','PASIVO') "
-                    "ORDER BY naturaleza, codigo")])
-        except Exception:
-            ocr_mod.configurar_cuentas(None)
-        try:
-            r = ocr_mod.extraer(str(destino))
-            campos, motor, aviso = r["campos"], r["motor"], None
-        except ocr_mod.ErrorOCR as e:
-            campos, motor, aviso = ocr_mod.parsear_texto(""), None, str(e)
-        try:
-            print(f"[OCR] motor={motor} conf={campos.get('confianza')} "
-                  f"items={len(campos.get('items') or [])} total={campos.get('total')} "
-                  f"dudoso={campos.get('monto_dudoso')} "
-                  f"rubro={campos.get('rubro')} num={campos.get('numero')} aviso={aviso}")
-        except Exception:
-            pass
-
-        return _completar_borrador(con, campos, motor, aviso, nombre_adjunto)
+        return _leer_con_ocr(con, destino, nombre_adjunto)
     finally:
         con.close()
         try:
             destino.unlink()
         except OSError:
             pass
+
+
+# ---------- bandeja de facturas leídas en lote ----------
+# Las fotos se leen en segundo plano con dos hilos por proceso (las IA tienen
+# cupo por minuto: más hilos solo generan esperas). La cola vive en memoria; si
+# el servidor se reinicia, lo que quedó a medias se vuelve a encolar al listar.
+import queue as _queue
+import threading as _threading
+
+_LOTE_COLA: "_queue.Queue[tuple[str | None, int]]" = _queue.Queue()
+_LOTE_ENCOLADOS: set = set()
+_LOTE_LOCK = _threading.Lock()
+_LOTE_HILOS: list = []
+_LOTE_HILOS_N = 2
+# El lector se configura a nivel de módulo (plan de cuentas de la empresa, IA
+# activas): dos hilos solo leen a la vez si son de la MISMA empresa.
+_LOTE_OCR = _threading.Condition()
+_LOTE_OCR_EN_USO = {"slug": None, "n": 0}
+
+
+def _lote_leer(con, slug, ruta: Path, nombre_adjunto: str) -> dict:
+    with _LOTE_OCR:
+        while _LOTE_OCR_EN_USO["n"] and _LOTE_OCR_EN_USO["slug"] != slug:
+            _LOTE_OCR.wait()
+        _LOTE_OCR_EN_USO["slug"] = slug
+        _LOTE_OCR_EN_USO["n"] += 1
+    try:
+        return _leer_con_ocr(con, ruta, nombre_adjunto)
+    finally:
+        with _LOTE_OCR:
+            _LOTE_OCR_EN_USO["n"] -= 1
+            _LOTE_OCR.notify_all()
+
+
+def _lote_con(slug):
+    con = conectar_empresa(slug) if slug else conectar()
+    inicializar(con)
+    return con
+
+
+def _lote_procesar(slug, borrador_id: int) -> None:
+    from contabilidad import adjuntos as adjuntos_mod, lote_facturas
+    import tempfile
+    con = _lote_con(slug)
+    tmp = None
+    try:
+        r = lote_facturas.tomar(con, borrador_id)
+        if r is None:
+            return
+        try:
+            datos = adjuntos_mod.leer(con, r["imagen"]) if r["imagen"] else None
+            if datos is None:
+                raise RuntimeError("no se encontró el archivo subido")
+            ext = ".pdf" if datos[1] == "application/pdf" else (
+                ".png" if datos[1] == "image/png" else ".jpg")
+            fd, tmp = tempfile.mkstemp(suffix=ext)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(datos[0])
+            res = _lote_leer(con, slug, Path(tmp), r["imagen"])
+            lote_facturas.guardar_lectura(con, borrador_id, res)
+        except Exception as e:      # cualquier falla queda en el borrador, no en el hilo
+            try:
+                con.rollback()
+            except Exception:
+                pass
+            lote_facturas.guardar_error(con, borrador_id, f"No se pudo leer: {e}")
+    finally:
+        con.close()
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def _lote_hilo() -> None:
+    while True:
+        slug, bid = _LOTE_COLA.get()
+        try:
+            _lote_procesar(slug, bid)
+        except Exception as e:
+            print(f"[lote] borrador {bid}: {e}")
+        finally:
+            with _LOTE_LOCK:
+                _LOTE_ENCOLADOS.discard((slug, bid))
+
+
+def _lote_encolar(slug, borrador_id: int) -> None:
+    with _LOTE_LOCK:
+        if (slug, borrador_id) in _LOTE_ENCOLADOS:
+            return
+        _LOTE_ENCOLADOS.add((slug, borrador_id))
+        _LOTE_HILOS[:] = [t for t in _LOTE_HILOS if t.is_alive()]
+        while len(_LOTE_HILOS) < _LOTE_HILOS_N:
+            t = _threading.Thread(target=_lote_hilo, daemon=True, name="lote-facturas")
+            t.start()
+            _LOTE_HILOS.append(t)
+    _LOTE_COLA.put((slug, borrador_id))
+
+
+@app.post("/facturas-lote", status_code=201,
+          dependencies=[Perm("cartera.documento"), LimiteIP("ocr", _OCR_POR_5MIN, 300)])
+async def subir_a_bandeja(request: Request, archivo: UploadFile = File(...)):
+    """Sube UNA foto/PDF/XML a la bandeja: se lee en segundo plano y queda para
+    revisar. La pantalla llama una vez por archivo (hasta 50 seguidos)."""
+    from contabilidad import adjuntos as adjuntos_mod, de_recibidos, lote_facturas
+    nombre = (archivo.filename or "archivo")[:200]
+    crudo = await archivo.read(adjuntos_mod.MAX_BYTES + 1)
+    con = db()
+    try:
+        try:
+            if nombre.lower().endswith(".xml"):
+                # el XML se lee al instante, sin IA
+                try:
+                    if len(crudo) > 2_000_000:
+                        raise ErrorFE("El XML es demasiado grande")
+                    campos = de_recibidos.borrador_compra(con, crudo.decode("utf-8-sig"),
+                                                          _quien(request))
+                    adj = adjuntos_mod.guardar(con, crudo, ".xml")
+                    res = _completar_borrador(con, campos, "XML SIFEN", None, adj)
+                    bid = lote_facturas.crear(con, nombre, adj, usuario=_quien(request),
+                                              estado="LISTO", resultado=res)
+                except (ErrorFE, UnicodeDecodeError, adjuntos_mod.ErrorAdjunto) as e:
+                    msg = "El XML no está en UTF-8" if isinstance(e, UnicodeDecodeError) else str(e)
+                    bid = lote_facturas.crear(con, nombre, None, usuario=_quien(request),
+                                              estado="ERROR", error=msg)
+                return {"id": bid}
+            try:
+                guardado, ext = adjuntos_mod.preparar(crudo)
+            except adjuntos_mod.ErrorAdjunto as e:
+                raise HTTPException(400, f"{nombre}: {e}")
+            if lote_facturas.abiertos(con) >= lote_facturas.MAX_EN_BANDEJA:
+                raise lote_facturas.ErrorLote("La bandeja está llena: revisá o descartá facturas")
+            adj = adjuntos_mod.guardar(con, guardado, ext)
+            bid = lote_facturas.crear(con, nombre, adj, usuario=_quien(request))
+        except lote_facturas.ErrorLote as e:
+            raise HTTPException(400, str(e))
+        _lote_encolar(EMPRESA_ACTUAL.get(), bid)
+        return {"id": bid}
+    finally:
+        con.close()
+
+
+@app.get("/facturas-lote", dependencies=[Perm("lectura")])
+def listar_bandeja():
+    from contabilidad import lote_facturas
+    slug = EMPRESA_ACTUAL.get()
+    con = db()
+    try:
+        with _LOTE_LOCK:
+            en_cola = {b for s_, b in _LOTE_ENCOLADOS if s_ == slug}
+        for bid in lote_facturas.interrumpidos(con, en_cola):
+            _lote_encolar(slug, bid)
+        return lote_facturas.listar(con)
+    finally:
+        con.close()
+
+
+@app.get("/facturas-lote/{borrador_id}", dependencies=[Perm("lectura")])
+def ver_borrador(borrador_id: int):
+    from contabilidad import lote_facturas
+    con = db()
+    try:
+        return lote_facturas.obtener(con, borrador_id)
+    except lote_facturas.ErrorLote as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/facturas-lote/{borrador_id}/reintentar", dependencies=[Perm("cartera.documento")])
+def reintentar_borrador(borrador_id: int):
+    from contabilidad import lote_facturas
+    con = db()
+    try:
+        lote_facturas.reintentar(con, borrador_id)
+    except lote_facturas.ErrorLote as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+    _lote_encolar(EMPRESA_ACTUAL.get(), borrador_id)
+    return {"ok": True}
+
+
+@app.delete("/facturas-lote/{borrador_id}", dependencies=[Perm("cartera.documento")])
+def descartar_borrador(borrador_id: int):
+    from contabilidad import lote_facturas
+    con = db()
+    try:
+        lote_facturas.descartar(con, borrador_id)
+        return {"ok": True}
+    except lote_facturas.ErrorLote as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
 
 
 @app.post("/facturas/xml", dependencies=[Perm("cartera.documento"), LimiteIP("ocr", _OCR_POR_5MIN, 300)])
