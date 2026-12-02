@@ -53,7 +53,7 @@ def test_balance_usa_codigos_py_y_es_comparativo(con):
     _cargar(con)
     ws = _libro(con)["Balance General"]
     codigos = {ws.cell(r, 1).value for r in range(1, ws.max_row + 1)}
-    assert "1.1.1.02" in codigos          # Bancos (5720)
+    assert "1.01.01.003" in codigos       # Bancos (5720)
     assert "5720" not in codigos
     actual, anterior = _valores(ws, 3), _valores(ws, 4)
     # 2025: 10M capital + 2,2M de la venta
@@ -70,7 +70,7 @@ def test_resultados_separa_venta_costo_y_gastos(con):
     v = _valores(ws, 3)
     ant = _valores(ws, 4)
     nombres = {ws.cell(r, 2).value for r in range(1, ws.max_row + 1)}
-    assert "4.1 Ingresos operativos" in nombres and "UTILIDAD BRUTA" in nombres
+    assert "4.01 Ingresos operativos" in nombres and "UTILIDAD BRUTA" in nombres
     ventas = [k for k in v if k and k.startswith("Ventas de merc")][0]
     assert v[ventas] == 5_000_000 and ant[ventas] == 2_000_000
     assert v["Alquileres"] == 1_000_000
@@ -109,6 +109,16 @@ def test_notas_tienen_ruc_y_composicion(con):
     assert "RUC 80012345-6" in textos
     assert "Disponibilidades" in textos and "Bienes de uso" in textos
     assert "[completar por el contador]" in textos
-    assert "Nota 6. 2.1.4 Deudas fiscales" in textos
-    assert "Nota 7. 3.1 Capital" in textos
+    assert "2.01.03 Deudas fiscales" in textos
+    assert ". 3.01 Capital" in textos
     assert "RG DNIT 49/2026" in textos            # utilidades y reservas       # grupo por el código PY padre
+
+
+def test_clase_y_grupo_entiende_las_dos_numeraciones():
+    from contabilidad.eeff_form158 import _clase_grupo, _rubro_bg
+    assert _clase_grupo("5.03.01") == (5, 3, True)      # financieros (manual)
+    assert _clase_grupo("5.4.01") == (5, 4, False)      # financieros (anterior)
+    assert _clase_grupo("6620") is None
+    assert _rubro_bg({"py": "1.01.01.003"}, {}) == "1.01"
+    assert _rubro_bg({"py": "1.2.1.01"}, {}) == "1.02"  # código viejo dejado a mano
+    assert _rubro_bg({"py": "3.03.02"}, {}) == "3"

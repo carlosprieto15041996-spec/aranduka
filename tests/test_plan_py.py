@@ -17,7 +17,7 @@ def test_mapeo_cubre_todo_el_plan_base_sin_repetir_y_en_su_rubro():
 
 def test_plan_sembrado_tiene_codigo_py(con):
     c = cuentas.obtener(con, "5720")
-    assert c["codigo_py"] == "1.1.1.02"
+    assert c["codigo_py"] == "1.01.01.003"
     orden = [r["codigo_py"] for r in cuentas.listar(con) if r["codigo_py"]]
     assert orden == sorted(orden)
     assert cuentas.listar(con)[0]["codigo_py"].startswith("1")
@@ -56,7 +56,7 @@ def api(control, monkeypatch):
 
 def test_api_lista_y_cambia_codigo_py(api):
     cs = api.get("/cuentas", headers=api.h).json()
-    assert {c["codigo"]: c["codigo_py"] for c in cs}["5700"] == "1.1.1.01"
+    assert {c["codigo"]: c["codigo_py"] for c in cs}["5700"] == "1.01.01.001"
     r = api.put("/cuentas/7690/codigo-py", json={"codigo_py": "4.2.09"}, headers=api.h)
     assert r.status_code == 200 and r.json()["codigo_py"] == "4.2.09"
     assert api.put("/cuentas/7690/codigo-py", json={"codigo_py": "5.9"}, headers=api.h).status_code == 400
@@ -68,5 +68,21 @@ def test_base_existente_se_completa_al_iniciar(con):
     con.execute("UPDATE cuenta SET codigo_py = '1.1.1.09' WHERE codigo = '5700'")   # cambio del usuario
     con.commit()
     _db.inicializar(con, forzar=True)
-    assert cuentas.obtener(con, "5720")["codigo_py"] == "1.1.1.02"
+    assert cuentas.obtener(con, "5720")["codigo_py"] == "1.01.01.003"
     assert cuentas.obtener(con, "5700")["codigo_py"] == "1.1.1.09"     # no se pisa
+
+
+def test_base_con_la_numeracion_anterior_pasa_a_la_del_manual(con):
+    """v1.101 -> manual del estudio: lo que sigue con el código viejo por defecto
+    se renumera; lo que el usuario cambió a mano queda como está."""
+    from contabilidad import db as _db
+    from contabilidad.plan_base import CODIGO_PY_V1
+    for cod, py in CODIGO_PY_V1.items():
+        con.execute("UPDATE cuenta SET codigo_py = ? WHERE codigo = ?", (py, cod))
+    con.execute("UPDATE cuenta SET codigo_py = '5.2.77' WHERE codigo = '6290'")     # a mano
+    con.commit()
+    _db.inicializar(con, forzar=True)
+    assert cuentas.obtener(con, "4700")["codigo_py"] == "1.01.03.001"
+    assert cuentas.obtener(con, "6620")["codigo_py"] == "5.03.01"
+    assert cuentas.obtener(con, "6290")["codigo_py"] == "5.2.77"
+    assert all(cuentas.obtener(con, c)["codigo_py"] == CODIGO_PY[c] for c in CODIGO_PY if c != "6290")

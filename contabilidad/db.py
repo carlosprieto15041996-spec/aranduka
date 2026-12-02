@@ -629,10 +629,13 @@ def inicializar(con, forzar: bool = False) -> None:
     # porque una base con plan sembrado por otra vía (o sin sufijo `_e_`) también
     # tiene que recibirla; en la base de control no hay cuentas y no hace nada.
     try:
-        from .plan_base import CODIGO_PY
+        from .plan_base import CODIGO_PY, CODIGO_PY_V1
         for cod, py in CODIGO_PY.items():
-            con.execute("UPDATE cuenta SET codigo_py = ? WHERE codigo = ? AND codigo_py IS NULL",
-                        (py, cod))
+            # vacío, o todavía con la numeración v1.101 sin cambios a mano -> la del
+            # manual del estudio (dic. 2026)
+            con.execute("UPDATE cuenta SET codigo_py = ? WHERE codigo = ? "
+                        "AND (codigo_py IS NULL OR codigo_py = ?)",
+                        (py, cod, CODIGO_PY_V1.get(cod, py)))
         con.commit()
     except Exception:
         con.rollback()
