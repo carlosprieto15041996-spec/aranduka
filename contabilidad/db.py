@@ -530,34 +530,85 @@ _CHECKS_PG = [
 ]
 
 
+def _estado_pg(con) -> tuple[set, dict, set]:
+    """(tablas, {(tabla, columna): tipo}, nombres de constraints) del esquema actual.
+    Si no se puede leer, devuelve conjuntos vacíos y se intenta todo (como antes)."""
+    try:
+        tablas = {r[0] for r in con.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()")}
+        columnas = {(r[0], r[1]): (r[2] or "").lower() for r in con.execute(
+            "SELECT table_name, column_name, data_type FROM information_schema.columns "
+            "WHERE table_schema = current_schema()")}
+        constraints = {r[0] for r in con.execute(
+            "SELECT c.conname FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace "
+            "WHERE n.nspname = current_schema()")}
+        con.commit()
+        return tablas, columnas, constraints
+    except Exception:  # noqa: BLE001
+        con.rollback()
+        return set(), {}, set()
+
+
+# Tope de espera de un bloqueo durante una migración al arrancar.
+_LOCK_TIMEOUT_MIGRACION = os.environ.get("ARANDUKA_LOCK_TIMEOUT_MIGRACION", "10s")
+
+
+def _alter_pg(con, sql: str) -> None:
+    """Un ALTER con tope de espera: si otra sesión tiene la tabla ocupada, se
+    saltea (se reintenta en el próximo arranque) en vez de colgar el arranque."""
+    try:
+        con.execute(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT_MIGRACION}'")
+        con.execute(sql)
+        con.commit()
+    except Exception as e:  # noqa: BLE001 (tabla inexistente, constraint repetido, bloqueo)
+        con.rollback()
+        if "lock timeout" in str(e).lower() or "bloqueo" in str(e).lower():
+            print(f"[migrar] tabla ocupada, se reintenta en el próximo arranque: {sql[:120]}")
+
+
+def _ddl_pg(con, script: str) -> None:
+    """El esquema sentencia por sentencia, cada una con tope de espera de bloqueo.
+    `CREATE INDEX IF NOT EXISTS` bloquea la tabla aunque el índice ya exista: si
+    otra sesión la está escribiendo, se saltea (ya existe; si faltara, se crea en
+    el próximo arranque) en vez de colgar. Cualquier otro error se propaga."""
+    con.commit()
+    for stmt in _split_sentencias(script):
+        try:
+            con._con.execute(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT_MIGRACION}'")
+            con._con.execute(stmt)
+            con.commit()
+        except Exception as e:  # noqa: BLE001
+            con.rollback()
+            if "lock timeout" not in str(e).lower() and "lock_timeout" not in str(e).lower()                     and "bloqueo" not in str(e).lower():
+                raise
+            print(f"[esquema] tabla ocupada, se saltea por ahora: {stmt[:100]}")
+
+
 def _migrar(con) -> None:
     """Migraciones incrementales de columnas para bases ya existentes."""
     es_pg = getattr(con, "tipo", "sqlite") == "postgresql"
     if es_pg:
+        # Solo se ALTERA lo que falta. Un ALTER TABLE pide un bloqueo exclusivo
+        # de la tabla AUNQUE no cambie nada (ADD COLUMN IF NOT EXISTS, ALTER TYPE
+        # al mismo tipo, ADD CONSTRAINT ya existente): con la instancia anterior
+        # todavía atendiendo usuarios durante un deploy, el arranque nuevo quedaba
+        # esperando esos bloqueos y Render lo cortaba ("Timed out", sin puerto).
+        tablas, columnas, constraints = _estado_pg(con)
         for tabla, columna, definicion in _MIGRACIONES:
+            if tablas and tabla not in tablas:
+                continue                              # la tabla no existe en esta base
             definicion_pg = definicion
             for sqlite_t, pg_t in _TIPOS_PG.items():
                 definicion_pg = re.sub(rf"\b{sqlite_t}\b", pg_t, definicion_pg)
-            try:
-                con.execute(f"ALTER TABLE {tabla} ADD COLUMN IF NOT EXISTS {columna} {definicion_pg}")
-                con.commit()
-            except Exception:
-                con.rollback()   # la tabla no existe en esta base: seguir
-            if definicion_pg != definicion:
-                # ensancha el tipo si la columna ya quedó como REAL de una corrida
-                # de esta migración anterior a este fix (idempotente: no hace nada
-                # si ya es DOUBLE PRECISION)
-                try:
-                    con.execute(f"ALTER TABLE {tabla} ALTER COLUMN {columna} TYPE DOUBLE PRECISION")
-                    con.commit()
-                except Exception:
-                    con.rollback()
+            tipo_actual = columnas.get((tabla, columna))
+            if tipo_actual is None:
+                _alter_pg(con, f"ALTER TABLE {tabla} ADD COLUMN IF NOT EXISTS {columna} {definicion_pg}")
+            elif definicion_pg != definicion and tipo_actual == "real":
+                # quedó como REAL de una corrida vieja de esta migración: ensanchar
+                _alter_pg(con, f"ALTER TABLE {tabla} ALTER COLUMN {columna} TYPE DOUBLE PRECISION")
         for tabla, nombre, condicion, _columna in _CHECKS_PG:
-            try:
-                con.execute(f"ALTER TABLE {tabla} ADD CONSTRAINT {nombre} CHECK ({condicion})")
-                con.commit()
-            except Exception:
-                con.rollback()   # la tabla no existe, o el constraint ya está: seguir
+            if (not tablas or tabla in tablas) and nombre not in constraints:
+                _alter_pg(con, f"ALTER TABLE {tabla} ADD CONSTRAINT {nombre} CHECK ({condicion})")
         return
     for tabla, columna, definicion in _MIGRACIONES:
         try:
@@ -605,7 +656,10 @@ def inicializar(con, forzar: bool = False) -> None:
     # migrar ANTES del DDL: agrega columnas nuevas a tablas existentes para que
     # las claves foráneas diferidas (PostgreSQL) no fallen al referenciarlas.
     _migrar(con)
-    con.executescript(_a_postgres(esquema) if es_pg else esquema)
+    if es_pg:
+        _ddl_pg(con, _a_postgres(esquema))
+    else:
+        con.executescript(esquema)
     _migrar(con)
     con.commit()
     from . import config
