@@ -1804,7 +1804,7 @@ async function viewFacturas(view){
     <div class="cta"><h2><span>Cargar factura</span></h2>
       <p class="muted" style="margin:0 0 12px">Sacá una foto de la factura y el sistema lee los datos, o cargala a mano. Podés elegir hasta 50 fotos a la vez.</p>
       <div class="row">
-        <button class="act" id="fb-foto">📷 Cargar por foto (OCR)</button>
+        <button class="act" id="fb-foto" title="Elegí hasta 50 fotos, PDF o XML: se leen todas y después las revisás de a una antes de registrar">📷 Cargar facturas (hasta 50)</button>
         <button class="gh" id="fb-compra">Nueva compra</button>
         <button class="gh" id="fb-venta">Nueva venta</button>
         <button class="gh" id="fb-nc">Nota de crédito / débito</button>
@@ -1812,6 +1812,7 @@ async function viewFacturas(view){
       </div>
       <input type="file" id="fb-file" accept="image/*,application/pdf,.xml,text/xml,application/xml" multiple style="display:none">
       <div id="fb-form"></div>
+      <div id="fb-bandeja"></div>
     </div>
     <div class="panel"><h2><span>Facturas registradas (<span id="fb-cuenta">${lista.length}</span>)</span>
       <span class="tools"><button class="gh" id="fb-orden">${orden==='asc'?'↑ Fecha (más antiguas primero)':'↓ Fecha (más recientes primero)'}</button></span></h2>
@@ -2043,6 +2044,7 @@ async function viewFacturas(view){
         const blob = await blobImagen(ocr.imagen);
         const fd = new FormData(); fd.append("archivo", blob, ocr.imagen);
         const r = await api("/facturas/ocr", {method:"POST", body:fd});
+        if(ocr.borrador_id) r.borrador_id = ocr.borrador_id;   // sigue siendo el de la bandeja
         form(r.tipo || tipo, r);
       }catch(err){ showErr(err); reanal.textContent = "↻ Analizar de nuevo"; reanal.disabled = false; }
     };
@@ -2131,6 +2133,7 @@ async function viewFacturas(view){
         ...(document.getElementById("ff-cc")?{centro_costo: document.getElementById("ff-cc").value||null}:{}),
         items, origen: ocr?(ocr.motor==="XML SIFEN"?"INTEGRACION":"OCR"):"MANUAL", imagen: ocr?.imagen||null,
         cdc: (!edit && ocr?.campos?.cdc) || null,
+        borrador_id: (!edit && ocr?.borrador_id) || null,
         emitir_de: tipo==="VENTA" && !edit,
         subtipo, autoliquidar_iva: subtipo==="SERVICIO_EXTERIOR" &&
           !!document.getElementById("ff-autoliq")?.checked,
@@ -2167,66 +2170,111 @@ async function viewFacturas(view){
   };
   document.getElementById("fb-venta").onclick = ()=>form("VENTA");
   document.getElementById("fb-foto").onclick = ()=>document.getElementById("fb-file").click();
-  // Varias fotos de una vez: se leen de a 2 en segundo plano mientras el contador
-  // revisa la primera; al guardar (o saltar) se abre la siguiente ya leída.
-  const cola = viewFacturas._cola = viewFacturas._cola || [];
-  // Si el servidor frena por el límite de fotos cada 5 minutos (429), la cola
-  // espera y reintenta sola en vez de marcar la foto como fallida.
-  const leerFoto = async f=>{
+  // Lectura en lote: se suben hasta 50 facturas, cada lectura queda en la
+  // BANDEJA DE REVISIÓN (en el servidor, no se pierde si se cierra el
+  // navegador) y después se revisan y registran de a una.
+  const lote = viewFacturas._lote = viewFacturas._lote || {total:0, hechas:0, errores:[], activo:false};
+  const leerABandeja = async f=>{
     for(let intento = 0; ; intento++){
       const fd = new FormData(); fd.append("archivo", f);
       // el XML de una factura electrónica (SIFEN) se lee directo, sin IA
       const ruta = /\.xml$/i.test(f.name||"") ? "/facturas/xml" : "/facturas/ocr";
-      try{ return await api(ruta, {method:"POST", body:fd}); }
+      try{ return await api(ruta+"?bandeja=1", {method:"POST", body:fd}); }
       catch(err){
-        if(!/^429\b/.test(err.message||"") || intento >= 5) throw err;
+        // límite de fotos cada 5 minutos: esperar y reintentar sola
+        if(!/^429\b/.test(err.message||"") || intento >= 8) throw err;
         await new Promise(ok=>setTimeout(ok, 30000));
       }
     }
   };
-  const encolar = files=>{
-    const lim = 2; let activos = 0; const espera = [];
-    const correr = fn=>new Promise((ok,mal)=>{
-      const go = ()=>{ activos++; fn().then(ok,mal).finally(()=>{ activos--; if(espera.length) espera.shift()(); }); };
-      activos < lim ? go() : espera.push(go);
+  const pintarBandeja = async ()=>{
+    const box = document.getElementById("fb-bandeja"); if(!box) return;
+    let d; try{ d = await api("/borradores-factura"); }catch(e){ return; }
+    const bs = d.borradores || [];
+    const prog = lote.total
+      ? `<div class="row"><span class="badge ${lote.activo?'mut':'ok'}">${lote.activo?'⏳ Leyendo':'✔ Lectura terminada'}: ${lote.hechas} de ${lote.total}</span>
+         ${lote.errores.length?`<span class="badge warn" title="${escH(lote.errores.join(' · '))}">${lote.errores.length} no se pudieron leer</span>`:''}</div>` : "";
+    if(!bs.length && !prog){ box.innerHTML = ""; return; }
+    const fmt = n=>Math.round(+n||0).toLocaleString("es-PY");
+    box.innerHTML = `<div class="panel" style="margin-top:14px"><h2><span>📥 Bandeja de revisión (${bs.length} por registrar)</span>
+      <span class="tools">${bs.length?'<button class="act" id="bj-primera">Revisar una por una</button>':''}</span></h2>
+      ${prog}
+      ${bs.length?`<table><thead><tr><th>#</th><th>Archivo</th><th>Tipo</th><th>N° factura</th><th>Fecha</th><th class="num">Total</th><th>Lectura</th><th></th></tr></thead><tbody>
+      ${bs.map((b,i)=>`<tr><td>${i+1}</td><td>${escH(b.archivo||'')}</td><td>${escH(b.tipo||'')}</td>
+        <td>${escH(b.numero||'—')}</td><td>${escH(b.fecha||'—')}</td><td class="num">${fmt(b.total)}</td>
+        <td>${b.aviso?`<span class="badge bad" title="${escH(b.aviso)}">no se leyó</span>`
+             :`<span class="badge ${b.revisar?'warn':'ok'}">${Math.round((b.confianza||0)*100)}%${b.motor==='XML SIFEN'?' · XML':''}</span>`}</td>
+        <td><span class="tools"><button class="gh" data-bj-ver="${b.id}">Revisar</button>
+          <button class="gh" data-bj-des="${b.id}" title="Sacar de la bandeja sin registrar">Descartar</button></span></td></tr>`).join("")}
+      </tbody></table>
+      <p class="muted">Nada se registra hasta que abrís cada factura, la verificás y tocás «Guardar». En amarillo, las que conviene mirar con más cuidado.</p>`:''}</div>`;
+    const prim = document.getElementById("bj-primera");
+    if(prim) prim.onclick = ()=>{ viewFacturas._revisando = true; abrirBorrador(bs[0].id); };
+    box.querySelectorAll("[data-bj-ver]").forEach(b=>b.onclick = ()=>{
+      viewFacturas._revisando = true; abrirBorrador(+b.dataset.bjVer); });
+    box.querySelectorAll("[data-bj-des]").forEach(b=>b.onclick = async ()=>{
+      if(!confirm("¿Descartar esta lectura? No se registra nada; la factura sale de la bandeja.")) return;
+      try{ await api(`/borradores-factura/${b.dataset.bjDes}/descartar`, {method:"POST"}); pintarBandeja(); }
+      catch(e){ showErr(e); }
     });
-    files.forEach(f=>cola.push({nombre:f.name,
-      res: correr(()=>leerFoto(f)).then(r=>({r}), err=>({err}))}));
   };
-  const siguienteOCR = async ()=>{
-    const it = cola.shift(); if(!it) return;
-    const box = document.getElementById("fb-form");
-    box.innerHTML = `<p class="muted">Leyendo ${escH(it.nombre)}…${cola.length?` (quedan ${cola.length} en la cola)`:""}</p>`;
-    const {r, err} = await it.res;
-    if(!document.body.contains(box)) { cola.unshift(it); return; }   // el usuario se fue de la pantalla
-    if(err){
-      showErr(`${it.nombre}: ${err.message||err}`);
-      box.innerHTML = cola.length ? `<p class="muted">No se pudo leer ${escH(it.nombre)}.
-        <button class="gh" id="ff-cola-sig" type="button">Seguir con la próxima (${cola.length})</button></p>` : "";
-      const b = document.getElementById("ff-cola-sig"); if(b) b.onclick = ()=>{ clrErr(); siguienteOCR(); };
-      return;
-    }
-    form(r.tipo || "COMPRA", r);   // el sistema detecta compra o venta por el RUC del emisor
-    if(cola.length){
-      const barra = el(`<div class="row"><span class="badge mut">📚 Quedan ${cola.length} foto(s) en la cola: al guardar se abre la siguiente</span>
-        <button class="gh" id="ff-cola-saltar" type="button">Saltar esta</button>
-        <button class="gh" id="ff-cola-cancelar" type="button">Vaciar la cola</button></div>`);
+  const abrirBorrador = async id=>{
+    clrErr();
+    try{
+      const b = await api(`/borradores-factura/${id}`);
+      const r = b.lectura || {};
+      form(r.tipo || "COMPRA", r);
+      const d = await api("/borradores-factura");
+      const resto = (d.borradores||[]).filter(x=>x.id!==id);
+      const box = document.getElementById("fb-form");
+      const barra = el(`<div class="row"><span class="badge mut">📥 Bandeja: ${escH(b.archivo||'')} · quedan ${resto.length} más</span>
+        ${resto.length?'<button class="gh" id="bj-saltar" type="button">Saltar (revisar después)</button>':''}
+        <button class="gh" id="bj-descartar" type="button">Descartar esta</button>
+        <button class="gh" id="bj-salir" type="button">Salir de la revisión</button></div>`);
       box.firstElementChild.prepend(barra);
-      document.getElementById("ff-cola-saltar").onclick = ()=>siguienteOCR();
-      document.getElementById("ff-cola-cancelar").onclick = ()=>{ cola.length = 0; barra.remove(); };
-    }
+      box.scrollIntoView({block:"start"});
+      const sig = document.getElementById("bj-saltar");
+      if(sig) sig.onclick = ()=>abrirBorrador(resto[0].id);
+      document.getElementById("bj-descartar").onclick = async ()=>{
+        if(!confirm("¿Descartar esta lectura sin registrarla?")) return;
+        try{ await api(`/borradores-factura/${id}/descartar`, {method:"POST"}); }catch(e){ showErr(e); return; }
+        if(resto.length) abrirBorrador(resto[0].id); else { box.innerHTML = ""; pintarBandeja(); }
+      };
+      document.getElementById("bj-salir").onclick = ()=>{
+        viewFacturas._revisando = false; box.innerHTML = ""; pintarBandeja(); };
+    }catch(e){ showErr(e); }
   };
   document.getElementById("fb-file").onchange = async (e)=>{
     const todas = [...e.target.files]; e.target.value = "";
     const files = todas.slice(0, 50);
     if(!files.length) return;
     clrErr();
-    if(todas.length > 50) showErr("Se toman las primeras 50 fotos.");
-    cola.length = 0;                 // una carga nueva reemplaza a la cola anterior
-    encolar(files);
-    siguienteOCR();
+    if(todas.length > 50) showErr("Se toman las primeras 50 facturas por vez.");
+    if(lote.activo){ showErr("Todavía se está leyendo la carga anterior: esperá a que termine."); return; }
+    Object.assign(lote, {total: files.length, hechas: 0, errores: [], activo: true});
+    document.getElementById("fb-form").innerHTML = "";
+    pintarBandeja();
+    const pend = [...files];
+    const trabajador = async ()=>{
+      while(pend.length){
+        const f = pend.shift();
+        try{ await leerABandeja(f); }
+        catch(err){ lote.errores.push(`${f.name}: ${err.message||err}`); }
+        lote.hechas++;
+        pintarBandeja();
+      }
+    };
+    await Promise.all([trabajador(), trabajador()]);       // de a 2 a la vez
+    lote.activo = false;
+    pintarBandeja();
   };
-  if(cola.length) siguienteOCR();    // volvimos de guardar: abrir la próxima foto de la cola
+  pintarBandeja().then(async ()=>{
+    // volvimos de guardar en modo revisión: abrir la próxima de la bandeja
+    if(!viewFacturas._revisando) return;
+    const d = await api("/borradores-factura").catch(()=>null);
+    const prox = d && (d.borradores||[])[0];
+    if(prox) abrirBorrador(prox.id); else viewFacturas._revisando = false;
+  });
 
   function formNota(facturas, terceros){
     const box = document.getElementById("fb-form");

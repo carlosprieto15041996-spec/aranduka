@@ -2152,6 +2152,7 @@ class FacturaIn(BaseModel):
     retener_inr: bool = False              # INR del servicio del exterior (sin banco/procesadora)
     centro_costo: Optional[str] = None     # centro de la línea de ingreso/gasto
     cdc: Optional[str] = None              # CDC si es un comprobante electrónico SIFEN
+    borrador_id: Optional[int] = None      # viene de la bandeja de revisión
 
 
 FACTURAS_DIR = WEB_DIR.parent / "data" / "facturas"
@@ -2199,6 +2200,9 @@ def crear_factura(f: FacturaIn):
             emitir_de=f.emitir_de, origen=f.origen, imagen=f.imagen,
             subtipo=f.subtipo, autoliquidar_iva=f.autoliquidar_iva,
             centro_costo=f.centro_costo, retener_inr=f.retener_inr, cdc=f.cdc)
+        if f.borrador_id:
+            from contabilidad import borradores
+            borradores.marcar_registrada(con, f.borrador_id, fid, USUARIO_ACTUAL.get() or "sistema")
         return facturas_mod.obtener(con, fid)
     except ErrorFactura as e:
         raise HTTPException(400, str(e))
@@ -2407,8 +2411,9 @@ _OCR_POR_5MIN = int(os.environ.get("ARANDUKA_OCR_LIMITE", "60"))
 
 
 @app.post("/facturas/ocr", dependencies=[Perm("cartera.documento"), LimiteIP("ocr", _OCR_POR_5MIN, 300)])
-async def factura_ocr(archivo: UploadFile = File(...)):
-    """Sube la foto de una factura y devuelve un borrador con los datos leídos."""
+async def factura_ocr(archivo: UploadFile = File(...), bandeja: bool = False):
+    """Sube la foto de una factura y devuelve un borrador con los datos leídos.
+    Con `bandeja=1` la lectura además queda en la bandeja de revisión."""
     from contabilidad import adjuntos as adjuntos_mod
     import tempfile
     crudo = await archivo.read(adjuntos_mod.MAX_BYTES + 1)
@@ -2458,7 +2463,8 @@ async def factura_ocr(archivo: UploadFile = File(...)):
         except Exception:
             pass
 
-        return _completar_borrador(con, campos, motor, aviso, nombre_adjunto)
+        r = _completar_borrador(con, campos, motor, aviso, nombre_adjunto)
+        return _a_bandeja(con, archivo.filename, r) if bandeja else r
     finally:
         con.close()
         try:
@@ -2468,7 +2474,7 @@ async def factura_ocr(archivo: UploadFile = File(...)):
 
 
 @app.post("/facturas/xml", dependencies=[Perm("cartera.documento"), LimiteIP("ocr", _OCR_POR_5MIN, 300)])
-async def factura_xml(request: Request, archivo: UploadFile = File(...)):
+async def factura_xml(request: Request, archivo: UploadFile = File(...), bandeja: bool = False):
     """Carga una factura electrónica recibida a partir de su XML SIFEN: lee CDC,
     emisor, timbrado, ítems y totales, controla que sea para esta empresa y que
     no esté ya cargada, y guarda el XML en "Facturas electrónicas recibidas"
@@ -2488,7 +2494,51 @@ async def factura_xml(request: Request, archivo: UploadFile = File(...)):
             nombre_adjunto = adjuntos_mod.guardar(con, crudo, ".xml")
         except (ErrorFE, adjuntos_mod.ErrorAdjunto) as e:
             raise HTTPException(400, str(e))
-        return _completar_borrador(con, campos, "XML SIFEN", None, nombre_adjunto)
+        r = _completar_borrador(con, campos, "XML SIFEN", None, nombre_adjunto)
+        return _a_bandeja(con, archivo.filename, r) if bandeja else r
+    finally:
+        con.close()
+
+
+# ---------- bandeja de revisión (lectura en lote: leer muchas, registrar de a una) ----------
+def _a_bandeja(con, archivo, lectura: dict) -> dict:
+    from contabilidad import borradores
+    bid = borradores.guardar(con, archivo, lectura, USUARIO_ACTUAL.get() or "sistema")
+    return {**lectura, "borrador_id": bid}
+
+
+@app.get("/borradores-factura", dependencies=[Perm("lectura")])
+def listar_borradores(estado: Optional[str] = "PENDIENTE"):
+    from contabilidad import borradores
+    con = db()
+    try:
+        return {"borradores": borradores.listar(con, estado or None),
+                "resumen": borradores.resumen(con)}
+    finally:
+        con.close()
+
+
+@app.get("/borradores-factura/{borrador_id}", dependencies=[Perm("lectura")])
+def obtener_borrador(borrador_id: int):
+    from contabilidad import borradores
+    con = db()
+    try:
+        return borradores.obtener(con, borrador_id)
+    except borradores.ErrorBorrador as e:
+        raise HTTPException(404, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/borradores-factura/{borrador_id}/descartar", dependencies=[Perm("cartera.documento")])
+def descartar_borrador(borrador_id: int):
+    from contabilidad import borradores
+    con = db()
+    try:
+        borradores.descartar(con, borrador_id, USUARIO_ACTUAL.get() or "sistema")
+        return {"ok": True}
+    except borradores.ErrorBorrador as e:
+        raise HTTPException(400, str(e))
     finally:
         con.close()
 
