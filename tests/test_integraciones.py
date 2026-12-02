@@ -72,7 +72,9 @@ def test_qr_y_kude(con):
     assert "cHashQR=" in k["qr"] and "IdCSC=0001" in k["qr"]
     assert k["csc_configurado"] is True and k["qr_firmado"] is False
     html_ = fe.kude_html(con, de_id)
-    assert "<svg" in html_ and k["cdc"] in html_ and "Heladera" in html_
+    # el KuDE imprime el CDC en grupos de 4 dígitos (Guía técnica SIFEN, 2.3)
+    cdc_grupos = " ".join(k["cdc"][i:i + 4] for i in range(0, 44, 4))
+    assert "<svg" in html_ and cdc_grupos in html_ and "Heladera" in html_
 
 
 def test_eventos_xml():

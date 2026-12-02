@@ -111,7 +111,7 @@ def validar_para_sifen(emisor: dict, tipo_de: str, cdc_asociado: str | None = No
     faltan = faltantes_sifen(emisor)
     if faltan:
         raise ErrorFE("Para enviar a la SET faltan datos del emisor: " + "; ".join(faltan))
-    if tipo_de in ("04", "07"):
+    if tipo_de == "07":
         raise ErrorFE(f"{TIPOS_DE[tipo_de]}: todavía no se puede enviar a SIFEN desde Aranduka")
     if tipo_de in ("05", "06") and not cdc_asociado:
         raise ErrorFE("La nota de crédito/débito tiene que referirse a una factura electrónica "
@@ -284,6 +284,36 @@ def _totales(importes: list[dict]) -> tuple[str, float, float]:
     return xml, tot_ope, tot_iva
 
 
+TIPOS_ID_VENDEDOR = {"1": "Cédula paraguaya", "2": "Pasaporte", "3": "Cédula extranjera",
+                     "4": "Carnet de residencia"}
+NATURALEZA_VENDEDOR = {"1": "No contribuyente", "2": "Extranjero"}
+
+
+def _autofactura(emisor: dict, v: dict) -> str:
+    """gCamAE: datos del vendedor no obligado y del lugar de la transacción
+    (Manual Técnico v150). Dirección/departamento/ciudad del vendedor: los que
+    se carguen; si faltan, los del emisor (lugar de la operación)."""
+    nat = str(v.get("naturaleza") or "1")
+    tid = str(v.get("tipo_id") or "1")
+    dep = str(v.get("departamento") or emisor.get("fe_departamento", ""))
+    ciu = str(v.get("ciudad") or emisor.get("fe_ciudad", ""))
+    ciu_d = v.get("ciudad_desc") or emisor.get("fe_ciudad_desc", "")
+    dir_v = v.get("direccion") or emisor.get("fe_direccion", "")
+    return _grupo(
+        "gCamAE",
+        _tag("iNatVen", nat), _tag("dDesNatVen", NATURALEZA_VENDEDOR.get(nat, "No contribuyente")),
+        _tag("iTipIDVen", tid), _tag("dDTipIDVen", TIPOS_ID_VENDEDOR.get(tid, "Cédula paraguaya")),
+        _tag("dNumIDVen", "".join(ch for ch in str(v["ci"]) if ch.isalnum())),
+        _tag("dNomVen", v["nombre"]),
+        _tag("dDirVen", dir_v), _tag("dNumCasVen", v.get("num_casa") or "0"),
+        _tag("cDepVen", dep), _tag("dDesDepVen", DEPARTAMENTOS.get(dep, "")),
+        _tag("cCiuVen", ciu), _tag("dDesCiuVen", ciu_d),
+        _tag("dDirProv", dir_v),
+        _tag("cDepProv", dep), _tag("dDesDepProv", DEPARTAMENTOS.get(dep, "")),
+        _tag("cCiuProv", ciu), _tag("dDesCiuProv", ciu_d),
+    )
+
+
 def _condicion(de: dict, total: float) -> str:
     if de.get("plazo_dias"):
         return _grupo("gCamCond", _tag("iCondOpe", 2), _tag("dDCondOpe", "Crédito"),
@@ -306,9 +336,11 @@ def _xml(emisor, de: dict, items: list[dict]) -> str:
     tipo_emi = str(emisor["fe_tipo_emision"])
 
     especificos = ""
-    if tipo in (1, 4):
+    if tipo == 1:
         especificos = _grupo("gCamFE", _tag("iIndPres", presencia),
                              _tag("dDesIndPres", PRESENCIAS.get(presencia, "Otro")))
+    elif tipo == 4:
+        especificos = _autofactura(emisor, de.get("vendedor") or {})
     elif tipo in (5, 6):
         cod, desc = MOTIVOS_NCDE.get((de.get("motivo") or "AJUSTE").upper(),
                                      MOTIVOS_NCDE["AJUSTE"])
@@ -363,9 +395,19 @@ def emitir(con: sqlite3.Connection, *, items: list[dict], tipo_de: str = "01",
           nombre_receptor: str | None = None, cartera_documento_id: int | None = None,
           codigo_seguridad: str | None = None, plazo_dias: int | None = None,
           cdc_asociado: str | None = None, motivo: str | None = None,
+          vendedor: dict | None = None,
           usuario: str = "sistema", commit: bool = True) -> int:
     """Genera el DE. `plazo_dias` > 0 = venta a crédito; `cdc_asociado` y `motivo`
-    son para las notas de crédito/débito (CDC de la factura que corrigen)."""
+    son para las notas de crédito/débito (CDC de la factura que corrigen).
+
+    Autofactura (`tipo_de="04"`): la emite el COMPRADOR cuando le compra a una
+    persona física no obligada a dar comprobante. `vendedor` = {nombre, ci,
+    direccion, tipo_id ('1' CI paraguaya, '2' pasaporte, '3' cédula extranjera,
+    '4' carnet de residencia), naturaleza ('1' no contribuyente, '2' extranjero)}.
+    El receptor del DE es el propio emisor."""
+    if tipo_de == "04":
+        if not (vendedor and vendedor.get("nombre") and vendedor.get("ci")):
+            raise ErrorFE("La autofactura necesita el nombre y la cédula del vendedor")
     if tipo_de not in TIPOS_DE:
         raise ErrorFE(f"Tipo de documento electrónico inválido: {tipo_de}")
     if not items:
@@ -402,7 +444,12 @@ def emitir(con: sqlite3.Connection, *, items: list[dict], tipo_de: str = "01",
               "timbrado": emisor["fe_timbrado"], "fecha_emision": fecha_emision,
               "ruc_receptor": ruc_receptor, "nombre_receptor": nombre_receptor,
               "cdc": cdc, "codigo_seguridad": codigo_seguridad, "fecha_hora": fecha_hora,
-              "plazo_dias": plazo_dias, "cdc_asociado": cdc_asociado, "motivo": motivo}
+              "plazo_dias": plazo_dias, "cdc_asociado": cdc_asociado, "motivo": motivo,
+              "vendedor": vendedor}
+        if tipo_de == "04":
+            # en la autofactura el receptor es el propio comprador (el emisor)
+            de["ruc_receptor"] = f"{emisor['fe_ruc']}-{emisor['fe_dv']}"
+            de["nombre_receptor"] = emisor["fe_razon_social"]
         xml = _xml(emisor, de, items)
         try:
             cur = con.execute(
@@ -410,7 +457,8 @@ def emitir(con: sqlite3.Connection, *, items: list[dict], tipo_de: str = "01",
                 "punto, numero, timbrado, fecha_emision, ruc_receptor, nombre_receptor, total, "
                 "codigo_seguridad, cdc, xml) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (tipo_de, cartera_documento_id, est, punto, numero, emisor["fe_timbrado"],
-                 fecha_emision, ruc_receptor, nombre_receptor, total, codigo_seguridad, cdc, xml),
+                 fecha_emision, de["ruc_receptor"], de["nombre_receptor"], total,
+                 codigo_seguridad, cdc, xml),
             )
             break
         except sqlite3.IntegrityError as ex:
@@ -490,6 +538,9 @@ SIFEN_WS_CONSULTA = {
     "test": "https://sifen-test.set.gov.py/de/ws/consultas/consulta.wsdl",
     "produccion": "https://sifen.set.gov.py/de/ws/consultas/consulta.wsdl",
 }
+# Plazo para cancelar una factura electrónica aprobada; después, nota de crédito
+# (Guía técnica SIFEN 2026, sección 3.2)
+PLAZO_CANCELACION_FE_HORAS = 48
 # Respuestas de la consulta de DE por CDC (siConsDE)
 CONS_ENCONTRADO = "0422"
 CONS_NO_EXISTE = "0420"
@@ -756,6 +807,10 @@ def _guardar_resultado(con, de_id, estado, resp, usuario, accion="transmitir"):
     import json
     con.execute("UPDATE documento_electronico SET estado = ?, respuesta = ? WHERE id = ?",
                 (estado, json.dumps(resp, ensure_ascii=False), de_id))
+    if estado == "APROBADO":
+        con.execute("UPDATE documento_electronico SET aprobado_en = ? WHERE id = ? "
+                    "AND aprobado_en IS NULL",
+                    (datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), de_id))
     auditar(con, accion, "documento_electronico", de_id, estado, usuario)
 
 
@@ -906,6 +961,12 @@ def cancelar(con: sqlite3.Connection, de_id: int, motivo: str,
         raise ErrorFE(f"DE {de_id} no existe")
     if de["estado"] != "APROBADO":
         raise ErrorFE("Solo se cancela un DE aprobado")
+    if de["tipo_de"] == "01" and de["aprobado_en"]:
+        horas = (datetime.now() - datetime.fromisoformat(de["aprobado_en"])).total_seconds() / 3600
+        if horas > PLAZO_CANCELACION_FE_HORAS:
+            raise ErrorFE(
+                f"Pasaron más de {PLAZO_CANCELACION_FE_HORAS} horas desde que la SET aprobó la "
+                "factura: ya no se cancela, corresponde emitir una nota de crédito")
     resp = (transmisor or transmisor_por_defecto(con)).enviar_evento(
         evento_cancelacion(de["cdc"], motivo))
     if resp.get("estado") != "APROBADO":
@@ -953,8 +1014,35 @@ def inutilizar(con: sqlite3.Connection, tipo_de: str, desde: int, hasta: int, mo
         auditar(con, "inutilizar", "documento_electronico", None,
                 f"{tipo_de} {est}-{punto} {desde}-{hasta}: {motivo}", usuario)
     con.commit()
-    return {"tipo_de": tipo_de, "desde": desde, "hasta": hasta,
-            "inutilizados": [f["id"] for f in en_rango], "respuesta": resp}
+    out = {"tipo_de": tipo_de, "desde": desde, "hasta": hasta,
+           "inutilizados": [f["id"] for f in en_rango], "respuesta": resp}
+    aviso = aviso_plazo_inutilizacion(
+        [con.execute("SELECT fecha_emision FROM documento_electronico WHERE id = ?",
+                     (f["id"],)).fetchone()["fecha_emision"] for f in en_rango])
+    if aviso:
+        out["aviso"] = aviso
+    return out
+
+
+# Guía técnica SIFEN (dic. 2026), 3.2: la inutilización de un salto de numeración
+# se informa dentro de los primeros 15 días del mes siguiente.
+DIA_LIMITE_INUTILIZACION = 15
+
+
+def aviso_plazo_inutilizacion(fechas: list[str], hoy: date | None = None) -> str | None:
+    """Aviso si se inutiliza fuera de plazo: hasta el día 15 del mes siguiente al
+    del salto de numeración (se toma la fecha más vieja del rango)."""
+    hoy = hoy or date.today()
+    fechas = [f for f in fechas if f]
+    if not fechas:
+        return None
+    a, m = int(min(fechas)[:4]), int(min(fechas)[5:7])
+    a, m = (a + 1, 1) if m == 12 else (a, m + 1)
+    limite = date(a, m, DIA_LIMITE_INUTILIZACION)
+    if hoy > limite:
+        return (f"Fuera de plazo: la inutilización de ese salto se debía informar hasta el "
+                f"{limite.isoformat()} (día {DIA_LIMITE_INUTILIZACION} del mes siguiente).")
+    return None
 
 
 # --------------------------------------------------------------- QR (Manual Técnico SIFEN)
@@ -1093,6 +1181,15 @@ def kude_html(con: sqlite3.Connection, de_id: int) -> str:
               if not ok]
     aviso = (f"<p class='warn'>QR provisional: falta {' y '.join(faltan)}.</p>"
              if faltan else "")
+
+    def tot(nombre):
+        m = re.search(rf"<{nombre}>([^<]*)</{nombre}>", de["xml"])
+        return float(m.group(1)) if m else 0.0
+    liquidacion = (
+        f"Subtotal exento: {tot('dSubExe'):,.0f} · Gravado 5%: {tot('dSub5'):,.0f} · "
+        f"Gravado 10%: {tot('dSub10'):,.0f}<br>Liquidación del IVA: 5% {tot('dIVA5'):,.0f} · "
+        f"10% {tot('dIVA10'):,.0f} · <b>Total IVA {tot('dTotIVA'):,.0f}</b>")
+    cdc_grupos = " ".join(k["cdc"][i:i + 4] for i in range(0, len(k["cdc"]), 4))
     return f"""<!doctype html><html lang="es"><meta charset="utf-8">
 <title>KuDE {k['numero']}</title>
 <style>
@@ -1106,7 +1203,7 @@ def kude_html(con: sqlite3.Connection, de_id: int) -> str:
 </style>
 <div class="grid">
   <div>
-    <h1>KuDE — {k['tipo']}</h1>
+    <h1>KuDE de {k['tipo'][:1].upper() + k['tipo'][1:]}</h1>
     <p class="muted">Representación gráfica del Documento Electrónico</p>
     <div class="box"><b>{k['emisor']['razon_social']}</b><br>RUC {k['emisor']['ruc']}<br>
       Timbrado {k['timbrado']} · {k['numero']}<br>Fecha de emisión: {k['fecha_emision']}</div>
@@ -1117,9 +1214,12 @@ def kude_html(con: sqlite3.Connection, de_id: int) -> str:
 </div>
 <table><thead><tr><th>Descripción</th><th class="n">Cant.</th><th class="n">P. unit.</th><th class="n">Total</th></tr></thead>
 <tbody>{filas}</tbody></table>
+<div class="box">{liquidacion}</div>
 <div class="box"><b>Total del documento: {k['total']:,.0f} Gs</b><br>
   Estado SIFEN: {k['estado']} · Ambiente: {k['ambiente']}</div>
-<div class="box muted" style="font-size:11px;word-break:break-all">CDC: {k['cdc']}</div>
+<div class="box" style="font-size:12px;letter-spacing:.5px">CDC: <b>{cdc_grupos}</b><br>
+  <span class="muted">Consultá la validez de este documento con el CDC o el QR en ekuatia.set.gov.py.
+  El documento legal es el XML aprobado por la SET; este KuDE es su representación gráfica.</span></div>
 {aviso}
 </html>"""
 

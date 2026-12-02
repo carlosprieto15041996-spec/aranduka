@@ -476,6 +476,10 @@ _MIGRACIONES = [
     # cuenta de resultado habitual del tercero (imputación automática de facturas)
     ("tercero", "cuenta_resultado", "TEXT"),
     ("cuenta", "codigo_py", "TEXT"),
+    # cuándo aprobó la SET el DE (la cancelación de una factura vence a las 48 h)
+    ("documento_electronico", "aprobado_en", "TEXT"),
+    # CDC de la factura electrónica recibida (evita cargarla dos veces)
+    ("factura", "cdc", "TEXT"),
     # segundo factor de autenticación (TOTP), solo en la base de control
     ("usuario", "totp_secret", "TEXT"),
     ("usuario", "totp_activo", "INTEGER NOT NULL DEFAULT 0"),

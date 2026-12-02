@@ -2151,6 +2151,7 @@ class FacturaIn(BaseModel):
     autoliquidar_iva: bool = False         # autofactura de servicio del exterior (opt-in)
     retener_inr: bool = False              # INR del servicio del exterior (sin banco/procesadora)
     centro_costo: Optional[str] = None     # centro de la línea de ingreso/gasto
+    cdc: Optional[str] = None              # CDC si es un comprobante electrónico SIFEN
 
 
 FACTURAS_DIR = WEB_DIR.parent / "data" / "facturas"
@@ -2197,7 +2198,7 @@ def crear_factura(f: FacturaIn):
             pagar_inmediato=f.pagar_inmediato, cuenta_tesoreria=f.cuenta_tesoreria,
             emitir_de=f.emitir_de, origen=f.origen, imagen=f.imagen,
             subtipo=f.subtipo, autoliquidar_iva=f.autoliquidar_iva,
-            centro_costo=f.centro_costo, retener_inr=f.retener_inr)
+            centro_costo=f.centro_costo, retener_inr=f.retener_inr, cdc=f.cdc)
         return facturas_mod.obtener(con, fid)
     except ErrorFactura as e:
         raise HTTPException(400, str(e))
@@ -2353,6 +2354,53 @@ def eliminar_factura(factura_id: int):
         con.close()
 
 
+def _completar_borrador(con, campos: dict, motor, aviso, nombre_adjunto) -> dict:
+    """Lo que sigue a leer una factura (foto u XML): compra o venta, tercero,
+    nombre sugerido y cuenta sugerida. Devuelve la respuesta para el formulario."""
+    # ¿es compra o venta? -> comparar el RUC del emisor con el nuestro
+    nuestro = (config.get(con, "fe_ruc", "") or "").lstrip("0")
+    emi = (campos.get("ruc_emisor") or "").split("-")[0].lstrip("0")
+    campos["tipo"] = "VENTA" if (emi and emi == nuestro) else "COMPRA"
+    # el "otro" es el tercero de la factura
+    ruc_tercero = campos.get("ruc_receptor") if campos["tipo"] == "VENTA" else campos.get("ruc_emisor")
+    campos["ruc"] = ruc_tercero
+    tercero = None
+    rol = "CLIENTE" if campos["tipo"] == "VENTA" else "PROVEEDOR"
+    if ruc_tercero:
+        row = con.execute(
+            "SELECT id, nombre FROM tercero WHERE tipo = ? AND (nif = ? OR nif = ?)",
+            (rol, ruc_tercero, ruc_tercero.split("-")[0])).fetchone()
+        if row:
+            tercero = {"id": row["id"], "nombre": row["nombre"]}
+        elif not campos.get("nombre_receptor" if campos["tipo"] == "VENTA" else "nombre_emisor"):
+            # buscar la razón social en el padrón RUC (base de control)
+            try:
+                from contabilidad import padron as padron_mod
+                ctrl = db_control()
+                try:
+                    info = padron_mod.consultar(ctrl, ruc_tercero.split("-")[0])
+                finally:
+                    ctrl.close()
+                if info.get("nombre"):
+                    campos["nombre_tercero_sugerido"] = info["nombre"]
+            except Exception:
+                pass
+    # si el OCR ya trajo el nombre del tercero, ofrecerlo como sugerencia
+    nom_ocr = campos.get("nombre_receptor" if campos["tipo"] == "VENTA" else "nombre_emisor")
+    if nom_ocr and "nombre_tercero_sugerido" not in campos:
+        campos["nombre_tercero_sugerido"] = nom_ocr
+    texto_ocr = " ".join(str(campos.get(k) or "") for k in ("nombre_emisor", "nombre_receptor",
+                         "nombre_tercero_sugerido", "detalle", "concepto"))
+    cuenta_sugerida, cuenta_motivo = facturas_mod.sugerir_cuenta_detalle(
+        con, campos["tipo"], tercero["id"] if tercero else None,
+        campos.get("items"), texto_ocr, campos.get("rubro"),
+        cuenta_ia=campos.get("cuenta_sugerida"))
+    return {"imagen": nombre_adjunto, "campos": campos, "motor": motor,
+            "tipo": campos["tipo"], "rol": rol, "ruc_tercero": ruc_tercero,
+            "tercero": tercero, "aviso": aviso, "cuenta_sugerida": cuenta_sugerida,
+            "cuenta_motivo": cuenta_motivo}
+
+
 # Fotos por IP cada 5 minutos. Un estudio entero suele salir por UNA sola IP, así
 # que el tope es por oficina, no por persona: configurable para cargas grandes.
 _OCR_POR_5MIN = int(os.environ.get("ARANDUKA_OCR_LIMITE", "60"))
@@ -2410,54 +2458,39 @@ async def factura_ocr(archivo: UploadFile = File(...)):
         except Exception:
             pass
 
-        # ¿es compra o venta? -> comparar el RUC del emisor con el nuestro
-        nuestro = (config.get(con, "fe_ruc", "") or "").lstrip("0")
-        emi = (campos.get("ruc_emisor") or "").split("-")[0].lstrip("0")
-        campos["tipo"] = "VENTA" if (emi and emi == nuestro) else "COMPRA"
-        # el "otro" es el tercero de la factura
-        ruc_tercero = campos.get("ruc_receptor") if campos["tipo"] == "VENTA" else campos.get("ruc_emisor")
-        campos["ruc"] = ruc_tercero
-        tercero = None
-        rol = "CLIENTE" if campos["tipo"] == "VENTA" else "PROVEEDOR"
-        if ruc_tercero:
-            row = con.execute(
-                "SELECT id, nombre FROM tercero WHERE tipo = ? AND (nif = ? OR nif = ?)",
-                (rol, ruc_tercero, ruc_tercero.split("-")[0])).fetchone()
-            if row:
-                tercero = {"id": row["id"], "nombre": row["nombre"]}
-            elif not campos.get("nombre_receptor" if campos["tipo"] == "VENTA" else "nombre_emisor"):
-                # buscar la razón social en el padrón RUC (base de control)
-                try:
-                    from contabilidad import padron as padron_mod
-                    ctrl = db_control()
-                    try:
-                        info = padron_mod.consultar(ctrl, ruc_tercero.split("-")[0])
-                    finally:
-                        ctrl.close()
-                    if info.get("nombre"):
-                        campos["nombre_tercero_sugerido"] = info["nombre"]
-                except Exception:
-                    pass
-        # si el OCR ya trajo el nombre del tercero, ofrecerlo como sugerencia
-        nom_ocr = campos.get("nombre_receptor" if campos["tipo"] == "VENTA" else "nombre_emisor")
-        if nom_ocr and "nombre_tercero_sugerido" not in campos:
-            campos["nombre_tercero_sugerido"] = nom_ocr
-        texto_ocr = " ".join(str(campos.get(k) or "") for k in ("nombre_emisor", "nombre_receptor",
-                             "nombre_tercero_sugerido", "detalle", "concepto"))
-        cuenta_sugerida, cuenta_motivo = facturas_mod.sugerir_cuenta_detalle(
-            con, campos["tipo"], tercero["id"] if tercero else None,
-            campos.get("items"), texto_ocr, campos.get("rubro"),
-            cuenta_ia=campos.get("cuenta_sugerida"))
-        return {"imagen": nombre_adjunto, "campos": campos, "motor": motor,
-                "tipo": campos["tipo"], "rol": rol, "ruc_tercero": ruc_tercero,
-                "tercero": tercero, "aviso": aviso, "cuenta_sugerida": cuenta_sugerida,
-                "cuenta_motivo": cuenta_motivo}
+        return _completar_borrador(con, campos, motor, aviso, nombre_adjunto)
     finally:
         con.close()
         try:
             destino.unlink()
         except OSError:
             pass
+
+
+@app.post("/facturas/xml", dependencies=[Perm("cartera.documento"), LimiteIP("ocr", _OCR_POR_5MIN, 300)])
+async def factura_xml(request: Request, archivo: UploadFile = File(...)):
+    """Carga una factura electrónica recibida a partir de su XML SIFEN: lee CDC,
+    emisor, timbrado, ítems y totales, controla que sea para esta empresa y que
+    no esté ya cargada, y guarda el XML en "Facturas electrónicas recibidas"
+    (documento legal, 5 años)."""
+    from contabilidad import adjuntos as adjuntos_mod, de_recibidos
+    crudo = await archivo.read(2_000_001)
+    if len(crudo) > 2_000_000:
+        raise HTTPException(413, "El XML es demasiado grande")
+    try:
+        texto = crudo.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise HTTPException(400, "El XML no está en UTF-8")
+    con = db()
+    try:
+        try:
+            campos = de_recibidos.borrador_compra(con, texto, _quien(request))
+            nombre_adjunto = adjuntos_mod.guardar(con, crudo, ".xml")
+        except (ErrorFE, adjuntos_mod.ErrorAdjunto) as e:
+            raise HTTPException(400, str(e))
+        return _completar_borrador(con, campos, "XML SIFEN", None, nombre_adjunto)
+    finally:
+        con.close()
 
 
 @app.get("/facturas-imagen/{nombre}", dependencies=[Perm("lectura")])
@@ -2705,6 +2738,7 @@ class EmitirDEIn(BaseModel):
     nombre_receptor: Optional[str] = None
     fecha_emision: Optional[str] = None
     transmitir: bool = False
+    vendedor: Optional[dict] = None        # autofactura (04): nombre, ci, direccion, tipo_id…
 
 
 @app.get("/facturacion-electronica", dependencies=[Perm("lectura")])
@@ -2727,7 +2761,7 @@ def emitir_de(data: EmitirDEIn):
         elif items:
             de_id = fe.emitir(con, items=items, tipo_de=data.tipo_de,
                               ruc_receptor=data.ruc_receptor, nombre_receptor=data.nombre_receptor,
-                              fecha_emision=data.fecha_emision)
+                              fecha_emision=data.fecha_emision, vendedor=data.vendedor)
         else:
             raise HTTPException(400, "Indique cartera_documento_id o items")
         if data.transmitir:
@@ -2851,6 +2885,146 @@ def inutilizar_de(tipo_de: str, desde: int, hasta: int, motivo: str):
     try:
         return fe.inutilizar(con, tipo_de, desde, hasta, motivo)
     except ErrorFE as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+# ---------- documentos electrónicos RECIBIDOS (XML de proveedores) ----------
+class DERecibidoIn(BaseModel):
+    xml: str
+
+
+class DERecibidoCompraIn(BaseModel):
+    cuenta: Optional[str] = None
+
+
+class DEEventoIn(BaseModel):
+    tipo: str
+    motivo: str = ""
+    fecha_recepcion: Optional[str] = None
+    total: bool = True
+
+
+def _quien(request: Request) -> str:
+    u = getattr(request.state, "usuario", None)
+    return (u or {}).get("usuario") or "sistema"
+
+
+@app.get("/de-recibidos", dependencies=[Perm("lectura")])
+def listar_de_recibidos():
+    from contabilidad import de_recibidos
+    con = db()
+    try:
+        return de_recibidos.listar(con)
+    finally:
+        con.close()
+
+
+@app.post("/de-recibidos", status_code=201, dependencies=[Perm("cartera.documento")])
+def importar_de_recibido(data: DERecibidoIn, request: Request):
+    from contabilidad import de_recibidos
+    if len(data.xml) > 2_000_000:
+        raise HTTPException(413, "El XML es demasiado grande")
+    con = db()
+    try:
+        return de_recibidos.importar_xml(con, data.xml, _quien(request))
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.get("/de-recibidos/{rid}/xml", response_class=PlainTextResponse, dependencies=[Perm("lectura")])
+def xml_de_recibido(rid: int):
+    con = db()
+    try:
+        r = con.execute("SELECT xml FROM de_recibido WHERE id = ?", (rid,)).fetchone()
+        if r is None:
+            raise HTTPException(404, "No existe")
+        return PlainTextResponse(r["xml"], media_type="application/xml")
+    finally:
+        con.close()
+
+
+@app.post("/de-recibidos/{rid}/compra", status_code=201, dependencies=[Perm("cartera.documento")])
+def compra_de_recibido(rid: int, data: DERecibidoCompraIn, request: Request):
+    from contabilidad import de_recibidos
+    from contabilidad.facturas import ErrorFactura
+    con = db()
+    try:
+        return de_recibidos.registrar_compra(con, rid, cuenta=data.cuenta, usuario=_quien(request))
+    except (ErrorFE, ErrorFactura) as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/de-recibidos/{rid}/verificar", dependencies=[Perm("cartera.documento")])
+def verificar_de_recibido(rid: int, request: Request):
+    from contabilidad import de_recibidos
+    con = db()
+    try:
+        return de_recibidos.verificar(con, rid, usuario=_quien(request))
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/de-recibidos/{rid}/evento", dependencies=[Perm("de.transmitir")])
+def evento_de_recibido(rid: int, data: DEEventoIn, request: Request):
+    from contabilidad import de_recibidos
+    con = db()
+    try:
+        return de_recibidos.enviar_evento(con, rid, data.tipo, motivo=data.motivo,
+                                          fecha_recepcion=data.fecha_recepcion, total=data.total,
+                                          usuario=_quien(request))
+    except ErrorFE as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+class MarangatuConsultaIn(BaseModel):
+    csv: str
+
+
+class MarangatuComprasIn(BaseModel):
+    csv: str
+    claves: list[str]
+    cuenta: Optional[str] = None
+
+
+def _csv_consulta(texto: str) -> str:
+    if len(texto) > 5_000_000:
+        raise HTTPException(413, "El archivo es demasiado grande: bajalo por mes")
+    return texto
+
+
+@app.post("/marangatu-consulta/conciliar", dependencies=[Perm("lectura")])
+def marangatu_consulta_conciliar(data: MarangatuConsultaIn):
+    """Cruza el CSV "Consulta de Comprobantes Electrónicos" de Marangatú con lo
+    registrado. No escribe nada."""
+    from contabilidad import marangatu_consulta as mc
+    con = db()
+    try:
+        return mc.conciliar(con, _csv_consulta(data.csv))
+    except mc.ErrorConsulta as e:
+        raise HTTPException(400, str(e))
+    finally:
+        con.close()
+
+
+@app.post("/marangatu-consulta/compras", status_code=201, dependencies=[Perm("cartera.documento")])
+def marangatu_consulta_compras(data: MarangatuComprasIn, request: Request):
+    from contabilidad import marangatu_consulta as mc
+    from contabilidad.facturas import ErrorFactura
+    con = db()
+    try:
+        return mc.registrar_compras(con, _csv_consulta(data.csv), data.claves[:500],
+                                    cuenta=data.cuenta, usuario=_quien(request))
+    except (mc.ErrorConsulta, ErrorFactura) as e:
         raise HTTPException(400, str(e))
     finally:
         con.close()

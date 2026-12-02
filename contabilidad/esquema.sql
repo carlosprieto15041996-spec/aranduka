@@ -409,6 +409,7 @@ CREATE TABLE IF NOT EXISTS factura (
     imagen        TEXT,
     estado        TEXT NOT NULL DEFAULT 'REGISTRADA' CHECK (estado IN ('REGISTRADA','ANULADA')),
     centro_costo  TEXT REFERENCES centro_costo(codigo),   -- de la línea de ingreso/gasto
+    cdc           TEXT,                                   -- CDC si es un comprobante electrónico SIFEN
     creado_en     TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ix_factura_num ON factura(tipo, tercero_id, numero);
@@ -549,10 +550,36 @@ CREATE TABLE IF NOT EXISTS documento_electronico (
     estado               TEXT NOT NULL DEFAULT 'GENERADO'
                          CHECK (estado IN ('GENERADO','FIRMADO','APROBADO','RECHAZADO','CANCELADO','INUTILIZADO')),
     respuesta            TEXT,
+    aprobado_en          TEXT,                 -- cuándo lo aprobó la SET (plazo de cancelación)
     creado_en            TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ix_de_numero
     ON documento_electronico(tipo_de, establecimiento, punto, numero);
+
+-- Documentos electrónicos RECIBIDOS de proveedores: el XML aprobado es el
+-- comprobante legal (se conserva 5 años); ver contabilidad/de_recibidos.py
+CREATE TABLE IF NOT EXISTS de_recibido (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    cdc            TEXT NOT NULL UNIQUE,
+    tipo_de        TEXT NOT NULL,
+    timbrado       TEXT,
+    numero         TEXT,
+    fecha_emision  TEXT,
+    ruc_emisor     TEXT,
+    dv_emisor      TEXT,
+    nombre_emisor  TEXT,
+    ruc_receptor   TEXT,
+    total          REAL NOT NULL DEFAULT 0,
+    iva5           REAL NOT NULL DEFAULT 0,
+    iva10          REAL NOT NULL DEFAULT 0,
+    xml            TEXT NOT NULL,
+    estado_sifen   TEXT NOT NULL DEFAULT 'SIN_VERIFICAR'
+                   CHECK (estado_sifen IN ('SIN_VERIFICAR','APROBADO','NO_ENCONTRADO')),
+    evento         TEXT CHECK (evento IS NULL OR evento IN ('CONFORMIDAD','DISCONFORMIDAD','DESCONOCIMIENTO')),
+    evento_motivo  TEXT,
+    factura_id     INTEGER REFERENCES factura(id),
+    creado_en      TEXT NOT NULL DEFAULT (datetime('now'))
+);
 
 -- ---------- Integraciones (e-commerce, TPV, CRM, bancos) ----------
 
