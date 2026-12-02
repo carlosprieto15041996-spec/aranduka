@@ -415,6 +415,23 @@ CREATE TABLE IF NOT EXISTS factura (
 CREATE UNIQUE INDEX IF NOT EXISTS ix_factura_num ON factura(tipo, tercero_id, numero);
 CREATE INDEX IF NOT EXISTS ix_factura_fecha ON factura(fecha);
 
+-- Bandeja de facturas leídas por foto/XML: se suben hasta 50 de una vez, se leen
+-- en segundo plano y el contador revisa y registra una por una (lote_facturas.py)
+CREATE TABLE IF NOT EXISTS borrador_factura (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    archivo       TEXT NOT NULL,                         -- nombre del archivo subido
+    imagen        TEXT,                                  -- adjunto (foto/PDF/XML)
+    estado        TEXT NOT NULL DEFAULT 'PENDIENTE'
+                  CHECK (estado IN ('PENDIENTE','LEYENDO','LISTO','ERROR','REGISTRADA')),
+    resultado     TEXT,                                  -- JSON del borrador leído
+    error         TEXT,
+    factura_id    INTEGER REFERENCES factura(id),
+    usuario       TEXT,
+    leyendo_desde TEXT,
+    creado_en     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS ix_borrador_estado ON borrador_factura(estado);
+
 CREATE TABLE IF NOT EXISTS factura_item (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     factura_id     INTEGER NOT NULL REFERENCES factura(id),

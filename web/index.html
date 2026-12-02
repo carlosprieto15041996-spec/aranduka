@@ -1802,7 +1802,7 @@ async function viewFacturas(view){
   const cuentaNombre = cod=>A.cuentaLabel(cuentas, cod);
   view.innerHTML = `
     <div class="cta"><h2><span>Cargar factura</span></h2>
-      <p class="muted" style="margin:0 0 12px">Sacá una foto de la factura y el sistema lee los datos, o cargala a mano. Podés elegir hasta 50 fotos a la vez.</p>
+      <p class="muted" style="margin:0 0 12px">Sacá una foto de la factura y el sistema lee los datos, o cargala a mano. Podés elegir hasta 50 fotos (o XML) a la vez: se leen solas y quedan en la bandeja para que revises una por una antes de registrarlas.</p>
       <div class="row">
         <button class="act" id="fb-foto">📷 Cargar por foto (OCR)</button>
         <button class="gh" id="fb-compra">Nueva compra</button>
@@ -1811,6 +1811,7 @@ async function viewFacturas(view){
         <button class="gh" id="fb-ias" title="Qué IA están activas, si sus claves andan y cuánto se usaron (solo administrador)">🤖 Estado de las IA</button>
       </div>
       <input type="file" id="fb-file" accept="image/*,application/pdf,.xml,text/xml,application/xml" multiple style="display:none">
+      <div id="fb-lote"></div>
       <div id="fb-form"></div>
     </div>
     <div class="panel"><h2><span>Facturas registradas (<span id="fb-cuenta">${lista.length}</span>)</span>
@@ -2043,7 +2044,7 @@ async function viewFacturas(view){
         const blob = await blobImagen(ocr.imagen);
         const fd = new FormData(); fd.append("archivo", blob, ocr.imagen);
         const r = await api("/facturas/ocr", {method:"POST", body:fd});
-        form(r.tipo || tipo, r);
+        form(r.tipo || tipo, ocr.borrador_id ? {...r, borrador_id: ocr.borrador_id} : r);
       }catch(err){ showErr(err); reanal.textContent = "↻ Analizar de nuevo"; reanal.disabled = false; }
     };
     const otra = document.getElementById("ff-otrafoto");
@@ -2131,6 +2132,7 @@ async function viewFacturas(view){
         ...(document.getElementById("ff-cc")?{centro_costo: document.getElementById("ff-cc").value||null}:{}),
         items, origen: ocr?(ocr.motor==="XML SIFEN"?"INTEGRACION":"OCR"):"MANUAL", imagen: ocr?.imagen||null,
         cdc: (!edit && ocr?.campos?.cdc) || null,
+        borrador_id: (!edit && ocr?.borrador_id) || null,
         emitir_de: tipo==="VENTA" && !edit,
         subtipo, autoliquidar_iva: subtipo==="SERVICIO_EXTERIOR" &&
           !!document.getElementById("ff-autoliq")?.checked,
@@ -2138,6 +2140,7 @@ async function viewFacturas(view){
       try{
         if(edit) await apiJson("/facturas/"+edit.id, cuerpo, "PUT");
         else await apiJson("/facturas", cuerpo);
+        if(cuerpo.borrador_id) viewFacturas._siguienteLote = true;   // abrir la próxima de la bandeja
         route();
       }catch(e){ showErr(e); }
     };
@@ -2167,66 +2170,123 @@ async function viewFacturas(view){
   };
   document.getElementById("fb-venta").onclick = ()=>form("VENTA");
   document.getElementById("fb-foto").onclick = ()=>document.getElementById("fb-file").click();
-  // Varias fotos de una vez: se leen de a 2 en segundo plano mientras el contador
-  // revisa la primera; al guardar (o saltar) se abre la siguiente ya leída.
-  const cola = viewFacturas._cola = viewFacturas._cola || [];
-  // Si el servidor frena por el límite de fotos cada 5 minutos (429), la cola
-  // espera y reintenta sola en vez de marcar la foto como fallida.
-  const leerFoto = async f=>{
-    for(let intento = 0; ; intento++){
-      const fd = new FormData(); fd.append("archivo", f);
-      // el XML de una factura electrónica (SIFEN) se lee directo, sin IA
-      const ruta = /\.xml$/i.test(f.name||"") ? "/facturas/xml" : "/facturas/ocr";
-      try{ return await api(ruta, {method:"POST", body:fd}); }
-      catch(err){
-        if(!/^429\b/.test(err.message||"") || intento >= 5) throw err;
-        await new Promise(ok=>setTimeout(ok, 30000));
-      }
-    }
-  };
-  const encolar = files=>{
-    const lim = 2; let activos = 0; const espera = [];
-    const correr = fn=>new Promise((ok,mal)=>{
-      const go = ()=>{ activos++; fn().then(ok,mal).finally(()=>{ activos--; if(espera.length) espera.shift()(); }); };
-      activos < lim ? go() : espera.push(go);
-    });
-    files.forEach(f=>cola.push({nombre:f.name,
-      res: correr(()=>leerFoto(f)).then(r=>({r}), err=>({err}))}));
-  };
-  const siguienteOCR = async ()=>{
-    const it = cola.shift(); if(!it) return;
-    const box = document.getElementById("fb-form");
-    box.innerHTML = `<p class="muted">Leyendo ${escH(it.nombre)}…${cola.length?` (quedan ${cola.length} en la cola)`:""}</p>`;
-    const {r, err} = await it.res;
-    if(!document.body.contains(box)) { cola.unshift(it); return; }   // el usuario se fue de la pantalla
-    if(err){
-      showErr(`${it.nombre}: ${err.message||err}`);
-      box.innerHTML = cola.length ? `<p class="muted">No se pudo leer ${escH(it.nombre)}.
-        <button class="gh" id="ff-cola-sig" type="button">Seguir con la próxima (${cola.length})</button></p>` : "";
-      const b = document.getElementById("ff-cola-sig"); if(b) b.onclick = ()=>{ clrErr(); siguienteOCR(); };
-      return;
-    }
+  // Bandeja de facturas leídas: cada archivo se sube al servidor, que lo lee de a
+  // 2 en segundo plano. Quedan en la bandeja (aunque se cierre la pantalla o se
+  // recargue) hasta que el contador revisa cada una y la registra o la descarta.
+  const ESTADO_LOTE = {PENDIENTE:["mut","En cola"], LEYENDO:["warn","Leyendo…"],
+    LISTO:["ok","Para revisar"], ERROR:["bad","No se pudo leer"]};
+  const formAbierto = ()=>!!document.querySelector("#fb-form #ff-save");
+  const abrirBorrador = async id=>{
+    clrErr();
+    let r;
+    try{ r = await api("/facturas-lote/"+id); }catch(e){ showErr(e); pintarLote(); return; }
     form(r.tipo || "COMPRA", r);   // el sistema detecta compra o venta por el RUC del emisor
-    if(cola.length){
-      const barra = el(`<div class="row"><span class="badge mut">📚 Quedan ${cola.length} foto(s) en la cola: al guardar se abre la siguiente</span>
-        <button class="gh" id="ff-cola-saltar" type="button">Saltar esta</button>
-        <button class="gh" id="ff-cola-cancelar" type="button">Vaciar la cola</button></div>`);
-      box.firstElementChild.prepend(barra);
-      document.getElementById("ff-cola-saltar").onclick = ()=>siguienteOCR();
-      document.getElementById("ff-cola-cancelar").onclick = ()=>{ cola.length = 0; barra.remove(); };
+    const box = document.getElementById("fb-form");
+    const quedan = (viewFacturas._lote||[]).filter(x=>x.id!==id && x.estado!=="ERROR").length;
+    const barra = el(`<div class="row"><span class="badge mut">📚 De la bandeja${quedan?`: quedan ${quedan} más, al registrar se abre la siguiente`:""}</span>
+      <button class="gh" id="ff-lote-saltar" type="button">Dejarla para después</button>
+      <button class="gh" id="ff-lote-descartar" type="button">Descartar esta</button></div>`);
+    if(box.firstElementChild) box.firstElementChild.prepend(barra);
+    document.getElementById("ff-lote-saltar").onclick = ()=>{
+      const sig = (viewFacturas._lote||[]).find(x=>x.estado==="LISTO" && x.id>id)
+        || (viewFacturas._lote||[]).find(x=>x.estado==="LISTO" && x.id!==id);
+      if(sig) abrirBorrador(sig.id); else { box.innerHTML = ""; pintarLote(); }
+    };
+    document.getElementById("ff-lote-descartar").onclick = async ()=>{
+      if(!confirm("¿Sacar esta factura de la bandeja sin registrarla?")) return;
+      try{ await api("/facturas-lote/"+id, {method:"DELETE"}); }catch(e){ showErr(e); return; }
+      box.innerHTML = ""; viewFacturas._siguienteLote = true; pintarLote();
+    };
+    box.scrollIntoView({behavior:"smooth", block:"start"});
+  };
+  const pintarLote = async ()=>{
+    const box = document.getElementById("fb-lote"); if(!box) return;
+    clearTimeout(viewFacturas._loteT);
+    let filas;
+    try{ filas = await api("/facturas-lote"); }catch(e){ filas = viewFacturas._lote || []; }
+    if(!document.body.contains(box)) return;
+    viewFacturas._lote = filas;
+    const sub = viewFacturas._subida;
+    const n = k=>filas.filter(x=>x.estado===k).length;
+    const listos = n("LISTO"), enCurso = n("PENDIENTE") + n("LEYENDO"), errores = n("ERROR");
+    if(!filas.length && !sub){ box.innerHTML = ""; viewFacturas._siguienteLote = viewFacturas._autoAbrir = false; return; }
+    const filaHTML = x=>{
+      const [cls, txt] = ESTADO_LOTE[x.estado] || ["mut", x.estado];
+      const conf = x.estado!=="LISTO" ? "" : x.aviso ? `<span class="badge warn" title="${escH(x.aviso)}">⚠ leer a mano</span>` : (x.revisar ? `<span class="badge warn" title="Datos que la lectura marcó como dudosos">⚠ ${x.revisar} a revisar</span>`
+        : (x.motor==="XML SIFEN" ? '<span class="badge ok">XML</span>' : (x.confianza!=null ? `<span class="badge mut">${Math.round(x.confianza*100)}%</span>` : "")));
+      const acc = x.estado==="LISTO" ? `<button class="act" data-lote-ver="${x.id}">Revisar</button>`
+        : x.estado==="ERROR" && !/\.xml$/i.test(x.archivo||"") ? `<button class="gh" data-lote-reint="${x.id}">Reintentar</button>` : "";
+      return `<tr><td>${escH(x.archivo||"")}</td>
+        <td><span class="badge ${cls}">${txt}</span>${x.estado==="ERROR"&&x.error?`<div class="muted" style="font-size:12px">${escH(x.error)}</div>`:""}</td>
+        <td>${escH(x.tipo==="VENTA"?"Venta":x.tipo==="COMPRA"?"Compra":"")}</td><td>${escH(x.numero||"")}</td>
+        <td>${escH(x.fecha||"")}</td><td>${escH(x.tercero||x.ruc||"")}</td>
+        <td class="num">${x.total?num(x.total):""}</td><td>${conf}</td>
+        <td style="white-space:nowrap">${acc} <button class="gh" data-lote-desc="${x.id}" title="Sacarla de la bandeja sin registrar">✕</button></td></tr>`;
+    };
+    box.innerHTML = `<div style="border-top:1px solid var(--line);margin-top:14px;padding-top:14px">
+      <h3 style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">Facturas leídas para revisar (${filas.length})
+        ${listos?`<button class="act" id="fl-sig" style="margin-left:auto">Revisar la próxima (${listos})</button>`:""}</h3>
+      <p class="muted" style="margin:0 0 8px">${sub?`Subiendo ${sub.hechas} de ${sub.total}… `:""}${enCurso?`Leyendo ${enCurso} en segundo plano (podés ir revisando las que ya están). `:""}${listos?`${listos} lista(s) para revisar. `:""}${errores?`${errores} no se pudieron leer. `:""}Nada se registra hasta que revises cada una y toques "Registrar factura".</p>
+      <div style="overflow-x:auto;max-height:340px;overflow-y:auto"><table><thead><tr><th>Archivo</th><th>Estado</th><th>Tipo</th><th>Número</th><th>Fecha</th><th>Proveedor / cliente</th><th class="num">Total</th><th></th><th></th></tr></thead>
+      <tbody>${filas.map(filaHTML).join("")}</tbody></table></div></div>`;
+    const sig = document.getElementById("fl-sig");
+    if(sig) sig.onclick = ()=>abrirBorrador(filas.find(x=>x.estado==="LISTO").id);
+    box.querySelectorAll("[data-lote-ver]").forEach(b=>b.onclick = ()=>abrirBorrador(+b.dataset.loteVer));
+    box.querySelectorAll("[data-lote-reint]").forEach(b=>b.onclick = async ()=>{
+      try{ await api(`/facturas-lote/${b.dataset.loteReint}/reintentar`, {method:"POST"}); }catch(e){ showErr(e); }
+      pintarLote();
+    });
+    box.querySelectorAll("[data-lote-desc]").forEach(b=>b.onclick = async ()=>{
+      if(!confirm("¿Sacar esta factura de la bandeja sin registrarla?")) return;
+      try{ await api("/facturas-lote/"+b.dataset.loteDesc, {method:"DELETE"}); }catch(e){ showErr(e); }
+      if(document.querySelector("#fb-form #ff-lote-descartar")) document.getElementById("fb-form").innerHTML = "";
+      pintarLote();
+    });
+    // abrir sola la próxima: después de registrar una, o la primera de una carga nueva
+    if((viewFacturas._siguienteLote || viewFacturas._autoAbrir) && !formAbierto()){
+      const lista = filas.find(x=>x.estado==="LISTO");
+      if(lista){ viewFacturas._siguienteLote = viewFacturas._autoAbrir = false; abrirBorrador(lista.id); }
+      else if(!enCurso && !sub) viewFacturas._siguienteLote = viewFacturas._autoAbrir = false;
     }
+    if(enCurso || sub) viewFacturas._loteT = setTimeout(pintarLote, sub ? 2500 : 4000);
+  };
+  // Subida: de a 3 archivos; si el servidor frena por el límite de lecturas cada
+  // 5 minutos (429), espera y reintenta solo.
+  const subirLote = async files=>{
+    const st = viewFacturas._subida = {total: files.length, hechas: 0};
+    const fallas = [];
+    viewFacturas._autoAbrir = !formAbierto();
+    pintarLote();
+    let i = 0;
+    const trabajador = async ()=>{
+      while(i < files.length){
+        const f = files[i++];
+        for(let intento = 0; ; intento++){
+          const fd = new FormData(); fd.append("archivo", f);
+          try{ await api("/facturas-lote", {method:"POST", body:fd}); break; }
+          catch(err){
+            if(/^429\b/.test(err.message||"") && intento < 5){ await new Promise(ok=>setTimeout(ok, 30000)); continue; }
+            fallas.push(`${f.name}: ${err.message||err}`); break;
+          }
+        }
+        st.hechas++;
+      }
+    };
+    await Promise.all([trabajador(), trabajador(), trabajador()]);
+    viewFacturas._subida = null;
+    if(fallas.length) showErr("No se pudieron subir: " + fallas.join(" · "));
+    pintarLote();
   };
   document.getElementById("fb-file").onchange = async (e)=>{
     const todas = [...e.target.files]; e.target.value = "";
     const files = todas.slice(0, 50);
     if(!files.length) return;
     clrErr();
-    if(todas.length > 50) showErr("Se toman las primeras 50 fotos.");
-    cola.length = 0;                 // una carga nueva reemplaza a la cola anterior
-    encolar(files);
-    siguienteOCR();
+    if(viewFacturas._subida){ showErr("Esperá a que termine la subida anterior."); return; }
+    if(todas.length > 50) showErr("Se toman los primeros 50 archivos.");
+    subirLote(files);
   };
-  if(cola.length) siguienteOCR();    // volvimos de guardar: abrir la próxima foto de la cola
+  pintarLote();   // si hay facturas en la bandeja (o volvimos de registrar una), mostrarlas
 
   function formNota(facturas, terceros){
     const box = document.getElementById("fb-form");
