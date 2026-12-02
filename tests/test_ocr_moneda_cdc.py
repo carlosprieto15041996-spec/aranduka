@@ -28,7 +28,7 @@ USD = {
 def test_factura_en_dolares_se_pasa_a_guaranies():
     c = ocr._normalizar_vision(dict(USD))
     total = round(8005.14 * 6388.65)
-    assert c["total"] == total                                  # 51.142.046 Gs.
+    assert c["total"] == total                                  # 51.142.038 Gs.
     assert c["iva_10"] == round(727.74 * 6388.65)
     assert c["gravado_10"] + c["iva_10"] == total
     suma = sum(i["cantidad"] * i["precio_unitario"] for i in c["items"])
