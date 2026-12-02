@@ -368,3 +368,39 @@ def test_uso_de_ias_se_cuenta_por_dia():
     ocr._cascada("P", ["m1"], ["k1", "k2"], pedir, plazo=50)
     hoy = list(ocr.uso_ias().values())[-1]
     assert hoy["P"]["lecturas"] == 1 and hoy["P"]["sin_cupo"] == 1
+
+
+# ---------------------------------------------------------------- mejoras con datos reales
+def test_proveedor_que_no_devuelve_json_se_pausa():
+    ocr.configurar_libres(True, {"OPENROUTER_API_KEY": "or"})
+    for _ in range(3):
+        ocr._sin_json("OpenRouter", "Claro, acá tenés los datos: ...")
+    assert ocr._enfriado(f"OpenRouter|{ocr._huella('or')}")
+
+
+def test_anthropic_sin_credito_se_pausa(monkeypatch, tmp_path):
+    ocr._PAGA_PAUSADA_HASTA = 0.0
+
+    def sin_credito(*a, **k):
+        raise RuntimeError("Error code: 400 - Your credit balance is too low to access the API")
+
+    monkeypatch.setattr(ocr, "_vision_campos_", sin_credito)
+    with pytest.raises(ocr.ErrorOCR, match="sin crédito"):
+        ocr._vision_campos(str(tmp_path / "x.jpg"))
+    assert ocr.paga_pausada()
+    ocr._PAGA_PAUSADA_HASTA = 0.0
+
+
+def test_tesseract_no_pisa_una_lectura_de_ia_con_total(tmp_path, monkeypatch):
+    img = tmp_path / "f.jpg"
+    img.write_bytes(b"\xff\xd8\xff\xe0 no es un jpeg")
+    dudosa = _lectura(conf=0.4)
+    dudosa["confianza"] = 0.4
+    monkeypatch.setattr(ocr, "_gemini_campos", lambda *a, **k: dict(dudosa))
+    llamado = []
+    monkeypatch.setattr(ocr, "_motores", lambda r: llamado.append(1) or [])
+    ocr.configurar_gemini("g")
+    r = ocr.extraer(str(img))
+    assert r["motor"] == "Gemini" and r["campos"]["total"] == 110_000
+    assert not llamado                                   # ni se corrió Tesseract
+    assert any("dudas" in a for a in r["campos"]["revisar"])

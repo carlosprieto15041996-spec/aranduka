@@ -315,7 +315,9 @@ def estado_ias() -> dict:
     for nombre, p in _LIBRES.items():
         out[nombre] = _info(nombre, p["claves"], p["modelos"])
     if _VISION_KEY:
-        out["Anthropic (pago, respaldo)"] = {"claves": 1, "modelos": 1}
+        out["Anthropic (pago, respaldo)"] = {"claves": 1, "modelos": 1,
+                                              "en_espera": 1 if paga_pausada() else 0,
+                                              "sin_credito": paga_pausada()}
     return out
 
 
@@ -497,7 +499,30 @@ si en la imagen hay una tabla de renglones.
 """
 
 
+# Anthropic (pago) sin crédito: cada llamada fallaba igual y gastaba tiempo de la
+# foto. Se pausa una hora; el estado de las IA lo muestra.
+_PAGA_PAUSADA_HASTA = 0.0
+_PAUSA_SIN_CREDITO = 3600
+
+
+def paga_pausada() -> bool:
+    return time.monotonic() < _PAGA_PAUSADA_HASTA
+
+
 def _vision_campos(ruta: str, insistir_items: bool = False) -> dict:
+    try:
+        return _vision_campos_(ruta, insistir_items)
+    except Exception as e:  # noqa: BLE001
+        texto = str(e).lower()
+        if "credit balance" in texto or "billing" in texto or "insufficient" in texto:
+            global _PAGA_PAUSADA_HASTA
+            _PAGA_PAUSADA_HASTA = time.monotonic() + _PAUSA_SIN_CREDITO
+            raise ErrorOCR("Anthropic sin crédito: se pausa una hora (cargá saldo en "
+                           "console.anthropic.com para volver a usarla)") from e
+        raise
+
+
+def _vision_campos_(ruta: str, insistir_items: bool = False) -> dict:
     import anthropic
 
     # Misma preparación que Gemini: el modelo NO lee la orientación EXIF (una foto
@@ -810,25 +835,61 @@ def _libre_campos(nombre: str, ruta: str, insistir_items: bool = False, plazo: f
         raise ErrorOCR(f"{nombre} no lee PDF")
     b64 = base64.standard_b64encode(datos).decode()
 
+    def _post(cuerpo: dict, clave: str, timeout: float) -> dict:
+        req = urllib.request.Request(p["url"], data=json.dumps(cuerpo).encode(), method="POST",
+                                     headers={"Content-Type": "application/json",
+                                              "User-Agent": _USER_AGENT,
+                                              "Authorization": f"Bearer {clave}"})
+        return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+
     def _pedir(modelo: str, clave: str, timeout: float = _GEMINI_TIMEOUT) -> dict:
+        import urllib.error as _ue
         cuerpo = {
             "model": modelo, "temperature": 0, "max_tokens": 3000,
+            # sin esto, varios modelos gratis contestan con texto alrededor o en
+            # markdown y la lectura se perdía ("no devolvió JSON")
+            "response_format": {"type": "json_object"},
             "messages": [{"role": "user", "content": [
                 {"type": "image_url", "image_url": {"url": f"data:{media};base64,{b64}"}},
                 {"type": "text", "text": _prompt(insistir_items)},
             ]}],
         }
-        req = urllib.request.Request(p["url"], data=json.dumps(cuerpo).encode(), method="POST",
-                                     headers={"Content-Type": "application/json",
-                                              "User-Agent": _USER_AGENT,
-                                              "Authorization": f"Bearer {clave}"})
-        resp = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+        try:
+            resp = _post(cuerpo, clave, timeout)
+        except _ue.HTTPError as e:
+            if e.code != 400:
+                raise
+            cuerpo.pop("response_format")            # el modelo no acepta el modo JSON
+            resp = _post(cuerpo, clave, timeout)
         contenido = resp["choices"][0]["message"]["content"]
         if isinstance(contenido, list):          # algunos devuelven partes
             contenido = "".join(x.get("text", "") for x in contenido if isinstance(x, dict))
-        return _json_de(contenido, nombre)
+        try:
+            campos = _json_de(contenido, nombre)
+        except ErrorOCR:
+            _sin_json(nombre, contenido)
+            raise
+        _SIN_JSON.pop(nombre, None)
+        return campos
 
     return _cascada(nombre, p["modelos"], p["claves"], _pedir, plazo, limite)
+
+
+# Un proveedor que una y otra vez contesta sin JSON (p. ej. un modelo gratis que
+# cambió) solo hace perder tiempo: tras 3 seguidas se pausa 30 minutos.
+_SIN_JSON: dict[str, int] = {}
+_PAUSA_SIN_JSON = 1800
+
+
+def _sin_json(nombre: str, contenido) -> None:
+    with _CUPO_LOCK:
+        _SIN_JSON[nombre] = _SIN_JSON.get(nombre, 0) + 1
+        n = _SIN_JSON[nombre]
+    _log(f"{nombre} contestó sin JSON ({n} seguidas): {str(contenido)[:150]!r}")
+    if n >= 3:
+        _SIN_JSON.pop(nombre, None)
+        for k in (_LIBRES.get(nombre) or {}).get("claves", []):
+            _enfriar(f"{nombre}|{_huella(k)}", _PAUSA_SIN_JSON)
 
 
 def _normalizar_vision(d: dict) -> dict:
@@ -1150,6 +1211,9 @@ _PLAZO_IAS = float(os.environ.get("ARANDUKA_OCR_PLAZO", "75"))
 #   las IA gratis, hasta _PLAZO_GRATIS s en total; Anthropic, a lo sumo
 #   _TIMEOUT_PAGA s más; y Tesseract, lo que quede.
 _PLAZO_GRATIS = float(os.environ.get("ARANDUKA_OCR_PLAZO_GRATIS", "50"))
+# Hasta cuántos segundos la primera IA prueba modelos más grandes cuando duda,
+# antes de dejar lugar a la segunda opinión de otra IA.
+_PLAZO_ESCALAR = float(os.environ.get("ARANDUKA_OCR_PLAZO_ESCALAR", "15"))
 _TIMEOUT_PAGA = float(os.environ.get("ARANDUKA_OCR_TIMEOUT_PAGA", "30"))
 
 
@@ -1287,8 +1351,12 @@ def _extraer(ruta: str, t_ini: float) -> dict:
     # 1) modelos de visión: la única vía que lee fotos de celular y manuscritas.
     #    Todas las gratis a la vez; Anthropic (pago) solo si no alcanzó.
     tareas: list[tuple[str, object]] = []
+    hay_otras = bool(_LIBRES) and not ruta.lower().endswith(".pdf")
     if _GEMINI_KEY:
-        tareas.append(("Gemini", _gemini_campos))
+        # si hay otras IA, Gemini no escala por todos sus modelos cuando duda
+        # (gastaba el tiempo de la foto): mejor que opine otra IA distinta
+        tareas.append(("Gemini", functools.partial(_gemini_campos, plazo=_PLAZO_ESCALAR)
+                       if hay_otras and _CONSENSO != "siempre" else _gemini_campos))
     if not ruta.lower().endswith(".pdf"):
         tareas += [(n, functools.partial(_libre_campos, n)) for n in _LIBRES]
     if _CONSENSO == "siempre":
@@ -1306,7 +1374,8 @@ def _extraer(ruta: str, t_ini: float) -> dict:
             lecturas += otras
             err = e or err
     combinado = _combinar(lecturas) if lecturas else None
-    if _VISION_KEY and (combinado is None or combinado[0].get("confianza", 0) < 0.5) and (
+    if _VISION_KEY and not paga_pausada() and (
+            combinado is None or combinado[0].get("confianza", 0) < 0.5) and (
             time.monotonic() - t_ini < _PLAZO_GRATIS + 10):
         pagas, e2 = _leer_en_paralelo([("ExtractorVision", _vision_campos)], ruta, t_ini)
         err = e2 or err
@@ -1319,6 +1388,15 @@ def _extraer(ruta: str, t_ini: float) -> dict:
              f"coinciden={campos.get('ias_coinciden', 1)} conf={campos.get('confianza')}")
         r = {"texto": "", "campos": campos, "motor": motor}
         if campos.get("confianza", 0) >= 0.5:
+            return r
+        if campos.get("total") and campos.get("numero"):
+            # la IA leyó con dudas pero leyó: Tesseract lee peor (no entiende la
+            # tabla ni las letras a mano) y antes la reemplazaba solo porque su
+            # "confianza" cuenta campos encontrados. Se devuelve la de la IA y la
+            # pantalla avisa que hay que revisarla.
+            campos.setdefault("revisar", []).append(
+                "La lectura tiene dudas: revisá el total y los renglones contra la factura.")
+            campos["revisar"] = list(dict.fromkeys(campos["revisar"]))
             return r
         mejor = r
 
