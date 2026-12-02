@@ -452,10 +452,13 @@ factura **escrita a mano**. Extraé TODOS los datos con máxima precisión. Devo
 - "ruc_receptor": RUC del cliente o null
 - "nombre_receptor": nombre del cliente o null
 - "timbrado": número de timbrado (solo dígitos) o null
-- "numero": número de factura formato "001-001-0000123" o null
+- "numero": número de la FACTURA formato "001-001-0000123" (el que está junto a "N°" en el \
+recuadro del timbrado). NO uses el de "Remisión asociada", "Remisiones", "OC" ni "Documento SAP". O null
 - "fecha": fecha en formato "AAAA-MM-DD" o null
 - "condicion": "CONTADO" o "CREDITO" o null
-- "cdc": los 44 dígitos del CDC si es factura electrónica, o null
+- "cdc": los 44 dígitos del CDC si es factura electrónica (copialos uno por uno, sin espacios), o null
+- "moneda": la moneda de la factura tal cual figura ("PYG", "USD", "BRL", "EUR"…); "PYG" si es en guaraníes
+- "tipo_cambio": el tipo de cambio impreso si la factura NO es en guaraníes (TEXTO), o null
 - "items": lista con TODOS los renglones del detalle, uno por línea, cada uno:
     { "descripcion",
       "cantidad" (TEXTO, tal cual figura),
@@ -478,6 +481,9 @@ factura **escrita a mano**. Extraé TODOS los datos con máxima precisión. Devo
 NÚMEROS (clave — no te equivoques):
 - En Paraguay el PUNTO "." y la COMA "," son separadores de MILES. El guaraní NO tiene \
 centavos ni decimales. "20.811.600" son veinte millones; "2.460" son dos mil cuatrocientos sesenta.
+- EXCEPCIÓN: si la factura es en DÓLARES u otra moneda extranjera ("Moneda: USD", "TOTAL \
+DÓLARES"), los importes SÍ tienen decimales con coma: "8.005,14" son ocho mil cinco dólares con \
+catorce centavos. Copialos tal cual y completá "moneda" y "tipo_cambio".
 - Devolvé cada importe como TEXTO EXACTO como aparece impreso (ej "20.811.600"). \
 NO lo conviertas a número, NO le saques ni le agregues dígitos.
 
@@ -892,11 +898,55 @@ def _sin_json(nombre: str, contenido) -> None:
             _enfriar(f"{nombre}|{_huella(k)}", _PAUSA_SIN_JSON)
 
 
+_MONEDA_LOCAL = {"", "PYG", "GS", "GS.", "G", "₲", "GUARANI", "GUARANIES", "GUARANÍES"}
+
+
+def _num_ext(s: str) -> float:
+    """Importe en moneda extranjera: la coma es decimal ("8.005,14", "0,4455") y
+    un punto seguido de exactamente 3 dígitos es de miles ("8.005")."""
+    s = (s or "").strip().replace(" ", "").replace("US$", "").replace("$", "").replace("USD", "")
+    if not s:
+        return 0.0
+    if "," in s:
+        s = s.replace(".", "").replace(",", ".")
+    elif s.count(".") > 1 or re.search(r"\.\d{3}$", s):
+        s = s.replace(".", "")
+    try:
+        return float(s)
+    except ValueError:
+        return 0.0
+
+
+def _datos_cdc(cdc: str | None) -> dict | None:
+    """Lo que el propio CDC dice de la factura (si su dígito verificador es
+    válido): RUC del emisor, número y fecha. Es la fuente más confiable de la
+    hoja: el modelo a veces toma el número de la remisión o de la OC."""
+    from .ruc import digito_verificador
+    c = re.sub(r"\D", "", str(cdc or ""))
+    if len(c) != 44:
+        return None
+    try:
+        if digito_verificador(c[:43]) != int(c[43]):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    f = c[25:33]
+    try:
+        fecha = date(int(f[:4]), int(f[4:6]), int(f[6:8])).isoformat()
+    except ValueError:
+        fecha = None
+    return {"ruc_emisor": f"{int(c[2:10])}-{c[10]}",
+            "numero": f"{c[11:14]}-{c[14:17]}-{c[17:24]}", "fecha": fecha}
+
+
 def _normalizar_vision(d: dict) -> dict:
     g = lambda k: d.get(k)
+    moneda = re.sub(r"[^A-Z₲.]", "", str(g("moneda") or "").upper())
+    extranjera = moneda not in _MONEDA_LOCAL
+    parse = _num_ext if extranjera else _num
     def n(k):
         v = d.get(k)
-        return _num(str(v)) if v not in (None, "") else 0.0
+        return parse(str(v)) if v not in (None, "") else 0.0
     campos = {
         "ruc": None, "ruc_emisor": None, "ruc_receptor": None,
         "nombre_emisor": g("nombre_emisor"), "nombre_receptor": g("nombre_receptor"),
@@ -942,9 +992,9 @@ def _normalizar_vision(d: dict) -> dict:
         if not isinstance(it, dict):
             continue
         desc = str(it.get("descripcion") or "").strip()
-        cant = _num(str(it.get("cantidad", 1))) or 1
-        pu = _num(str(it.get("precio_unitario", 0)))
-        imp = _num(str(it.get("importe", 0)))
+        cant = parse(str(it.get("cantidad", 1))) or 1
+        pu = parse(str(it.get("precio_unitario", 0)))
+        imp = parse(str(it.get("importe", 0)))
         # si vino el total del renglón pero no el unitario, lo derivo
         if pu <= 0 and imp > 0:
             pu = round(imp / cant, 2) if cant else imp
@@ -956,6 +1006,29 @@ def _normalizar_vision(d: dict) -> dict:
             "descripcion": (desc or "Ítem")[:120],
             "cantidad": cant,
             "precio_unitario": pu, "iva_tasa": tasa})
+    # Factura en moneda extranjera: la contabilidad va en guaraníes. Se convierte
+    # con el tipo de cambio impreso en la factura (antes "USD 8.005,14" quedaba
+    # como Gs. 8.005).
+    if extranjera:
+        tc = _num_ext(str(g("tipo_cambio") or "")) if g("tipo_cambio") not in (None, "") else 0.0
+        original = campos["total"]
+        campos["moneda"] = moneda
+        campos["total_moneda_original"] = original
+        avisos_mon = campos.setdefault("revisar", [])
+        if tc > 1:
+            campos["tipo_cambio"] = tc
+            for k in ("gravado_10", "iva_10", "gravado_5", "iva_5", "exento", "total"):
+                campos[k] = round(campos[k] * tc)
+            for it in campos["items"]:
+                it["precio_unitario"] = round(it["precio_unitario"] * tc, 2)
+            avisos_mon.append(
+                f"Factura en {moneda}: los montos se pasaron a guaraníes con el tipo de cambio "
+                f"de la factura ({tc:g}). Total original: {moneda} "
+                f"{f'{original:,.2f}'.replace(',', '#').replace('.', ',').replace('#', '.')}.")
+        else:
+            avisos_mon.append(f"Factura en {moneda} sin tipo de cambio legible: cargá el tipo "
+                              "de cambio y convertí los montos a guaraníes antes de registrar.")
+
     # KuDE: si el modelo puso el "valor de venta" (que YA incluye IVA) como
     # gravado, se corrige a neto = bruto - IVA de esa tasa.
     for base, iva, tasa in (("gravado_10", "iva_10", 0.10), ("gravado_5", "iva_5", 0.05)):
@@ -1028,6 +1101,17 @@ def _normalizar_vision(d: dict) -> dict:
     campos["confianza"] = round(min(conf, 0.4) if dudoso
                                 else (max(conf, llenos / 5) if campos["total"] else min(conf, 0.4)), 2)
     campos["monto_dudoso"] = dudoso
+    # el CDC (si es válido) manda sobre lo leído en la hoja: número, RUC y fecha
+    dc = _datos_cdc(campos.get("cdc"))
+    if dc:
+        nombres = {"numero": "el número", "ruc_emisor": "el RUC del emisor", "fecha": "la fecha"}
+        for k, v in dc.items():
+            if v and campos.get(k) != v:
+                if campos.get(k):
+                    campos.setdefault("revisar", []).append(
+                        f"Se corrigió {nombres[k]} según el CDC: {v} (se había leído {campos[k]}).")
+                campos[k] = v
+        campos["ruc"] = campos["ruc_emisor"]
     return _controles(campos)
 
 

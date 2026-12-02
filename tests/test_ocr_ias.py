@@ -404,3 +404,43 @@ def test_tesseract_no_pisa_una_lectura_de_ia_con_total(tmp_path, monkeypatch):
     assert r["motor"] == "Gemini" and r["campos"]["total"] == 110_000
     assert not llamado                                   # ni se corrió Tesseract
     assert any("dudas" in a for a in r["campos"]["revisar"])
+
+
+# ---------------------------------------------------------------- moneda extranjera y CDC
+# (datos inventados con la misma forma que un KuDE real en USD)
+def test_factura_en_dolares_se_pasa_a_guaranies():
+    """Un KuDE en USD quedaba como guaraníes sin convertir (USD 8.005,14 -> Gs. 8.005)."""
+    cdc = "01800123450006017002805522026112911234567890"
+    c = ocr._normalizar_vision({
+        "ruc_emisor": "80012345-0", "numero": "006-017-0028996", "fecha": "2026-11-29",
+        "cdc": cdc, "moneda": "USD", "tipo_cambio": "6388.65",
+        "total": "8.005,14", "iva_10": "727,74", "gravado_10": "8.005,14",
+        "items": [{"descripcion": "Caja chica", "cantidad": "1560.0",
+                   "precio_unitario": "0,4455", "importe": "694,9800", "iva_tasa": 0.1},
+                  {"descripcion": "Caja grande", "cantidad": "9360.0",
+                   "precio_unitario": "0,7810", "importe": "7.310,1600", "iva_tasa": 0.1}],
+        "confianza": 0.9})
+    assert c["total"] == 51_142_038 and c["iva_10"] == 4_649_276      # 8.005,14 × 6.388,65
+    assert c["moneda"] == "USD" and c["tipo_cambio"] == 6388.65
+    assert c["items"][0]["precio_unitario"] == round(0.4455 * 6388.65, 2)
+    assert any("USD 8.005,14" in a for a in c["revisar"])
+    # se había tomado el número de la remisión: el CDC lo corrige
+    assert c["numero"] == "006-017-0028055"
+    assert any("según el CDC" in a for a in c["revisar"])
+
+
+def test_moneda_extranjera_sin_tipo_de_cambio_avisa():
+    c = ocr._normalizar_vision({"moneda": "USD", "total": "1.250,50", "confianza": 0.9})
+    assert c["total"] == 1250.5
+    assert any("sin tipo de cambio" in a for a in c["revisar"])
+
+
+def test_factura_en_guaranies_no_cambia_y_el_cdc_confirma():
+    c = ocr._normalizar_vision({
+        "ruc_emisor": "80098765-9", "numero": "001-001-0042302", "fecha": "2026-11-30",
+        "cdc": "01800987659001001004230222026113019876543211", "moneda": "Guarani",
+        "total": "84.806.400", "iva_10": "7.709.673", "gravado_10": "84.806.400",
+        "items": [{"descripcion": "Rollo", "cantidad": "5048", "precio_unitario": "16.800",
+                   "importe": "84.806.400", "iva_tasa": 0.1}], "confianza": 0.95})
+    assert c["total"] == 84_806_400 and "moneda" not in c
+    assert not any("CDC" in a for a in c.get("revisar") or [])
