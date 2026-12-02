@@ -25,17 +25,32 @@ from . import config, reportes
 from .export_excel import (_AZUL, _AZUL_CLARO, _CENTRO, _DER, _IZQ, _SUB_FILL, _TOT_FILL,
                            _guardar, _hoja, _num_fmt, _recuadro, _tabla)
 
-# Rubros de presentación por prefijo del código paraguayo.
+# Rubros de presentación por clase y grupo del código paraguayo (numeración del
+# manual del estudio, 1.01 / 1.02; `_clase_grupo` también entiende la anterior
+# 1.1 / 1.2 de una cuenta que el usuario dejó con ese código).
 _RUBROS_BG = [
-    ("ACTIVO", [("1.1", "Activo corriente"), ("1.2", "Activo no corriente")]),
-    ("PASIVO", [("2.1", "Pasivo corriente"), ("2.2", "Pasivo no corriente")]),
+    ("ACTIVO", [("1.01", "Activo corriente"), ("1.02", "Activo no corriente")]),
+    ("PASIVO", [("2.01", "Pasivo corriente"), ("2.02", "Pasivo no corriente")]),
     ("PATRIMONIO NETO", [("3", "Patrimonio neto")]),
 ]
 
 # Grupos del plan base sin cuenta madre propia (las 47xx no cuelgan de ninguna).
-_GRUPOS_SIN_MADRE = {"1.1.3": "Créditos fiscales",
+_GRUPOS_SIN_MADRE = {"1.01.03": "Otros créditos y créditos fiscales",
+                     "2.01.03": "Deudas fiscales",
+                     "2.01.04": "Remuneraciones y cargas sociales a pagar",
+                     # numeración anterior (v1.101)
+                     "1.1.3": "Créditos fiscales",
                      "2.1.3": "Remuneraciones y cargas sociales a pagar",
                      "2.1.4": "Deudas fiscales"}
+
+
+def _clase_grupo(py: str) -> tuple[int, int, bool] | None:
+    """(clase, grupo, numeración_nueva) de un código PY: '5.03.01' -> (5, 3, True),
+    '5.4.01' -> (5, 4, False). None si no tiene forma de código PY."""
+    partes = (py or "").split(".")
+    if len(partes) < 2 or not (partes[0].isdigit() and partes[1].isdigit()):
+        return None
+    return int(partes[0]), int(partes[1]), len(partes[1]) >= 2
 
 
 def ruc_sin_dv(con) -> str:
@@ -124,14 +139,14 @@ def _comparar(actual: list, anterior: list, cpy: dict) -> list:
 
 
 def _rubro_bg(f, clasif) -> str:
-    py = f["py"]
-    if re.match(r"^[123](\.|$)", py) and "." in py:
-        return py[:3] if not py.startswith("3") else "3"
+    cg = _clase_grupo(f["py"])
+    if cg and cg[0] in (1, 2, 3):
+        return "3" if cg[0] == 3 else f"{cg[0]}.{cg[1]:02d}"
     # cuenta sin código paraguayo: usar la clasificación del balance
     pref = {"ACTIVO": "1", "PASIVO": "2"}.get(f.get("nat"), "3")
     if pref == "3":
         return "3"
-    return f"{pref}.{'1' if clasif.get(f['cuenta'], 'corriente') == 'corriente' else '2'}"
+    return f"{pref}.{'01' if clasif.get(f['cuenta'], 'corriente') == 'corriente' else '02'}"
 
 
 # ------------------------------------------------------------------ hojas
@@ -182,23 +197,35 @@ def _resultados(wb, con, dec, cpy, desde, hasta, desde_ant, hasta_ant):
     ing = _comparar(er_a["ingresos"], er_b["ingresos"], cpy)
     gas = _comparar(er_a["gastos"], er_b["gastos"], cpy)
 
-    def pref(f, p):
-        return f["py"].startswith(p)
+    def grupo(f):
+        cg = _clase_grupo(f["py"])
+        if not cg:
+            return None
+        clase, g, nueva = cg
+        if clase == 4:
+            return "ventas" if g == 1 else "otros"
+        if clase == 5:
+            # manual: 5.01 costo, 5.02/5.04 operativos, 5.03 financieros;
+            # numeración anterior: 5.1 costo, 5.4 financieros, el resto operativos
+            if g == 1:
+                return "costo"
+            return "fin" if g == (3 if nueva else 4) else "oper"
+        return None
 
-    ventas = [f for f in ing if pref(f, "4.1")]
-    otros_ing = [f for f in ing if not pref(f, "4.1")]
-    costo = [f for f in gas if pref(f, "5.1")]
-    oper = [f for f in gas if pref(f, "5.2") or pref(f, "5.3") or pref(f, "5.5")]
-    fin = [f for f in gas if pref(f, "5.4")]
+    ventas = [f for f in ing if grupo(f) == "ventas"]
+    otros_ing = [f for f in ing if grupo(f) != "ventas"]
+    costo = [f for f in gas if grupo(f) == "costo"]
+    oper = [f for f in gas if grupo(f) == "oper"]
+    fin = [f for f in gas if grupo(f) == "fin"]
     otros_g = [f for f in gas if f not in costo and f not in oper and f not in fin]
 
-    r_v = _bloque(ws, dec, "4.1 Ingresos operativos", ventas)
-    r_c = _bloque(ws, dec, "5.1 Costo de ventas", costo)
+    r_v = _bloque(ws, dec, "4.01 Ingresos operativos", ventas)
+    r_c = _bloque(ws, dec, "5.01 Costo de ventas", costo)
     r_ub = _fila(ws, dec, "", "UTILIDAD BRUTA", f"=C{r_v}-C{r_c}", f"=D{r_v}-D{r_c}", "gran")
-    r_o = _bloque(ws, dec, "Gastos operativos (5.2 a 5.5)", oper)
+    r_o = _bloque(ws, dec, "Gastos operativos (5.02 y 5.04)", oper)
     r_ro = _fila(ws, dec, "", "RESULTADO OPERATIVO", f"=C{r_ub}-C{r_o}", f"=D{r_ub}-D{r_o}", "gran")
-    r_oi = _bloque(ws, dec, "4.2 Otros ingresos", otros_ing)
-    r_f = _bloque(ws, dec, "5.4 Gastos financieros", fin)
+    r_oi = _bloque(ws, dec, "4.02 Otros ingresos", otros_ing)
+    r_f = _bloque(ws, dec, "5.03 Gastos financieros", fin)
     r_og = _bloque(ws, dec, "Otros egresos", otros_g)
     _fila(ws, dec, "", "RESULTADO DEL EJERCICIO (antes del IRE)",
           f"=C{r_ro}+C{r_oi}-C{r_f}-C{r_og}", f"=D{r_ro}+D{r_oi}-D{r_f}-D{r_og}", "gran")

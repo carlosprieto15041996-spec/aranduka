@@ -13,7 +13,7 @@ from contabilidad import config, export_excel
 def test_plan_de_cuentas_exporta_codigo_py(con):
     wb = load_workbook(io.BytesIO(export_excel.plan_cuentas(con)))
     textos = {c.value for row in wb.active.iter_rows() for c in row if c.value}
-    assert "Código PY" in textos and "1.1.1.02" in textos      # Bancos (5720)
+    assert "Código PY" in textos and "1.01.01.003" in textos      # Bancos (5720)
 
 
 def test_reop_mensual_un_renglon_por_trabajador(con):

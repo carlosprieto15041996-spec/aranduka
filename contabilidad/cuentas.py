@@ -52,12 +52,12 @@ _PRIMER_DIGITO_PY = {"ACTIVO": "1", "PASIVO": "2", "PATRIMONIO": "3", "INGRESO":
 
 
 def _validar_codigo_py(con, codigo_py: str | None, excepto: str | None = None) -> str | None:
-    """Formato 1.1.1.01 (dígitos separados por punto) y sin repetir en el plan."""
+    """Formato 1.01.01.001 (dígitos separados por punto) y sin repetir en el plan."""
     v = (codigo_py or "").strip()
     if not v:
         return None
     if not all(p.isdigit() for p in v.split(".")):
-        raise ErrorCuenta(f"Código paraguayo inválido: {v} (usar dígitos y puntos, p. ej. 1.1.1.01)")
+        raise ErrorCuenta(f"Código paraguayo inválido: {v} (usar dígitos y puntos, p. ej. 1.01.01.001)")
     otra = con.execute("SELECT codigo FROM cuenta WHERE codigo_py = ? AND codigo <> ?",
                        (v, excepto or "")).fetchone()
     if otra:
