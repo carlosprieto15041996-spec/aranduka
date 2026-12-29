@@ -2842,7 +2842,9 @@ async function viewFE(view){
         <span id="fe-guardado" class="ok"></span>
       </div>
     </div>
-    <div class="panel"><h2>Documentos electrónicos (${des.length})</h2>` + (des.length ? tbl(
+    <div class="panel"><h2><span>Documentos electrónicos (${des.length})</span>
+      <span class="tools"><button class="act" id="fe-rem-nueva" title="Respalda el traslado de mercaderías (sin montos ni IVA)">🚚 Nueva nota de remisión</button></span></h2>
+      <div id="fe-rem"></div>` + (des.length ? tbl(
     [{t:"Nº",f:r=>r.establecimiento+"-"+r.punto+"-"+r.numero},{t:"Tipo",k:"tipo_de"},
      {t:"Fecha",k:"fecha_emision"},{t:"Estado",f:r=>`<span class="${r.estado==='APROBADO'?'ok':r.estado==='RECHAZADO'?'bad':'muted'}">${r.estado}</span>`},
      {t:"Total",num:1,f:r=>num(r.total)},{t:"CDC",f:r=>`<code style="font-size:11px">${r.cdc}</code>`},
@@ -2934,6 +2936,94 @@ async function viewFE(view){
     {k:"hasta",label:"Hasta el número",type:"number"},
     {k:"motivo",label:"Motivo"},
   ], d=>api(`/facturacion-electronica/inutilizar?tipo_de=${d.tipo_de}&desde=${d.desde}&hasta=${d.hasta}&motivo=${encodeURIComponent(d.motivo||"")}`, {method:"POST"})));
+
+  // ---- nota de remisión electrónica (07): traslado de mercaderías, sin montos
+  document.getElementById("fe-rem-nueva").onclick = ()=>{
+    const box = document.getElementById("fe-rem");
+    const hoy = A.todayISO();
+    const motivos = [["1","Traslado por ventas"],["7","Traslado entre locales de la empresa"],
+      ["4","Traslado por compra"],["6","Traslado por devolución"],["2","Traslado por consignación"],
+      ["9","Traslado de bienes por reparación"],["11","Exhibición o demostración"],["99","Otro"]];
+    box.innerHTML = `<div style="border-top:1px solid var(--line);margin:10px 0;padding-top:12px">
+      <h3>Nota de remisión electrónica</h3>
+      <p class="muted" style="margin:0 0 8px">Respalda el traslado de la mercadería en ruta. No lleva precios ni IVA: solo qué se lleva, a dónde y en qué vehículo.</p>
+      <div class="row">
+        <label>Motivo <select id="rm-motivo">${motivos.map(([v,t])=>`<option value="${v}">${t}</option>`).join("")}</select></label>
+        <label>Inicio del traslado <input type="date" id="rm-ini" value="${hoy}"></label>
+        <label>Fin del traslado <input type="date" id="rm-fin" value="${hoy}"></label>
+      </div>
+      <div class="row">
+        <label>Destinatario (RUC) <input id="rm-ruc" placeholder="80012345-6" size="13"></label>
+        <label style="flex:1">Nombre o razón social <input id="rm-nom" placeholder="Cliente / sucursal destino"></label>
+      </div>
+      <div class="row">
+        <label style="flex:1">Dirección de entrega <input id="rm-dir" placeholder="Ruta 2 km 132"></label>
+        <label>Ciudad <input id="rm-ciu" placeholder="Coronel Oviedo"></label>
+        <label>Departamento <select id="rm-dep"><option value="">— elegir —</option>${DEPARTAMENTOS_SIFEN.map(([v,t])=>`<option value="${v}">${t}</option>`).join("")}</select></label>
+      </div>
+      <div class="row">
+        <label>Chapa del vehículo <input id="rm-chapa" placeholder="AAAB123" size="9"></label>
+        <label>Marca <input id="rm-marca" placeholder="Scania" size="10"></label>
+        <label>Chofer <input id="rm-chofer" placeholder="Nombre y apellido"></label>
+        <label>C.I. del chofer <input id="rm-ci" placeholder="1234567" size="9"></label>
+        <label>Transporte <select id="rm-tt"><option value="1">Propio</option><option value="2">Tercero</option></select></label>
+      </div>
+      <div class="row" id="rm-tercero" style="display:none">
+        <label>Transportista (RUC) <input id="rm-truc" size="13"></label>
+        <label style="flex:1">Nombre del transportista <input id="rm-tnom"></label>
+      </div>
+      <table><thead><tr><th>Descripción de la mercadería</th><th class="num">Cantidad</th><th></th></tr></thead>
+        <tbody id="rm-items"></tbody></table>
+      <div class="row" style="margin-top:8px">
+        <button class="gh" id="rm-add" type="button">+ Ítem</button>
+        <label style="align-items:center;gap:6px;flex-direction:row"><input type="checkbox" id="rm-enviar" checked> Enviar a la SET al emitir</label>
+        <button class="act" id="rm-emitir" type="button" style="margin-left:auto">Emitir nota de remisión</button>
+        <button class="gh" id="rm-cerrar" type="button">Cancelar</button>
+      </div></div>`;
+    const body = document.getElementById("rm-items");
+    const fila = ()=>{
+      const tr = el(`<tr><td><input class="rm-d" style="width:100%" placeholder="Ej.: Cemento Portland bolsa 50 kg"></td>
+        <td class="num"><input class="rm-c" type="number" min="0" step="any" value="1" style="width:90px"></td>
+        <td><button class="gh rm-x" type="button" title="Quitar">✕</button></td></tr>`);
+      tr.querySelector(".rm-x").onclick = ()=>{ if(body.children.length>1) tr.remove(); };
+      body.appendChild(tr);
+    };
+    fila();
+    document.getElementById("rm-add").onclick = fila;
+    document.getElementById("rm-tt").onchange = e=>{
+      document.getElementById("rm-tercero").style.display = e.target.value==="2" ? "" : "none"; };
+    document.getElementById("rm-cerrar").onclick = ()=>{ box.innerHTML = ""; };
+    document.getElementById("rm-emitir").onclick = async ()=>{
+      clrErr();
+      const v = id=>document.getElementById(id).value.trim();
+      const items = [...body.querySelectorAll("tr")].map(tr=>({
+        descripcion: tr.querySelector(".rm-d").value.trim(),
+        cantidad: +tr.querySelector(".rm-c").value || 0, precio_unitario: 0, iva: 0}))
+        .filter(i=>i.descripcion && i.cantidad>0);
+      if(!items.length){ showErr("Cargá al menos un ítem con su cantidad."); return; }
+      const tercero = v("rm-tt")==="2";
+      const cuerpo = {tipo_de: "07", items, ruc_receptor: v("rm-ruc") || null,
+        nombre_receptor: v("rm-nom") || null, fecha_emision: v("rm-ini") || null,
+        transmitir: document.getElementById("rm-enviar").checked,
+        remision: {
+          motivo: v("rm-motivo"),
+          transporte: {tipo: v("rm-tt"), inicio: v("rm-ini"), fin: v("rm-fin") || v("rm-ini")},
+          entrega: {direccion: v("rm-dir"), ciudad_desc: v("rm-ciu"), departamento: v("rm-dep")},
+          vehiculo: {chapa: v("rm-chapa"), marca: v("rm-marca")},
+          transportista: {chofer: v("rm-chofer"), ci_chofer: v("rm-ci"),
+            ...(tercero ? {ruc: v("rm-truc"), nombre: v("rm-tnom")} : {})}}};
+      const b = document.getElementById("rm-emitir");
+      b.disabled = true; b.textContent = "Emitiendo…";
+      try{
+        const k = await apiJson("/facturacion-electronica/emitir", cuerpo);
+        bustCache();
+        await viewFE(view);
+        const okBox = document.getElementById("fe-rem");
+        if(okBox) okBox.innerHTML = `<p class="ok">✓ Nota de remisión ${escH(k.numero||"")} emitida (${escH(k.estado||"")}).
+          <a href="#" data-tok="/facturacion-electronica/${k.id}/kude">Ver KuDE para imprimir</a></p>`;
+      }catch(e){ showErr(e); b.disabled = false; b.textContent = "Emitir nota de remisión"; }
+    };
+  };
 
   document.getElementById("fe-guardar").onclick = async ()=>{
     const claves = ["fe_razon_social","fe_ruc","fe_dv","fe_timbrado","fe_timbrado_vence",
